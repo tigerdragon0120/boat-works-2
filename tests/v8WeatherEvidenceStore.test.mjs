@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {buildV8Evidence,selectResultWeather,V8_EVIDENCE_VERSION} from '../base44/shared/v8PatternEvidence.js';
 import {parseWeatherEvidence,weatherObservation} from '../base44/shared/v7WeatherEvidence.js';
-import {saveV8WeatherObservation,weatherFromResultRecord,captureV8PatternEvidenceBatch,weatherCaptureFailure} from '../base44/shared/v8WeatherEvidenceStore.js';
+import {saveV8WeatherObservation,weatherFromResultRecord,captureV8PatternEvidenceBatch,weatherCaptureFailure,waitForWeatherCommitClock} from '../base44/shared/v8WeatherEvidenceStore.js';
 const now='2026-11-30T00:00:00Z';
 const race={id:'r1',race_key:'2026-11-29_06_03',race_date:'2026-11-29',race_number:3,venue_code:'06',deadline:'2026-11-29T08:00:00Z',status:'finished'};
 const entries=Array.from({length:6},(_,i)=>({id:'e'+i,race_id:'r1',boat_number:i+1,registration_number:String(4000+i)}));
@@ -41,6 +41,26 @@ test('weather must match race, result, actual kind and be recorded before builde
  for(const extra of [{race_id:'other'},{race_key:'other'},{result_trifecta:'1-3-2'},{kind:'PRE_REFERENCE'},{quality:'PARTIAL'},{source_scope:'LATEST_AVAILABLE_RACE_REFERENCE'},{observed_at:'2026-12-01T00:00:00Z'},{created_date:'2026-12-01T00:00:00Z'}])assert.equal(build({weatherRows:[{...weather(),...extra}]}).record.weather_quality,'MISSING');
  const same={...weather(),id:'same'};assert.equal(selectResultWeather([weather(),same],race,result,now).row!=null,true);
  assert.equal(selectResultWeather([weather(),{...same,wind_speed:8}],race,result,now).reason,'RACE_WEATHER_CONFLICT');
+});
+test('small DB clock lead is held until real time passes without changing timestamps',async t=>{
+ t.mock.timers.enable({apis:['Date','setTimeout'],now:Date.parse(now)});
+ const w={...weather(),created_date:new Date(Date.now()+40).toISOString(),updated_date:new Date(Date.now()+40).toISOString()},original=structuredClone(w);
+ assert.equal(build({weatherRows:[w]}).record.weather_quality,'MISSING');
+ const pending=waitForWeatherCommitClock(w,Date.now()+1000);
+ t.mock.timers.tick(39);
+ assert.equal(build({weatherRows:[w],now:new Date().toISOString()}).record.weather_quality,'MISSING');
+ t.mock.timers.tick(1);assert.equal(await pending,true);
+ assert.equal(build({weatherRows:[w],now:new Date().toISOString()}).record.weather_quality,'COMPLETE');
+ assert.deepEqual(w,original);
+});
+test('large DB lead, future observations and insufficient budget are not waited away',async t=>{
+ t.mock.timers.enable({apis:['Date','setTimeout'],now:Date.parse(now)});
+ for(const [fields,budget] of [[{created_date:new Date(Date.now()+101).toISOString()},Date.now()+1000],[{observed_at:new Date(Date.now()+20).toISOString(),created_date:new Date(Date.now()+40).toISOString()},Date.now()+1000],[{created_date:new Date(Date.now()+40).toISOString()},Date.now()+780]]){
+   const w={...weather(),...fields},original=structuredClone(w);
+   assert.equal(await waitForWeatherCommitClock(w,budget),false);
+   assert.equal(Date.now(),Date.parse(now));assert.deepEqual(w,original);
+   assert.equal(build({weatherRows:[w]}).record.weather_quality,'MISSING');
+ }
 });
 test('conflicting results, refund and future result observations are never training evidence',()=>{
  for(const r of [{...result,result_trifecta:'2-1-3'},{...result,payout:2000}])assert.equal(build({resultRows:[result,r]}).ok,false);
@@ -95,6 +115,24 @@ test('DB-only batch repairs old missing-weather evidence and only appends resear
  const second=await captureV8PatternEvidenceBatch(f.client,{date:race.race_date,fetchMissing:false});assert.equal(second.created,0);assert.equal(second.pending,0);
  assert.deepEqual({race:f.rows.Race,results:f.rows.RaceResult,entries:f.rows.RaceEntry,legacy:f.rows.V8PatternEvidence[0]},before);
  assert.ok(f.calls.filter(([,op])=>op==='update').every(([name])=>['ProcessLock','AutoUpdateStatus'].includes(name)));
+});
+test('new result weather with a small clock lead completes in the same batch without HTTP',async t=>{
+ t.mock.timers.enable({apis:['Date','setTimeout'],now:Date.parse(now)});
+ const f=fixture(),create=f.sr.V7WeatherObservation.create;
+ f.sr.V7WeatherObservation.create=async record=>{
+   const saved=await create(record),created=new Date(Date.now()+40).toISOString();
+   Object.assign(f.rows.V7WeatherObservation.at(-1),{created_date:created,updated_date:created});
+   return {...saved,created_date:created,updated_date:created};
+ };
+ const pending=captureV8PatternEvidenceBatch(f.client,{date:race.race_date,maxFetches:6});
+ await new Promise(resolve=>setImmediate(resolve));
+ assert.equal(f.rows.V7WeatherObservation.length,1);assert.equal(f.rows.V8PatternEvidence.length,0);
+ t.mock.timers.tick(40);
+ const output=await pending;
+ assert.equal(output.created,1);assert.equal(output.weather_saved,1);assert.equal(output.fetches,0);assert.equal(output.pending,0);
+ assert.equal(f.rows.V8PatternEvidence[0].weather_quality,'COMPLETE');
+ assert.equal(f.rows.V8PatternEvidence[0].captured_at,new Date(Date.parse(now)+40).toISOString());
+ assert.equal(f.rows.V7WeatherObservation[0].created_date,new Date(Date.parse(now)+40).toISOString());
 });
 test('incomplete ledgers do not produce fabricated weather or pattern rows',async t=>{
  t.mock.timers.enable({apis:['Date'],now:Date.parse(now)});const f=fixture();f.sr.V8PatternEvidence.filter=async()=>({items:[],has_more:true,next_cursor:null});

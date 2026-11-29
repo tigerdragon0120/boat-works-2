@@ -50,9 +50,21 @@ export function weatherFromResultRecord(race,result,now){
   output.provenance={...output.provenance,recovered_from_record:true,result_id:result.id,result_source:result.source,result_recorded_at:result.created_date,repair_read_at:now,weather_scope:'SAME_RACE_RESULT_CONDITIONS'};
   return output;
 }
-async function saveResultRecordWeather(sr,race,results,weatherRows,now){
+// The DB clock can lead the worker by a few milliseconds immediately after a
+// successful create. Let real time catch up, never rewrite source timestamps or
+// relax the selector's cutoff. Only historical repair waits; live PRE saves do not.
+export async function waitForWeatherCommitClock(row,budget){
+  const now=Date.now(),observed=utcMs(row?.observed_at),created=utcMs(row?.created_date),updated=utcMs(row?.updated_date);
+  if(row?.kind!=='RESULT_ACTUAL'||observed==null||observed>now||created==null)return false;
+  const available=Math.max(created,updated??created),delay=available-now;
+  if(delay<=0)return true;
+  if(delay>100||!Number.isFinite(budget)||available>=budget-750)return false;
+  await new Promise(resolve=>setTimeout(resolve,delay));
+  return available<=Date.now();
+}
+async function saveResultRecordWeather(sr,race,results,weatherRows,budget){
   let saved=0;
-  for(const result of results){if(selectResultWeather(weatherRows,race,result,now).row)break;const record=weatherFromResultRecord(race,result,now);if(!record||weatherRows.some(w=>w.observation_key===record.observation_key))continue;const row=await sr.V7WeatherObservation.create(record);if(!row?.id)throw Error('WEATHER_SAVE_NOT_CONFIRMED');weatherRows.push(row);saved++;}
+  for(const result of results){const now=new Date().toISOString();if(selectResultWeather(weatherRows,race,result,now).row)break;const record=weatherFromResultRecord(race,result,now);if(!record||weatherRows.some(w=>w.observation_key===record.observation_key))continue;const row=await sr.V7WeatherObservation.create(record);if(!row?.id)throw Error('WEATHER_SAVE_NOT_CONFIRMED');weatherRows.push(row);saved++;await waitForWeatherCommitClock(row,budget);}
   return saved;
 }
 export async function captureV8PatternEvidenceBatch(client,{date,days=7,budgetMs=45000,maxRaces=40,maxFetches=6,cursor=null,fetchMissing=true}={}){
@@ -91,7 +103,7 @@ export async function captureV8PatternEvidenceBatch(client,{date,days=7,budgetMs
         const resultRows=(resultsBy.get(race.id)||[]).filter(final),combos=new Set(resultRows.map(r=>r.result_trifecta));
         if(combos.size!==1){reason('RESULT_MISSING_OR_CONFLICT');continue;}
         const currentWeather=weatherBy.get(race.id)||[];weatherBy.set(race.id,currentWeather);
-        report.weather_saved+=await saveResultRecordWeather(sr,race,resultRows,currentWeather,new Date().toISOString());
+        report.weather_saved+=await saveResultRecordWeather(sr,race,resultRows,currentWeather,budget);
         const result=[...resultRows].sort((a,b)=>Number(hasCompleteResultDetails(b,race))-Number(hasCompleteResultDetails(a,race)))[0];
         const hasWeather=!!selectResultWeather(currentWeather,race,result,new Date().toISOString()).row;
         let officialResult=null;
@@ -104,7 +116,7 @@ export async function captureV8PatternEvidenceBatch(client,{date,days=7,budgetMs
             if(parsed.ok&&incoming?.result_trifecta===result.result_trifecta&&(!Number(result.payout)||Number(incoming.payout)===Number(result.payout))){
               officialResult={...incoming,source_url:url};
               const saved=await saveV8WeatherObservation(sr,{race,kind:'RESULT_ACTUAL',html:response.html,observedAt:new Date().toISOString(),resultTrifecta:result.result_trifecta,sourceUrl:url,existingRows:currentWeather,budget});
-              if(saved.created)report.weather_saved++;
+              if(saved.created){report.weather_saved++;await waitForWeatherCommitClock(saved.record,budget);}
             }else reason('OFFICIAL_RESULT_MISMATCH');
           }else reason('OFFICIAL_WEATHER_FETCH_UNAVAILABLE');
         }
