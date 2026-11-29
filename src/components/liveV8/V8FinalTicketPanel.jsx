@@ -15,9 +15,22 @@ function HeadDistribution({view}) {
     <h6 className="text-xs font-bold text-slate-800">{saved?'本線・対抗の配分':'1着艇ごとの点数'}</h6>
     <div className="mt-2 flex flex-wrap gap-2">{view.head_allocations.map(row=><span key={row.boat_number} className={`rounded-lg border px-3 py-2 text-xs font-bold ${row.kind==='MAIN'?'border-sky-300 bg-sky-50 text-sky-900':'border-slate-200 bg-white text-slate-700'}`}>{row.summary}</span>)}</div>
     {view.head_balanced&&<p className="mt-2 text-[11px] leading-6 text-slate-600">{hasCounter?'本線に近い対抗展開の代表買い目を残し、全体を6〜12点に選抜しています。':'本線に近い対抗展開がある場合は、その代表買い目を残して全体を6〜12点に絞ります。'}一覧の順位は、選抜した{view.count}点の中での評価順です。</p>}
-    {view.coverage_count>0&&<p className="mt-1 text-[10px] leading-5 text-slate-500">初めの上位候補に含まれなかった{view.coverage_count}点を、展開別の代表として残しています。</p>}
+    {view.coverage_count>0&&<p className="mt-1 text-[10px] leading-5 text-slate-500">初めの上位候補に含まれなかった{view.coverage_count}点を、{view.suji_coverage_count>0?'対抗展開や両方向のスジ':'展開別'}の代表として残しています。</p>}
     {!saved&&<p className="mt-2 text-[10px] leading-5 text-slate-500">保存買い目を1着艇ごとに集計しています。{view.head_allocation_status==='INVALID'?'本線・対抗の内訳ラベルは確認できていません。':''}</p>}
     {saved&&<details className="mt-3 border-t border-sky-100 pt-3"><summary className="cursor-pointer text-xs font-semibold text-sky-800">本線・対抗を残した根拠</summary><div className="mt-3 grid gap-2 sm:grid-cols-2 lg:grid-cols-3">{view.head_allocations.map(row=><article key={row.boat_number} className="rounded-lg border border-slate-100 bg-white p-3"><p className="text-xs font-bold text-slate-800">{row.summary}</p><p className="mt-1 text-[10px] leading-5 text-slate-500">今回{row.course}コース · 1着評価 {row.first_score.toFixed(1)}点 · 本線との差 {row.score_gap.toFixed(1)}点</p><p className="mt-2 text-[11px] leading-6 text-slate-600">{row.reason}</p><p className="mt-1 text-[10px] leading-5 text-slate-500">選抜前の評価順位：最上位 {row.best_global_rank}位</p></article>)}</div></details>}
+  </section>;
+}
+
+function SujiFamilies({view}) {
+  if (!view.suji_families.length) return null;
+  return <section className="rounded-xl border border-sky-200 bg-sky-50/30 p-3 sm:p-4" aria-label="スジの組み合わせ">
+    <h6 className="text-xs font-bold text-slate-800">スジの組み合わせ</h6>
+    <p className="mt-1 text-[11px] leading-6 text-slate-600">相手を含めた買い目の評価が近いとき、逃げと差し・まくり差しの両方向を残します。</p>
+    <div className="mt-3 grid gap-2 sm:grid-cols-2">{view.suji_families.map(family=><article key={family.key} className="rounded-lg border border-sky-100 bg-white p-3">
+      <div className="flex flex-wrap items-baseline justify-between gap-2"><strong className="text-base font-black text-sky-900">{family.label}</strong><span className="text-xs font-semibold tabular-nums text-slate-800">{family.tickets_label}</span></div>
+      <p className="mt-1 text-[11px] leading-5 text-slate-600">{family.inside_boat}号艇の逃げ ／ {family.counter_boat}号艇の{family.reverse_method_label}</p>
+      <p className="mt-2 text-[11px] leading-6 text-slate-600">{family.reason}</p>
+    </article>)}</div>
   </section>;
 }
 
@@ -29,7 +42,7 @@ export default function V8FinalTicketPanel({forecast, baseline, verification, ra
   const final = forecast?.stage === 'FINAL';
   return <section className="overflow-hidden rounded-2xl border border-sky-200 bg-white" aria-label="展示後の最終買い目">
     <header className="border-b border-slate-100 bg-sky-50/40 p-4 sm:p-5">
-      <div className="flex flex-wrap items-start justify-between gap-3"><div className="flex items-start gap-3"><span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-sky-100 text-sm font-black text-sky-700">3</span><div><h4 className="text-base font-black text-slate-900">{final ? '展示後の最終買い目' : '展示後に絞る最終買い目'}</h4><p className="mt-1 text-[11px] leading-5 text-slate-500">{view.head_balanced?'場・選手・展示を合わせ、本線・対抗から6〜12点を選抜します。':'場・選手・展示を合わせた評価順で、6〜12点を選抜します。'}</p></div></div><span className={`rounded-full border px-3 py-1 text-sm font-black ${TONE[decision.tone]}`}>{decision.label}{view.available ? ` · ${view.count}点` : ''}</span></div>
+      <div className="flex flex-wrap items-start justify-between gap-3"><div className="flex items-start gap-3"><span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-sky-100 text-sm font-black text-sky-700">3</span><div><h4 className="text-base font-black text-slate-900">{final ? '展示後の最終買い目' : '展示後に絞る最終買い目'}</h4><p className="mt-1 text-[11px] leading-5 text-slate-500">{view.suji_policy?'場・選手・展示とスジを合わせ、本線・対抗から6〜12点を選抜します。':view.head_balanced?'場・選手・展示を合わせ、本線・対抗から6〜12点を選抜します。':'場・選手・展示を合わせた評価順で、6〜12点を選抜します。'}</p></div></div><span className={`rounded-full border px-3 py-1 text-sm font-black ${TONE[decision.tone]}`}>{decision.label}{view.available ? ` · ${view.count}点` : ''}</span></div>
       <div className="mt-3 flex flex-wrap justify-between gap-2 text-[11px] text-slate-500"><span>締切 {formatTime(race?.deadline || forecast?.deadline)}</span>{forecast&&<span>{final?'展示後':'展示前'}保存 {formatTime(forecast.generated_at,true)}</span>}{decision.key === 'BUY' && <span className="font-semibold text-emerald-800">判定有効 {formatTime(plan.valid_until)}</span>}</div>
       {decision.detail && <p className="mt-2 text-xs leading-6 text-slate-600">{decision.detail}</p>}
     </header>
@@ -38,9 +51,10 @@ export default function V8FinalTicketPanel({forecast, baseline, verification, ra
         {!final && <p className="rounded-lg bg-sky-50 px-3 py-2 text-xs leading-6 text-sky-900">現在は展示前の候補です。展示後に選手の配置と点数を見直し、最終判定を保存します。</p>}
         <div><h5 className="text-sm font-bold text-slate-900">{final?'最終選抜':'展示前の候補'} {view.count}点 · {view.rank_label}</h5><p className="mt-1 text-xs leading-6 text-slate-600">{typeof plan.selection_reason==='string'?plan.selection_reason:'保存した候補順位から選抜しています。'}</p>{changed!==null&&final&&<p className="mt-1 text-[11px] text-slate-500">事前 {prior.count}点 → 展示後 {view.count}点 · 新しく入った買い目 {changed}点</p>}</div>
         <HeadDistribution view={view}/>
+        <SujiFamilies view={view}/>
         {!!view.roles.length && <details className="rounded-xl border border-slate-200 bg-white p-3 sm:p-4">
           <summary className="cursor-pointer text-xs font-bold text-sky-800">1着の軸・2／3着候補を選んだ理由</summary>
-          <div className="mt-3 grid gap-2 sm:grid-cols-2 lg:grid-cols-3">{view.roles.map(row=><article key={row.boat_number} className="rounded-lg bg-slate-50 p-3"><div className="flex flex-wrap items-baseline justify-between gap-1"><h6 className="text-xs font-bold text-slate-800">{row.boat_number}号艇 {row.player_name}</h6><span className="text-[10px] text-slate-500">{row.course}コース</span></div><p className="mt-1 text-[11px] font-bold text-sky-800">{row.label}</p><ul className="mt-2 space-y-1 text-[11px] leading-5 text-slate-600">{row.reasons.map((reason,index)=><li key={index}>・{reason}</li>)}</ul>{!!row.reverse_support.length&&<p className="mt-2 text-[10px] leading-5 text-slate-500">逆転の裏付け：{row.reverse_support.map(item=>item.label).join('・')}</p>}</article>)}</div>
+          <div className="mt-3 grid gap-2 sm:grid-cols-2 lg:grid-cols-3">{view.roles.map(row=><article key={row.boat_number} className="rounded-lg bg-slate-50 p-3"><div className="flex flex-wrap items-baseline justify-between gap-1"><h6 className="text-xs font-bold text-slate-800">{row.boat_number}号艇 {row.player_name}</h6><span className="text-[10px] text-slate-500">{row.course}コース</span></div><p className="mt-1 text-[11px] font-bold text-sky-800">{row.label}</p>{row.head_qualification==='SUJI_PAIR_SCORE'&&<p className="mt-1 text-[10px] leading-5 text-slate-500">{row.qualification_label} · 最上位との差 {row.best_ticket_score_gap.toFixed(1)}点</p>}<ul className="mt-2 space-y-1 text-[11px] leading-5 text-slate-600">{row.reasons.map((reason,index)=><li key={index}>・{reason}</li>)}</ul>{!!row.reverse_support.length&&<p className="mt-2 text-[10px] leading-5 text-slate-500">逆転の裏付け：{row.reverse_support.map(item=>item.label).join('・')}</p>}</article>)}</div>
         </details>}
         <TicketList tickets={view.tickets} rankedRows={view.ranked} oddsView={odds} race={race} now={now}/>
         {Array.isArray(plan.gate_checks)&&plan.gate_checks.length>0&&<details className="rounded-xl border border-slate-200 px-3 py-3 sm:px-4"><summary className="cursor-pointer text-xs font-bold text-slate-700">保存時のBUY・保留の判断理由</summary><ul className="mt-3 space-y-2">{plan.gate_checks.map((check,index)=><li key={check.key||index} className="flex items-start gap-2 text-[11px] leading-5"><span className={`shrink-0 rounded px-1.5 py-0.5 font-semibold ${check.status==='PASS'?'bg-emerald-50 text-emerald-700':check.status==='BLOCK'?'bg-rose-50 text-rose-700':'bg-amber-50 text-amber-800'}`}>{check.status==='PASS'?'確認済':check.status==='BLOCK'?'見送り':'保留'}</span><span><strong className="text-slate-800">{check.label}</strong>{typeof check.detail==='string'&&<span className="block text-slate-500">{check.detail}</span>}</span></li>)}</ul></details>}

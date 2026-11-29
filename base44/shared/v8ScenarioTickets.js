@@ -1,8 +1,9 @@
 // Conditional ticket sets built only from a forecast's frozen boat/scenario inputs.
 // Ranking weights express BOAT WORKS 2's scenario assumptions, not probabilities.
 import {roleAdjustedBoatScore} from './v8RacerParameters.js';
-export const SCENARIO_TICKET_REVISION = 'V8_SCENARIO_TICKETS_2_RACER_PARAMETERS';
-const SAVED_TICKET_REVISIONS = new Set(['V8_SCENARIO_TICKETS_1',SCENARIO_TICKET_REVISION]);
+import {venueSujiAdjustment} from './v8VenueSuji.js';
+export const SCENARIO_TICKET_REVISION = 'V8_SCENARIO_TICKETS_3_VENUE_SUJI';
+const SAVED_TICKET_REVISIONS = new Set(['V8_SCENARIO_TICKETS_1','V8_SCENARIO_TICKETS_2_RACER_PARAMETERS',SCENARIO_TICKET_REVISION]);
 export const SCENARIO_TICKET_BASIS = 'FORECAST_SNAPSHOT';
 const METHODS = new Set(['ESCAPE', 'SASHI', 'MAKURI', 'MAKURISASHI']);
 const finite = value => typeof value === 'number' && Number.isFinite(value);
@@ -26,10 +27,12 @@ function scenarioInputs({scenario, boats, stage, exhibitionComplete}) {
   return leader ? {ordered, leader} : null;
 }
 
-/** Fix the selected scenario's leader in first place and rank its followers. */
-export function buildScenarioTickets({scenario, boats, stage, exhibitionComplete = false, limit = 8} = {}) {
+// All consumers compare the same fixed-head candidates.  This bounded ranking
+// index is not a calibrated probability or an expected-return estimate.
+export function rankScenarioTicketCandidates({scenario, boats, stage, exhibitionComplete = false,
+  venueSujiProfile = null, venueProfile = null} = {}) {
   const input = scenarioInputs({scenario, boats, stage, exhibitionComplete});
-  if (!input || !Number.isInteger(limit) || limit < 1 || limit > 8) return [];
+  if (!input) return [];
   const {ordered, leader} = input, inside = ordered[0];
   const followers = ordered.filter(boat => boat.boat_number !== leader.boat_number);
   const beneficiaries = [...new Set(Array.isArray(scenario.beneficiaries) ? scenario.beneficiaries : [])]
@@ -57,17 +60,57 @@ export function buildScenarioTickets({scenario, boats, stage, exhibitionComplete
     }
     return 0;
   };
+  const roleScore = (boat, finish) => {
+    const raw = roleAdjustedBoatScore(boat, finish);
+    const rate = venueProfile?.courses?.[String(boat.course)]?.[finish === 2 ? 'second_rate' : 'third_rate'];
+    const usable = finite(rate) && rate >= 0 && rate <= 100;
+    return {raw, score:usable ? raw * .85 + rate * .15 : raw, venue_rate:usable ? rate : null};
+  };
+  const methodReason = {
+    ESCAPE:'逃げの相手として内寄りの追走を比較',
+    SASHI:'差しの相手として先行した内艇の残りを評価',
+    MAKURI:'まくりの相手として外側の連動を評価し、内側の残りを抑える',
+    MAKURISASHI:'まくり差しの相手としてインの残りと外側の追走を評価',
+  }[scenario.method];
   const candidates = [];
   for (const second of followers) for (const third of followers) {
     if (second.boat_number === third.boat_number) continue;
+    const secondRole = roleScore(second, 2), thirdRole = roleScore(third, 3);
+    const venue = venueSujiAdjustment({profile:venueSujiProfile,leaderCourse:leader.course,
+      method:scenario.method,secondCourse:second.course,thirdCourse:third.course});
+    const venueApplied = venue?.evidence?.applied === true && finite(venue.score);
+    const components = {
+      second_role_score:secondRole.raw, third_role_score:thirdRole.raw,
+      second_score:secondRole.score, third_score:thirdRole.score,
+      second_venue_rate:secondRole.venue_rate, third_venue_rate:thirdRole.venue_rate,
+      boat_score:secondRole.score * .62 + thirdRole.score * .38,
+      method_second:methodSupport(second), method_third:methodSupport(third) * .55,
+      beneficiary_second:beneficiaryScore(second) * 3, beneficiary_third:beneficiaryScore(third),
+      pair_support:pairSupport(second, third), venue_suji:venueApplied ? venue.score : 0,
+      scale:1.5,
+    };
+    components.raw_score = components.boat_score + components.method_second + components.method_third
+      + components.beneficiary_second + components.beneficiary_third + components.pair_support + components.venue_suji;
+    const score = Math.max(0, Math.min(100, components.raw_score / components.scale));
+    const reasons = [methodReason];
+    if (components.pair_support > 0) reasons.push('攻め方に対応する2・3着の組み合わせを加点');
+    if (components.pair_support < 0) reasons.push('攻め方に対して内艇同士が残る組み合わせを抑制');
+    if (secondRole.venue_rate != null || thirdRole.venue_rate != null) reasons.push('場のコース別2・3着率を15%で参照');
+    if (venueApplied && Array.isArray(venue.reasons)) reasons.push(...venue.reasons);
     candidates.push({
       ticket:[leader.boat_number,second.boat_number,third.boat_number].join('-'),
-      score:roleAdjustedBoatScore(second,2) * .62 + roleAdjustedBoatScore(third,3) * .38 + methodSupport(second) + methodSupport(third) * .55
-        + beneficiaryScore(second) * 3 + beneficiaryScore(third) + pairSupport(second,third),
+      score, conditional_score:score, score_type:'UNCALIBRATED_CONDITIONAL_SCORE',
+      scenario_key:scenario.key, method:scenario.method, components, reasons,
+      venue_suji_evidence:venue?.evidence || null,
     });
   }
-  return candidates.sort((a,b) => b.score - a.score || a.ticket.localeCompare(b.ticket))
-    .slice(0,limit).map(row => row.ticket);
+  return candidates.sort((a,b) => b.score - a.score || a.ticket.localeCompare(b.ticket));
+}
+
+/** Fix the selected scenario's leader in first place and retain its top eight. */
+export function buildScenarioTickets({limit = 8, ...input} = {}) {
+  if (!Number.isInteger(limit) || limit < 1 || limit > 8) return [];
+  return rankScenarioTicketCandidates(input).slice(0,limit).map(row => row.ticket);
 }
 
 /** Read saved conditional tickets, or explicitly reconstruct legacy ones in memory. */

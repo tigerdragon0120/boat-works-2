@@ -11,9 +11,11 @@ const time = value => {
 };
 const boat = value => Number.isInteger(value) && value >= 1 && value <= 6;
 const ROLE_LABELS = {INSIDE_AXIS: '1着の軸', WIN_CANDIDATE: '1着候補', FOLLOWER_FOCUS: '2・3着を中心に評価', SUPPORT_CANDIDATE: '相手候補'};
-const HEAD_BALANCE_POLICY = 'V8_RULE_BUY_2';
+const VENUE_SUJI_POLICY = 'V8_RULE_BUY_3_VENUE_SUJI';
+const HEAD_BALANCE_POLICIES = new Set(['V8_RULE_BUY_2',VENUE_SUJI_POLICY]);
 const HEAD_KINDS = {MAIN: '本線', COUNTER: '対抗'};
-const selectionBasis = value => ['SCORE_RANK', 'HEAD_COVERAGE'].includes(value) ? value : null;
+const selectionBasis = (value, policy) => HEAD_BALANCE_POLICIES.has(policy)
+  && (['SCORE_RANK', 'HEAD_COVERAGE'].includes(value) || policy === VENUE_SUJI_POLICY && value === 'SUJI_COVERAGE') ? value : null;
 const globalRank = value => Number.isInteger(value) && value >= 1 && value <= 120 ? value : null;
 
 // Ticket heads are the source of truth for counts. Optional explanatory metadata
@@ -30,6 +32,7 @@ function headAllocationView(plan, tickets, ranked) {
   const saved = plan.head_allocations;
   const fallback = status => ({head_allocations: derived, head_allocation_status: status, head_allocation_basis: 'TICKETS'});
   if (saved == null) return fallback('MISSING');
+  if (!HEAD_BALANCE_POLICIES.has(plan.policy_revision)) return fallback('UNSUPPORTED_POLICY');
   if (!Array.isArray(saved) || saved.length !== counts.size || new Set(saved.map(row => row?.boat_number)).size !== counts.size
     || saved.filter(row => row?.kind === 'MAIN').length !== 1
     || !saved.every(row => row && boat(row.boat_number) && boat(row.course) && Object.hasOwn(HEAD_KINDS, row.kind)
@@ -37,7 +40,7 @@ function headAllocationView(plan, tickets, ranked) {
       && bound(row.first_score, 0, 100) !== null && bound(row.score_gap, 0, 100) !== null
       && typeof row.scenario_key === 'string' && new RegExp(`^${row.boat_number}_(ESCAPE|SASHI|MAKURI|MAKURISASHI)$`).test(row.scenario_key)
       && globalRank(row.best_global_rank) !== null && typeof row.reason === 'string' && row.reason.trim())) return fallback('INVALID');
-  if (plan.policy_revision === HEAD_BALANCE_POLICY) {
+  if (HEAD_BALANCE_POLICIES.has(plan.policy_revision)) {
     const main = saved.find(row => row.kind === 'MAIN');
     if (!ranked.every(row => row.global_rank !== null) || !saved.every(row => {
       const firstRank = Math.min(...ranked.filter(ticket => Number(ticket.ticket[0]) === row.boat_number).map(ticket => ticket.global_rank));
@@ -55,12 +58,67 @@ function headAllocationView(plan, tickets, ranked) {
   return {head_allocations: normalized, head_allocation_status: 'VALID', head_allocation_basis: 'SAVED'};
 }
 
+// Pair labels explain an existing saved selection; they never add tickets or
+// turn an unrecognized policy's optional metadata into a new recommendation.
+function sujiFamiliesView(plan, tickets, ranked) {
+  const empty = status => ({suji_families:[], suji_status:status});
+  if (plan.policy_revision !== VENUE_SUJI_POLICY) return empty('UNSUPPORTED_POLICY');
+  if (plan.suji_families == null) return empty('MISSING');
+  if (!Array.isArray(plan.suji_families)) return empty('INVALID');
+  if (!plan.suji_families.length) return empty('NONE');
+  const savedTickets = new Set(tickets), byTicket = new Map(ranked.map(row=>[row.ticket,row]));
+  const pairKey = row => boat(row?.inside_boat) && boat(row?.counter_boat) && row.inside_boat !== row.counter_boat
+    && row.key === `${row.inside_boat}=${row.counter_boat}`
+    ? [row.inside_boat,row.counter_boat].sort((a,b)=>a-b).join('=') : null;
+  const duplicates = new Map();
+  for (const row of plan.suji_families) {
+    const key=pairKey(row);
+    if(key)duplicates.set(key,(duplicates.get(key)||0)+1);
+  }
+  const families = plan.suji_families.filter(row=>{
+    if (!row || !boat(row.inside_boat) || !boat(row.counter_boat) || row.inside_boat === row.counter_boat
+      || row.key !== `${row.inside_boat}=${row.counter_boat}` || duplicates.get(pairKey(row)) !== 1
+      || !ticketValid(row.forward_ticket) || !ticketValid(row.reverse_ticket)
+      || !savedTickets.has(row.forward_ticket) || !savedTickets.has(row.reverse_ticket)
+      || !['SASHI','MAKURISASHI'].includes(row.reverse_method) || row.within_head_score_window !== 4
+      || typeof row.reason !== 'string' || !row.reason.trim()) return false;
+    const [forwardFirst,forwardSecond]=row.forward_ticket.split('-').map(Number);
+    const [reverseFirst,reverseSecond]=row.reverse_ticket.split('-').map(Number);
+    if (forwardFirst !== row.inside_boat || forwardSecond !== row.counter_boat
+      || reverseFirst !== row.counter_boat || reverseSecond !== row.inside_boat
+      || row.forward_scenario_key !== `${row.inside_boat}_ESCAPE`
+      || row.reverse_scenario_key !== `${row.counter_boat}_${row.reverse_method}`) return false;
+    const forward=byTicket.get(row.forward_ticket),reverse=byTicket.get(row.reverse_ticket);
+    if (forward?.scenario_key !== row.forward_scenario_key || forward.method !== 'ESCAPE'
+      || reverse?.scenario_key !== row.reverse_scenario_key || reverse.method !== row.reverse_method) return false;
+    return [forward,reverse].every(candidate=>bound(candidate.score,0,100)!==null
+      && Math.max(...ranked.filter(item=>item.ticket[0]===candidate.ticket[0]).map(item=>item.score))-candidate.score<=4.002);
+  }).map(row=>({...row,reason:row.reason.trim(),label:`${row.inside_boat}⇄${row.counter_boat}`,
+    tickets_label:`${row.forward_ticket}・${row.reverse_ticket}`,
+    reverse_method_label:row.reverse_method==='SASHI'?'差し':'まくり差し'}));
+  return {suji_families:families,suji_status:families.length===plan.suji_families.length?'VALID':families.length?'PARTIAL':'INVALID'};
+}
+
+function roleQualificationView(row, policy) {
+  const empty={head_qualification:null,best_ticket_score_gap:null,qualification_label:null};
+  if(policy!==VENUE_SUJI_POLICY)return empty;
+  const headGap=bound(row.head_score_gap,0,100),ticketGap=bound(row.best_ticket_score_gap,0,100);
+  if(headGap===null||ticketGap===null)return empty;
+  if(row.head_qualification==='HEAD_SCORE'&&headGap<=12.002)
+    return {head_qualification:'HEAD_SCORE',best_ticket_score_gap:ticketGap,qualification_label:'1着評価の差で比較'};
+  if(row.head_qualification==='SUJI_PAIR_SCORE'&&headGap>12&&ticketGap<=4.002)
+    return {head_qualification:'SUJI_PAIR_SCORE',best_ticket_score_gap:ticketGap,qualification_label:'相手を含む買い目評価の差で比較'};
+  return empty;
+}
+
 export function finalSelectionView(forecast) {
   const plan = forecast?.final_selection;
-  const headBalanced = plan?.policy_revision === HEAD_BALANCE_POLICY;
+  const headBalanced = HEAD_BALANCE_POLICIES.has(plan?.policy_revision), sujiPolicy = plan?.policy_revision === VENUE_SUJI_POLICY;
   const rankLabel = headBalanced ? '選抜内の評価順' : '推定順位';
   const empty = kind => ({kind, available: false, plan: plan || null, tickets: [], ranked: [], roles: [], count: 0,
-    head_balanced: headBalanced, rank_label: rankLabel, head_allocations: [], head_allocation_status: 'MISSING', head_allocation_basis: 'TICKETS', coverage_count: null});
+    head_balanced: headBalanced, suji_policy:sujiPolicy, rank_label: rankLabel, head_allocations: [], head_allocation_status: 'MISSING',
+    head_allocation_basis: 'TICKETS', coverage_count: null, head_coverage_count:null, suji_coverage_count:null,
+    suji_families:[],suji_status:'MISSING'});
   if (!plan) return empty('LEGACY');
   if (plan.revision !== FINAL_SELECTION_REVISION || !['BUY', 'WATCH', 'WAIT', 'SKIP', 'REPLAY'].includes(plan.status)
     || !['DAY_BEFORE', 'PRE', 'FINAL'].includes(forecast.stage) || plan.stage !== forecast.stage || plan.probability_calibrated !== false) return empty('INVALID');
@@ -76,22 +134,25 @@ export function finalSelectionView(forecast) {
   const validGlobalRanks = ranks.every(value => value !== null) && new Set(ranks).size === ranks.length
     && ranks.every((value, index) => index === 0 || value > ranks[index - 1]);
   const rows = sorted.map(row => ({...row, reasons: strings(row.reasons), reason: strings(row.reasons).slice(0, 2).join('。'),
-    global_rank: validGlobalRanks ? row.global_rank : null, selection_basis: selectionBasis(row.selection_basis),
-    ...(headBalanced ? {label: rankLabel} : {})}));
+    global_rank: validGlobalRanks ? row.global_rank : null, selection_basis: selectionBasis(row.selection_basis,plan.policy_revision),
+    ...(headBalanced ? {label: rankLabel} : plan.policy_revision && plan.policy_revision !== 'V8_RULE_BUY_1' ? {label:null} : {})}));
   const heads = headAllocationView(plan, tickets, rows);
+  const suji = sujiFamiliesView(plan,tickets,rows);
   const coverageCount = headBalanced && rows.every(row => row.selection_basis !== null)
-    ? rows.filter(row => row.selection_basis === 'HEAD_COVERAGE').length : null;
+    ? rows.filter(row => ['HEAD_COVERAGE','SUJI_COVERAGE'].includes(row.selection_basis)).length : null;
   const roles = (Array.isArray(plan.role_evidence) ? plan.role_evidence : []).filter(row => boat(row?.boat_number)
     && Object.hasOwn(ROLE_LABELS, row.role)).map(row => {
     const allocation = heads.head_allocation_basis === 'SAVED' ? heads.head_allocations.find(item => item.boat_number === row.boat_number) : null;
     const label = headBalanced && allocation ? `${allocation.label}の1着候補`
       : headBalanced && row.role === 'INSIDE_AXIS' ? '内側の1着候補' : ROLE_LABELS[row.role];
-    return {...row, label, reasons: strings(row.reasons),
+    return {...row, label, reasons: strings(row.reasons),...roleQualificationView(row,plan.policy_revision),
       player_name: forecast.boats?.find(item => item.boat_number === row.boat_number)?.player_name || '選手名未取得',
       reverse_support: Array.isArray(row.reverse_support) ? row.reverse_support.filter(item => typeof item?.label === 'string') : []};
   });
   return {kind: 'SAVED', available: true, plan, tickets: [...tickets], ranked: rows, roles, count: tickets.length,
-    head_balanced: headBalanced, rank_label: rankLabel, coverage_count: coverageCount, ...heads};
+    head_balanced: headBalanced, suji_policy:sujiPolicy, rank_label: rankLabel, coverage_count: coverageCount,
+    head_coverage_count:coverageCount===null?null:rows.filter(row=>row.selection_basis==='HEAD_COVERAGE').length,
+    suji_coverage_count:coverageCount===null?null:rows.filter(row=>row.selection_basis==='SUJI_COVERAGE').length,...heads,...suji};
 }
 
 export function finalSelectionOdds(forecast, race, now = Date.now(), blocked = false) {

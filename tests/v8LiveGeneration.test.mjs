@@ -2,8 +2,10 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import {stripTypeScriptTypes} from 'node:module';
-import {runV8LiveCapture} from '../base44/shared/v8LiveCapture.js';
+import {runV8LiveCapture,selectCaptureBaseline} from '../base44/shared/v8LiveCapture.js';
 import {runV8LiveGeneration} from '../base44/shared/v8LiveGeneration.js';
+import {buildVenueSujiProfile} from '../base44/shared/v8VenueSuji.js';
+import {FINAL_BUY_POLICY_REVISION} from '../base44/shared/v8FinalTickets.js';
 import {buildRaceForecast} from '../base44/shared/v8ForecastEngine.js';
 import {parseOfficialVenueProfile} from '../base44/shared/v8VenueProfileSource.js';
 import {makeVenueProfileRecord} from '../base44/shared/v8VenueStore.js';
@@ -43,7 +45,7 @@ const projected=(value,fields,prefix='')=>{
     const path=prefix?prefix+'.'+key:key;return field===path||field.startsWith(path+'.');
   })).map(([key,item])=>[key,projected(item,fields,prefix?prefix+'.'+key:key)]));
 };
-function setup(t,{races=[],entries=[],forecasts=[],results=[],venues=null,committed=true,before=()=>{}}={}){
+function setup(t,{races=[],entries=[],forecasts=[],results=[],venues=null,suji=null,committed=true,before=()=>{}}={}){
   t.mock.timers.enable({apis:['Date'],now:NOW});
   t.mock.method(console,'info',()=>{});
   const tables={Race:structuredClone(races),RaceEntry:structuredClone(entries),V8RaceForecast:structuredClone(forecasts),
@@ -53,6 +55,7 @@ function setup(t,{races=[],entries=[],forecasts=[],results=[],venues=null,commit
   // saved input, not a set of individually visible writes in progress.
   if(committed)for(const race of tables.Race)commitExhibition(race,tables.RaceEntry.filter(entry=>entry.race_id===race.id));
   if(venues!==null)tables.V8VenueProfileSnapshot=structuredClone(venues);
+  if(suji!==null)tables.V8VenueSujiSnapshot=structuredClone(suji);
   const calls=[];let serial=0;
   const match=(row,query)=>Object.entries(query||{}).every(([key,value])=>value&&typeof value==='object'
     ? ('$in' in value?value.$in.includes(row[key]):false) : row[key]===value);
@@ -102,7 +105,7 @@ test('V8 FINAL preserves its PRE baseline and never reads or writes V7 predictio
   assert.equal(result.ok,true);assert.equal(result.v8.final,1);
   const v8=state.tables.V8RaceForecast.find(row=>row.stage==='FINAL');
   assert.equal(v8.provenance.prediction_id,null);
-  assert.equal(v8.decision.strategy,'V8_RULE_BUY_2');
+  assert.equal(v8.decision.strategy,FINAL_BUY_POLICY_REVISION);
   assert.equal(v8.decision.status,'WATCH');assert.equal(v8.research_tickets.length,8);
   assert.deepEqual(v8.decision.tickets,v8.final_selection.tickets);
   assert.ok(v8.final_selection.tickets.length>=6&&v8.final_selection.tickets.length<=12);
@@ -571,4 +574,59 @@ test('an incomplete FINAL remains saveable without a commit marker',async t=>{
   const saved=state.tables.V8RaceForecast[0];assert.equal(saved.exhibition_complete,false);
   assert.equal(saved.provenance.exhibition_input_key,undefined);assert.notEqual(saved.decision.status,'BUY');
   assert.equal(result.v8.pending[0].code,'EXHIBITION_INCOMPLETE_OR_CONFLICTED');
+});
+
+function savedSuji(){
+  const races=[],results=[];
+  for(let n=1;n<=6;n++){
+    const id='h'+n,order=[3,1,4,2,5,6];
+    races.push({id,race_key:'2026-11-21_01_'+String(n).padStart(2,'0'),race_date:'2026-11-21',venue_code:'01',race_number:n,status:'finished',
+      created_date:'2026-11-21T00:00:00Z',updated_date:'2026-11-21T10:00:00Z'});
+    results.push({id:'hr'+n,race_id:id,source:'LOCAL',result_status:'RESULT_FINAL',is_finished:true,details_complete:true,
+      created_date:'2026-11-21T10:00:00Z',winning_method:'まくり差し',result_trifecta:'3-1-4',
+      boats:[1,2,3,4,5,6].map(boat=>({boat_number:boat,finish_order:order.indexOf(boat)+1,course:boat}))});
+  }
+  const profile=buildVenueSujiProfile({races,results,venueCode:'01',raceDate:'2026-11-22',asOf:'2026-11-22T01:00:00Z'});
+  return {id:'suji-day',revision:profile.revision,source:profile.source,record_type:'PROFILE',status:'READY',
+    snapshot_key:profile.revision+':01:2026-11-22:PROFILE',venue_code:'01',target_race_date:'2026-11-22',
+    period_start:profile.period_start,period_end:profile.period_end,as_of:profile.as_of,available_at:profile.available_at,
+    attempted_at:'2026-11-22T01:00:00Z',created_date:'2026-11-22T01:00:01Z',updated_date:'2026-11-22T01:00:01Z',
+    sample_size:profile.sample_size,content_hash:profile.content_hash,profile};
+}
+
+test('same-venue forecasts reuse one daily suji snapshot without history fetches or external collection',async t=>{
+  const a=makeRace('suji-a',1),b=makeRace('suji-b',2);
+  const state=setup(t,{races:[a,b],entries:[...entriesFor(a),...entriesFor(b)],suji:[savedSuji()]});
+  const output=await runV8LiveCapture(state.client);
+  assert.equal(output.created,2);assert.equal(output.venue_suji.cold_build_attempts,0);
+  assert.equal(state.calls.filter(row=>row.name==='V8VenueSujiSnapshot'&&row.method==='filter').length,1);
+  assert.equal(state.calls.filter(row=>row.name==='V8VenueSujiSnapshot'&&row.method==='create').length,0);
+  for(const row of state.tables.V8RaceForecast){
+    assert.equal(row.venue_evidence.suji.snapshot_id,'suji-day');assert.equal(row.venue_evidence.suji.profile.sample_size,6);
+    assert.equal(row.provenance.venue_suji_read_snapshot_id,'suji-day');
+  }
+  assert.ok(!state.calls.some(row=>row.name==='Race'&&row.method==='filter'&&row.args[0]?.race_date?.$gte));
+});
+
+test('FINAL does not start cold suji collection and unavailable optional evidence never stops saving forecasts',async t=>{
+  const race=makeRace('no-suji-final',2,{deadline:'2026-11-22T03:10:00Z',exhibition_ready:true});
+  const prior={...buildRaceForecast({race,entries:entriesFor(race),stage:'PRE',now:'2026-11-22T02:30:00Z'}).record,
+    id:'pre-no-suji',created_date:'2026-11-22T02:30:01Z'};
+  const state=setup(t,{races:[race],entries:entriesFor(race,true),forecasts:[prior],suji:[]});
+  const output=await runV8LiveCapture(state.client);
+  assert.equal(output.final,1);assert.equal(output.venue_suji.cold_build_attempts,0);
+  assert.ok(!state.calls.some(row=>row.name==='V8VenueSujiSnapshot'&&row.method==='create'));
+  assert.ok(!state.calls.some(row=>row.name==='Race'&&row.method==='filter'&&row.args[0]?.race_date?.$gte));
+  const saved=state.tables.V8RaceForecast.find(row=>row.stage==='FINAL');
+  assert.equal(saved.venue_evidence.suji.profile,null);assert.ok(saved.final_selection.tickets.length>=6);
+});
+
+test('revision8 capture preserves compatible policy2 saved PRE instead of falling back to an older legacy day',()=>{
+  const race=makeRace('compatible',1),row=buildRaceForecast({race,entries:entriesFor(race),stage:'PRE',now:'2026-11-22T02:30:00Z'}).record;
+  const prior={...row,id:'policy2',revision:'V8_FORECAST_7_HEAD_COVERAGE',created_date:'2026-11-22T02:30:01Z',
+    final_selection:{...row.final_selection,policy_revision:'V8_RULE_BUY_2'}};
+  const legacy={...row,id:'legacy',revision:'V8_FORECAST_5_RECENT_LANE',stage:'DAY_BEFORE',generated_at:'2026-11-21T10:00:00Z'};
+  assert.equal(selectCaptureBaseline([legacy,prior]).id,'policy2');
+  const copy=structuredClone(prior);copy.final_selection.tickets=['1-1-2'];
+  assert.equal(selectCaptureBaseline([legacy,copy]).id,'legacy');
 });

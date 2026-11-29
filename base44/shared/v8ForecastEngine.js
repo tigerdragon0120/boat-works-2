@@ -2,12 +2,12 @@
 // Ordinal research scores are NOT occurrence probabilities or expected returns.
 // This module is pure and portable between Node and Deno.
 import {buildSumEvidence, selectedSumModel} from './v8SumTheory.js';
-import {buildScenarioTickets, SCENARIO_TICKET_REVISION, SCENARIO_TICKET_BASIS} from './v8ScenarioTickets.js';
-import {buildRacerParameters, parameterBoatFields, racerScenarioEvidence, roleAdjustedBoatScore} from './v8RacerParameters.js';
+import {rankScenarioTicketCandidates, SCENARIO_TICKET_REVISION, SCENARIO_TICKET_BASIS} from './v8ScenarioTickets.js';
+import {buildRacerParameters, parameterBoatFields, racerScenarioEvidence} from './v8RacerParameters.js';
 import {buildRecentLaneEvidence,recentLaneEvidenceKey,RECENT_LANE_PRIOR_STRENGTH} from './v8RecentLaneEvidence.js';
 import {buildVenueEvidence,venueEvidenceKey,applyVenueToScenarios,buildFinalTicketSelection,decideFinalSelection,
   FINAL_SELECTION_REVISION,FINAL_BUY_POLICY_REVISION} from './v8FinalTickets.js';
-export const FORECAST_REVISION = 'V8_FORECAST_7_HEAD_COVERAGE';
+export const FORECAST_REVISION = 'V8_FORECAST_8_VENUE_SUJI';
 export const FINAL_ODDS_MAX_AGE_MS = 5 * 60 * 1000;
 const CUTOFF_MS = 60000;
 const STAGES = ['DAY_BEFORE', 'PRE', 'FINAL'];
@@ -288,12 +288,13 @@ function buildScenarios(boats, complete) {
   push(inside, 'ESCAPE', inside.score + 10 - Math.max(0, startEdge(nearest, inside)) * .7,
     inside.boat_number + '号艇が内側から先行する仮説。選手・モーター・節間評価と内側のスタート差を参考にする');
   ordered.slice(1).forEach((boat, index) => {
-    const course = index + 2;
+    const course = complete ? boat.observed_course : boat.expected_course;
     const weakness = (100 - inside.score) * .08;
     const edge = startEdge(boat, ordered[index]);
-    if (course === 2 || course === 3) {
+    if ([2, 3, 4, 6].includes(course)) {
       push(boat, 'SASHI', boat.score + weakness - 7 - (course - 2) * 3,
-        boat.boat_number + '号艇が先行艇の内を狙う仮説。先行艇が残る組み合わせも比較する');
+        boat.boat_number + (course >= 4 ? '号艇が攻めの内側を差す仮説（二番差しを含む）。先行艇の残りと進路を比較する'
+          : '号艇が先行艇の内を狙う仮説。先行艇が残る組み合わせも比較する'));
     }
     push(boat, 'MAKURI', boat.score + weakness + edge - 7 - (course - 2) * 4,
       boat.boat_number + '号艇が外から攻める仮説。内側とのスタート差と伸びの裏付けを確認する');
@@ -304,22 +305,22 @@ function buildScenarios(boats, complete) {
   });
   return out.sort((a, b) => b.score - a.score || a.key.localeCompare(b.key));
 }
-function candidateTickets(boats, scenarios) {
+function candidateTicketRankings({boats, scenarios, stage, exhibitionComplete, venueSujiProfile = null, venueProfile = null}) {
   if (!scenarios.length) return [];
-  const leader = new Map();
-  for (const scenario of scenarios) if (!leader.has(scenario.leader)) leader.set(scenario.leader, scenario);
-  const rows = [];
-  for (const a of boats) for (const b of boats) for (const c of boats) {
-    if (a.boat_number === b.boat_number || a.boat_number === c.boat_number || b.boat_number === c.boat_number) continue;
-    const scenario = leader.get(a.boat_number);
-    if (!scenario) continue;
-    rows.push({
-      ticket: [a.boat_number, b.boat_number, c.boat_number].join('-'),
-      score: scenario.score * .58 + roleAdjustedBoatScore(b,2) * .27 + roleAdjustedBoatScore(c,3) * .15
-        + (scenario.beneficiaries.includes(b.boat_number) ? 2 : 0),
-    });
+  const byTicket = new Map();
+  for (const scenario of scenarios) {
+    for (const conditional of rankScenarioTicketCandidates({scenario, boats, stage, exhibitionComplete, venueSujiProfile, venueProfile})) {
+      const row = {...conditional, score:scenario.score * .58 + conditional.score * .42,
+        score_type:'UNCALIBRATED_RESEARCH_TICKET_SCORE',
+        ranking_components:{scenario_score:scenario.score,scenario_weight:.58,
+          conditional_score:conditional.score,conditional_weight:.42}};
+      const previous = byTicket.get(row.ticket);
+      if (!previous || row.score > previous.score || (row.score === previous.score && row.scenario_key.localeCompare(previous.scenario_key) < 0)) {
+        byTicket.set(row.ticket, row);
+      }
+    }
   }
-  return rows.sort((a, b) => b.score - a.score || a.ticket.localeCompare(b.ticket)).slice(0, 8).map(row => row.ticket);
+  return [...byTicket.values()].sort((a, b) => b.score - a.score || a.ticket.localeCompare(b.ticket)).slice(0, 8);
 }
 function useBaseline(baseline, race, now, replay = false) {
   if (!baseline?.id || !['DAY_BEFORE', 'PRE'].includes(baseline.stage) || baseline.race_key !== race.race_key
@@ -419,7 +420,7 @@ export function forecastRecentLaneKey(input){
 export function forecastVenueKey(input){
   return input?.race?venueEvidenceKey(buildVenueEvidence(input)):venueEvidenceKey(input);
 }
-function buildForecast({ race, entries = [], stage, now: nowText, baseline = null, odds = null, weather = null, originalExhibition = null,venueProfile=null }, replay = false) {
+function buildForecast({ race, entries = [], stage, now: nowText, baseline = null, odds = null, weather = null, originalExhibition = null,venueProfile=null,venueSujiProfile=null }, replay = false) {
   const now = forecastTime(nowText), deadline = forecastTime(race?.deadline);
   if (!STAGES.includes(stage)) return { ok: false, reason: 'INVALID_STAGE' };
   if (!race?.id || !/^\d{4}-\d{2}-\d{2}_\d{2}_\d{2}$/.test(race?.race_key || '')
@@ -458,7 +459,7 @@ function buildForecast({ race, entries = [], stage, now: nowText, baseline = nul
     exhibitionComplete:complete,replay});
   const recentEvidence=buildRecentLaneEvidence({race,entries:sorted,stage,now:nowText,baseline:savedBaseline,
     exhibitionComplete:complete,replay});
-  const venueEvidence=buildVenueEvidence({race,venueProfile,stage,now:nowText,baseline:savedBaseline,exhibitionComplete:complete,replay});
+  const venueEvidence=buildVenueEvidence({race,venueProfile,venueSujiProfile,stage,now:nowText,baseline:savedBaseline,exhibitionComplete:complete,replay});
   rawBoats=rawBoats.map((boat,index)=>{
     const parameters=racerEvidence.boats[index],selected=complete?boat.observed_course:boat.expected_course;
     const legacyCourse=courseRecord(sorted[index],selected);
@@ -483,25 +484,42 @@ function buildForecast({ race, entries = [], stage, now: nowText, baseline = nul
   sum.evidence.used_for_scoring = stage === 'FINAL' && sum.evidence.status === 'READY' && evaluated.meaningful && enoughBoats;
   if (stage === 'FINAL' && sum.evidence.status !== 'READY') missing.push('SUM_NOT_APPLIED');
   const scenarios = evaluated.meaningful && enoughBoats ? applyVenueToScenarios({scenarios:buildScenarios(evaluated.boats,complete),
-    boats:allEvaluated,venueEvidence,stage,exhibitionComplete:complete}).map(scenario => ({
-    ...scenario,
-    recent_lane_evidence:(()=>{
-      const row=recentEvidence.boats.find(item=>item.boat_number===scenario.leader);
-      return row?.snapshot?{boat_number:row.boat_number,registration_number:row.registration_number,lane:row.lane,
-        selected_course:row.selected_course,snapshot_id:row.snapshot_id,source_basis:row.source_basis,
-        scoring:JSON.parse(JSON.stringify(row.scoring))}:null;
-    })(),
-    tickets:buildScenarioTickets({scenario,boats:allEvaluated,stage,exhibitionComplete:complete}),
-    ticket_revision:SCENARIO_TICKET_REVISION, ticket_basis:SCENARIO_TICKET_BASIS,
-  })) : [];
+    boats:allEvaluated,venueEvidence,stage,exhibitionComplete:complete}).map(scenario => {
+    const ticketRankings=rankScenarioTicketCandidates({scenario,boats:allEvaluated,stage,exhibitionComplete:complete,
+      venueSujiProfile:venueEvidence.suji.profile,venueProfile:venueEvidence.profile}).slice(0,8);
+    return {
+      ...scenario,
+      recent_lane_evidence:(()=>{
+        const row=recentEvidence.boats.find(item=>item.boat_number===scenario.leader);
+        return row?.snapshot?{boat_number:row.boat_number,registration_number:row.registration_number,lane:row.lane,
+          selected_course:row.selected_course,snapshot_id:row.snapshot_id,source_basis:row.source_basis,
+          scoring:JSON.parse(JSON.stringify(row.scoring))}:null;
+      })(),
+      tickets:ticketRankings.map(row=>row.ticket),ticket_rankings:ticketRankings,
+      ticket_revision:SCENARIO_TICKET_REVISION, ticket_basis:SCENARIO_TICKET_BASIS,
+    };
+  }) : [];
   const comparison = compare(savedBaseline, allEvaluated, scenarios, complete, stage);
   const venueChanged=!!savedBaseline&&(venueEvidence.profile?.snapshot_id??null)!==(savedBaseline.venue_evidence?.profile?.snapshot_id??null);
+  const sourceSujiHash=profile=>profile?.source_content_hash||profile?.content_hash||null;
+  const sujiChanged=!!savedBaseline&&sourceSujiHash(venueEvidence.suji.profile)!==sourceSujiHash(savedBaseline.venue_evidence?.suji?.profile);
+  const modelChanged=!!savedBaseline&&savedBaseline.revision!==FORECAST_REVISION;
   comparison.venue_inputs_changed=venueChanged;
-  comparison.non_exhibition_global_changes=venueChanged?['venue_profile']:[];
+  comparison.venue_suji_inputs_changed=sujiChanged;
+  comparison.model_revision_changed=modelChanged;
+  comparison.non_exhibition_global_changes=[...(venueChanged?['venue_profile']:[]),...(sujiChanged?['venue_suji_profile']:[]),...(modelChanged?['model_revision']:[])];
   if(savedBaseline){
+    if(modelChanged){
+      comparison.non_exhibition_inputs_changed=true;
+      comparison.changes.push('事前保存後に予想方式が更新されています。買い目の差には方式更新の影響も含まれます');
+      comparison.checkpoint_results.push({label:'予想方式',status:'CHANGED',detail:'事前の保存記録を維持し、方式更新を展示の変化と分けて表示'});
+    }
     comparison.checkpoint_results.push({label:'場のコース別根拠',status:venueChanged?'CHANGED':venueEvidence.profile?'SUPPORTED':'UNKNOWN',
       detail:venueEvidence.change_note||'場の資料の取得待ち'});
     if(venueChanged){comparison.non_exhibition_inputs_changed=true;comparison.changes.push('展示以外の場の資料も追加・更新されています');}
+    comparison.checkpoint_results.push({label:'場別のスジ実績',status:sujiChanged?'CHANGED':venueEvidence.suji.profile?'SUPPORTED':'UNKNOWN',
+      detail:venueEvidence.suji.change_note||'場別のスジ実績は未取得または集計待ち'});
+    if(sujiChanged){comparison.non_exhibition_inputs_changed=true;comparison.changes.push('展示以外の場別スジ実績を追加しています');}
   }
   const recentChanged=savedBaseline?recentEvidence.boats.filter(row=>{
     const old=savedBaseline.recent_lane_evidence?.boats?.find(item=>item.boat_number===row.boat_number&&item.registration_number===row.registration_number);
@@ -538,7 +556,9 @@ function buildForecast({ race, entries = [], stage, now: nowText, baseline = nul
   }
   racerEvidence.non_exhibition_inputs_changed=comparison.non_exhibition_inputs_changed===true;
   racerEvidence.non_exhibition_changes=comparison.non_exhibition_changes||[];
-  const researchTickets = candidateTickets(evaluated.boats, scenarios);
+  const researchTicketRankings = candidateTicketRankings({boats:allEvaluated,scenarios,stage,exhibitionComplete:complete,
+    venueSujiProfile:venueEvidence.suji.profile,venueProfile:venueEvidence.profile});
+  const researchTickets = researchTicketRankings.map(row=>row.ticket);
   const finalSelection=buildFinalTicketSelection({boats:allEvaluated,scenarios,venueEvidence,stage,exhibitionComplete:complete,replay});
   const decision=decideFinalSelection({race,stage,now,baseline:savedBaseline,comparison,complete,odds,
     meaningful:evaluated.meaningful,boats:allEvaluated,selection:finalSelection,replay});
@@ -548,6 +568,7 @@ function buildForecast({ race, entries = [], stage, now: nowText, baseline = nul
     forecastTime(conditions.observed_at) || 0,
     forecastTime(sum.evidence.input_as_of) || 0,
     forecastTime(venueEvidence.profile?.available_at)||0,
+    forecastTime(venueEvidence.suji.profile?.available_at)||0,forecastTime(venueEvidence.suji.snapshot_available_at)||0,
     ...recentEvidence.boats.map(row=>forecastTime(row.available_at)||0),
     ...racerEvidence.boats.flatMap(row=>[forecastTime(row.profile?.source?.available_at)||0,
       forecastTime(row.frame_tendencies?.latest_source_at||row.frame_tendencies?.as_of)||0]));
@@ -564,7 +585,9 @@ function buildForecast({ race, entries = [], stage, now: nowText, baseline = nul
     racer_evidence:racerHashEvidence,
     venue_evidence:venueEvidence,final_selection:finalSelection,
     recent_lane_evidence:Object.fromEntries(Object.entries(recentEvidence).filter(([key])=>key!=='as_of')),
-    scenario_tickets:scenarios.map(scenario => ({key:scenario.key,tickets:scenario.tickets,revision:scenario.ticket_revision})) });
+    scenario_tickets:scenarios.map(scenario => ({key:scenario.key,tickets:scenario.tickets,
+      rankings:scenario.ticket_rankings,revision:scenario.ticket_revision})),
+    research_ticket_rankings:researchTicketRankings });
   const recentKey=recentLaneEvidenceKey(recentEvidence);
   const venueKey=venueEvidenceKey(venueEvidence);
   return { ok: true, record: {
@@ -574,6 +597,7 @@ function buildForecast({ race, entries = [], stage, now: nowText, baseline = nul
     race_number: Number(race.race_number), deadline: race.deadline, stage, generated_at: new Date(now).toISOString(),
     input_as_of: new Date(maxSourceAt).toISOString(), boats: allEvaluated,
     scenarios, top_scenario_key: scenarios[0]?.key || null, research_tickets: researchTickets,
+    research_ticket_rankings:researchTicketRankings,
     comparison, decision, priority_score: round(scenarios[0]?.score ?? 0),
     quality: !evaluated.meaningful || (stage === 'FINAL' && !complete) || !enoughBoats ? 'PARTIAL' : 'CAPTURED',
     missing: [...new Set(missing)], conditions, exhibition_complete: complete,
@@ -598,6 +622,9 @@ function buildForecast({ race, entries = [], stage, now: nowText, baseline = nul
       racer_parameters_revision:racerEvidence.revision,racer_parameters_used:evaluated.racer_parameters_used,
       recent_lane_revision:recentEvidence.revision,recent_lane_used:recentEvidence.boats.some(row=>row.scoring.used),
       venue_revision:venueEvidence.revision,venue_snapshot_id:venueEvidence.profile?.snapshot_id||null,venue_used:venueEvidence.used,
+      venue_suji_revision:venueEvidence.suji.profile?.revision||null,venue_suji_snapshot_id:venueEvidence.suji.snapshot_id||null,
+      venue_suji_content_hash:sourceSujiHash(venueEvidence.suji.profile),
+      venue_suji_used:scenarios.some(row=>row.ticket_rankings?.some(ticket=>ticket.venue_suji_evidence?.applied===true)),
       final_selection_revision:FINAL_SELECTION_REVISION,
       taro_official_strategy_reproduced: false,
       research_only: true, content_fingerprint: contentHash,

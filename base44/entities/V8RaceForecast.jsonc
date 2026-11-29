@@ -1,11 +1,11 @@
 {
   "name": "V8RaceForecast",
   "type": "object",
-  "description": "\u524d\u65e5\u30fb\u5c55\u793a\u524d\u30fb\u5c55\u793a\u5f8c\u306e\u5c55\u958b\u4e88\u60f3\u3092\u4e0d\u5909\u4fdd\u5b58\u3002\u7de0\u5207\u524d\u306eLIVE\u3068\u6b20\u843d\u88dc\u5b8c\u306eREPLAY\u3092\u533a\u5225\u3057\u3001\u5168\u30ec\u30fc\u30b9\u306e\u6bb5\u968e\u5225\u691c\u8a3c\u306b\u5229\u7528\u3059\u308b\u3002",
+  "description": "前日・展示前・展示後の展開予想を不変保存。締切前のLIVEと欠落補完のREPLAYを区別し、全レースの段階別検証に利用する。",
   "properties": {
     "venue_evidence": {
       "type": "object",
-      "description": "予想時点に固定した公式の場別入着率・決まり手・進入傾向。使用した集計期間、取得時刻、事前からの再利用と補正を保存する。"
+      "description": "予想時点に固定した公式の場別入着率・決まり手・進入傾向と、保存確定結果から集計したコース×決まり手×相手のスジ実績。期間・件数・取得時刻・参照記録・事前からの再利用を保存する。"
     },
     "venue_key": {
       "type": "string",
@@ -140,11 +140,18 @@
         "LIVE",
         "REPLAY"
       ],
-      "description": "LIVE=\u7de0\u5207\u524d\u306e\u5b9f\u4fdd\u5b58\u3002REPLAY=\u6b20\u843d\u3057\u305f\u6bb5\u968e\u3092\u4e8b\u5f8c\u306b\u518d\u69cb\u6210\u3057\u305f\u691c\u8a3c\u7528\u4e88\u60f3\u3002\u65e7\u8a18\u9332\u306e\u672a\u6307\u5b9a\u306fLIVE\u3002"
+      "description": "LIVE=締切前の実保存。REPLAY=欠落した段階を事後に再構成した検証用予想。旧記録の未指定はLIVE。"
     },
     "input_snapshot": {
       "type": "object",
-      "description": "\u518d\u69cb\u6210\u306b\u5b9f\u969b\u306b\u4f7f\u3063\u305f\u5165\u529b\u3002\u7d50\u679c\u3068\u6255\u623b\u306f\u542b\u307e\u306a\u3044\u3002\u751f\u6210\u6642\u523b\u3092\u9061\u3089\u305b\u306a\u3044\u3002"
+      "description": "再構成に実際に使った入力。結果と払戻は含まない。生成時刻を遡らせない。"
+    },
+    "research_ticket_rankings": {
+      "type": "array",
+      "items": {
+        "type": "object"
+      },
+      "description": "総合研究8点の採用展開、共通のスジ評価、場別補正の保存根拠。確率ではない。"
     }
   },
   "required": [

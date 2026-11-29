@@ -7,6 +7,7 @@ export default function V8TicketList({tickets=[],displayOdds,race,now,blocked=fa
   const odds=oddsView || buildTicketOdds({tickets,displayOdds,race,now,blocked});
   if(!tickets.length)return null;
   const unavailable=['UNAVAILABLE','INVALID'].includes(odds.status);
+  const selectionRanking=Array.isArray(rankedRows)&&rankedRows.length>0&&rankedRows.every(row=>row.label==='選抜内の評価順');
   const quoteLabel=odds.saved?'最終判定時の参考値':odds.historical?'締切前の参考値':odds.stale?'更新待ち・前回取得値':'取得時点の参考値';
   return <div className="space-y-3">
     <div className="rounded-xl border border-sky-200 bg-sky-50/60 px-3 py-3 sm:px-4">
@@ -20,14 +21,15 @@ export default function V8TicketList({tickets=[],displayOdds,race,now,blocked=fa
       </div>
       <p className="mt-2 text-[10px] leading-5 text-slate-500">払戻額をそろえる配分での参考倍率です。検証成績は各買い目100円で計算します。</p>
     </div>
-    <ol role="list" aria-label={rankedRows?'推定順位順の最終買い目と取得オッズ':'三連単の買い目と取得オッズ'} className="grid grid-cols-[repeat(auto-fit,minmax(min(100%,14rem),1fr))] gap-2 sm:gap-3">
+    <ol role="list" aria-label={rankedRows?selectionRanking?'選抜内の評価順の最終買い目と取得オッズ':'推定順位順の最終買い目と取得オッズ':'三連単の買い目と取得オッズ'} className="grid grid-cols-[repeat(auto-fit,minmax(min(100%,14rem),1fr))] gap-2 sm:gap-3">
     {tickets.map((ticket,index)=>{
       const value=String(ticket), boats=value.split('-');
       const valid=/^[1-6]-[1-6]-[1-6]$/.test(value)&&new Set(boats).size===3;
       const ranked=Array.isArray(rankedRows)?rankedRows.find(row=>row.ticket===value):null;
+      const selected=ranked?.label==='選抜内の評価順';
       return <li key={`${value}-${index}`} data-ticket={value} data-rank={ranked?.rank} className="min-w-0 rounded-xl border border-slate-200 bg-white px-3 py-3 text-slate-900 shadow-sm">
-        {ranked&&<p className="mb-3 flex items-center justify-between gap-2 text-xs font-bold text-sky-800"><span>推定 {ranked.rank}位</span>{ranked.label&&<span className="text-[10px] font-medium text-slate-500">{ranked.label}</span>}</p>}
-        <span className="sr-only">{valid?`${ranked?`推定順位${ranked.rank}位`:`買い目${index+1}`}：${boats.map((boat,position)=>`${position+1}着${boat}号艇`).join('、')}`:`買い目${index+1}：${value}`}</span>
+        {ranked&&<p className="mb-3 flex items-center justify-between gap-2 text-xs font-bold text-sky-800"><span>{selected?'選抜内':'推定'} {ranked.rank}位</span>{ranked.label&&<span className="text-[10px] font-medium text-slate-500">{ranked.label}</span>}</p>}
+        <span className="sr-only">{valid?`${ranked?`${selected?'選抜内の評価順位':'推定順位'}${ranked.rank}位`:`買い目${index+1}`}：${boats.map((boat,position)=>`${position+1}着${boat}号艇`).join('、')}`:`買い目${index+1}：${value}`}</span>
         <div aria-hidden="true" className="flex items-center gap-3">
           {!ranked&&<span className="w-5 shrink-0 pt-5 text-center text-xs font-bold tabular-nums text-slate-500">{String(index+1).padStart(2,'0')}</span>}
           {valid?<div className="grid min-w-0 flex-1 grid-cols-[1fr_auto_1fr_auto_1fr] items-end gap-1">

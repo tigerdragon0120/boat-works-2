@@ -1,0 +1,31 @@
+{
+  "name": "V8VenueSujiSnapshot",
+  "type": "object",
+  "description": "保存済み公式確定結果から、対象日の前日まで90日間の実進入コース・決まり手別の相手分布を固定保存する。PROFILEは対象日・場ごとに不変。全ページ確認に失敗した部分集計は保存しない。EMPTYも当日固定し、REFRESHは失敗後24時間の再試行抑制専用。",
+  "properties": {
+    "revision": {"type": "string"},
+    "record_type": {"type": "string", "enum": ["PROFILE", "REFRESH"]},
+    "status": {"type": "string", "enum": ["READY", "EMPTY", "FAILED"]},
+    "snapshot_key": {"type": "string"},
+    "venue_code": {"type": "string"},
+    "target_race_date": {"type": "string", "format": "date"},
+    "source": {"type": "string", "enum": ["SAVED_OFFICIAL_RESULTS"]},
+    "period_start": {"type": "string", "format": "date"},
+    "period_end": {"type": "string", "format": "date"},
+    "as_of": {"type": "string", "format": "date-time"},
+    "available_at": {"type": "string", "format": "date-time", "description": "profile.available_atと同一。利用時はsnapshot.created_dateも予想時刻以前であることが必須。"},
+    "attempted_at": {"type": "string", "format": "date-time"},
+    "next_retry_at": {"type": "string", "format": "date-time"},
+    "reason": {"type": "string"},
+    "sample_size": {"type": "number"},
+    "content_hash": {"type": "string"},
+    "profile": {"type": "object", "description": "ハッシュ検証済みの元profile。DBのidやcreated_dateを本体へ追記しない。"}
+  },
+  "required": ["revision", "record_type", "status", "snapshot_key", "venue_code", "target_race_date", "source", "period_start", "period_end", "attempted_at"],
+  "rls": {
+    "read": {},
+    "create": {"user_condition": {"role": "none"}},
+    "update": {"user_condition": {"role": "none"}},
+    "delete": {"user_condition": {"role": "none"}}
+  }
+}

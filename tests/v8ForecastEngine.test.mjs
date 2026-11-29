@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { buildRaceForecast, FORECAST_REVISION } from '../base44/shared/v8ForecastEngine.js';
+import {FINAL_BUY_POLICY_REVISION} from '../base44/shared/v8FinalTickets.js';
 
 const race = {
   id: 'race-1', race_key: '2026-11-22_01_08', race_date: '2026-11-22',
@@ -145,7 +146,7 @@ test('V8 retains eight research tickets and requires its own final-selection gat
   const record = buildRaceForecast({ ...args, prediction: null }).record;
   assert.equal(record.decision.status, 'WATCH');
   assert.equal(record.decision.research_only, true);
-  assert.equal(record.decision.strategy, 'V8_RULE_BUY_2');
+  assert.equal(record.decision.strategy, FINAL_BUY_POLICY_REVISION);
   assert.equal(record.decision.source_prediction_id, null);
   assert.equal(record.provenance.prediction_id, null);
   assert.equal(record.research_tickets.length,8);
@@ -209,20 +210,59 @@ test('final content identity is deterministic, changes with quotes and preserves
 });
 test('new forecasts persist independent ticket sets for every scenario in both stages', () => {
   for (const record of [buildRaceForecast({race,entries,stage:'PRE',now:preNow}).record,buildRaceForecast(finalArgs()).record]) {
-    assert.equal(record.revision,'V8_FORECAST_7_HEAD_COVERAGE');
+    assert.equal(record.revision,'V8_FORECAST_8_VENUE_SUJI');
     assert.ok(record.scenarios.length>=6);
     for (const scenario of record.scenarios) {
-      assert.equal(scenario.ticket_revision,'V8_SCENARIO_TICKETS_2_RACER_PARAMETERS');
+      assert.equal(scenario.ticket_revision,'V8_SCENARIO_TICKETS_3_VENUE_SUJI');
       assert.equal(scenario.ticket_basis,'FORECAST_SNAPSHOT');
       assert.equal(scenario.tickets.length,8);
       assert.equal(new Set(scenario.tickets).size,8);
       assert.ok(scenario.tickets.every(ticket=>ticket.startsWith(scenario.leader+'-')));
+      assert.deepEqual(scenario.ticket_rankings.map(row=>row.ticket),scenario.tickets);
+      assert.ok(scenario.ticket_rankings.every(row=>row.scenario_key===scenario.key&&row.reasons.length>0&&row.components));
     }
     assert.equal(record.research_tickets.length,8);
+    assert.deepEqual(record.research_ticket_rankings.map(row=>row.ticket),record.research_tickets);
+    assert.ok(record.research_ticket_rankings.every(row=>row.score_type==='UNCALIBRATED_RESEARCH_TICKET_SCORE'));
     assert.deepEqual(record.decision.tickets,record.final_selection.tickets);
     assert.ok(record.final_selection.ticket_count>=6&&record.final_selection.ticket_count<=12);
-    assert.equal(record.provenance.scenario_ticket_revision,'V8_SCENARIO_TICKETS_2_RACER_PARAMETERS');
+    assert.equal(record.provenance.scenario_ticket_revision,'V8_SCENARIO_TICKETS_3_VENUE_SUJI');
   }
+});
+test('four- and six-course sashi are modeled prospectively with the existing course-distance penalty',()=>{
+  const record=buildRaceForecast({race,entries,stage:'PRE',now:preNow}).record;
+  for(const course of [2,3,4,6]){
+    const row=record.scenarios.find(scenario=>scenario.key===course+'_SASHI');
+    assert.ok(row,course+'-course sashi must be available');
+    assert.equal(row.tickets.length,8);assert.ok(row.tickets.every(ticket=>ticket.startsWith(course+'-')));
+    assert.equal(row.score_type,'UNCALIBRATED_SCENARIO_SCORE');
+  }
+  assert.match(record.scenarios.find(scenario=>scenario.key==='4_SASHI').reason,/二番差し/);
+  assert.match(record.scenarios.find(scenario=>scenario.key==='6_SASHI').reason,/二番差し/);
+  // A stronger outer hypothesis is not manufactured by an extra sashi bonus.
+  assert.ok(record.scenarios.find(scenario=>scenario.key==='6_SASHI').score
+    <record.scenarios.find(scenario=>scenario.key==='4_SASHI').score);
+});
+test('sashi eligibility follows actual exhibition course instead of the boat number',()=>{
+  const args=finalArgs();
+  const result=buildRaceForecast({...args,entries:args.entries.map(entry=>({...entry,
+    exhibition_course:entry.boat_number===4?5:entry.boat_number===5?4:entry.boat_number}))}).record;
+  assert.ok(result.scenarios.some(scenario=>scenario.key==='5_SASHI'));
+  assert.equal(result.scenarios.some(scenario=>scenario.key==='4_SASHI'),false);
+  assert.ok(args.baseline.scenarios.some(scenario=>scenario.key==='4_SASHI'));
+  assert.equal(args.baseline.scenarios.some(scenario=>scenario.key==='5_SASHI'),false);
+});
+test('research tickets compare all methods of the same head and retain the winning explanation',()=>{
+  const field=entries.map(entry=>({...entry,national_win_rate:entry.boat_number===3?6:entry.boat_number===1?3:5,
+    national_2rate:entry.boat_number===3?60:35,local_win_rate:entry.boat_number===3?6:5,
+    avg_st:.15,motor_f2_rate:entry.boat_number===3?60:35,section_finishes:'3-4-3'}));
+  const record=buildRaceForecast({race,entries:field,stage:'PRE',now:preNow}).record;
+  assert.equal(record.scenarios.find(scenario=>scenario.leader===3).key,'3_MAKURISASHI');
+  const outsidePair=record.research_ticket_rankings.find(row=>row.ticket==='3-4-5');
+  assert.ok(outsidePair,'the outside pair must not disappear behind the leading makuri-sashi hypothesis');
+  assert.equal(outsidePair.scenario_key,'3_MAKURI');
+  assert.ok(outsidePair.reasons.some(reason=>reason.includes('外側の連動')));
+  assert.equal(new Set(record.research_tickets).size,8);
 });
 test('post-race weather is not accepted as pre-race evidence', () => {
   const result = buildRaceForecast({ ...finalArgs(), weather: {

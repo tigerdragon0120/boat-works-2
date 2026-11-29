@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {buildScenarioTickets,scenarioTicketView,SCENARIO_TICKET_REVISION,SCENARIO_TICKET_BASIS} from '../base44/shared/v8ScenarioTickets.js';
+import {buildScenarioTickets,rankScenarioTicketCandidates,scenarioTicketView,SCENARIO_TICKET_REVISION,SCENARIO_TICKET_BASIS} from '../base44/shared/v8ScenarioTickets.js';
+import {buildVenueSujiProfile} from '../base44/shared/v8VenueSuji.js';
 
 const boats = () => Array.from({length:6},(_,index)=>({boat_number:index+1,active:true,score:60,
   expected_course:index+1,observed_course:index+1}));
@@ -24,6 +25,19 @@ test('each conditional set fixes its own leader and contains eight unique legal 
     assert.deepEqual(buildScenarioTickets({...input,boats:[...input.boats].reverse()}),tickets);
   }
 });
+test('the common scorer exposes every legal follower pair with bounded, explained scores',()=>{
+  for(const method of ['ESCAPE','SASHI','MAKURI','MAKURISASHI']){
+    const input=args(method),before=JSON.stringify(input),rows=rankScenarioTicketCandidates(input);
+    assert.equal(rows.length,20);assert.equal(new Set(rows.map(row=>row.ticket)).size,20);
+    assert.ok(rows.every(row=>row.ticket.startsWith('3-')&&new Set(row.ticket.split('-')).size===3));
+    assert.ok(rows.every(row=>Number.isFinite(row.score)&&row.score>=0&&row.score<=100));
+    assert.ok(rows.every(row=>row.scenario_key===input.scenario.key&&row.method===method));
+    assert.ok(rows.every(row=>row.score_type==='UNCALIBRATED_CONDITIONAL_SCORE'&&row.reasons.length>0));
+    assert.ok(rows.every(row=>row.components.venue_suji===0));
+    assert.deepEqual(buildScenarioTickets(input),rows.slice(0,8).map(row=>row.ticket));
+    assert.equal(JSON.stringify(input),before);
+  }
+});
 test('same-leader sashi, makuri and makuri-sashi reflect distinct following relationships',()=>{
   // Equal ability isolates the conditional method assumption from boat quality.
   const sashi=buildScenarioTickets(args('SASHI'));
@@ -33,6 +47,55 @@ test('same-leader sashi, makuri and makuri-sashi reflect distinct following rela
   assert.equal(sashi[0].split('-')[1],'1');
   assert.equal(makuri[0].split('-')[1],'4');
   assert.ok(makuriSashi[0].split('-').includes('1'));
+});
+test('four- and six-course sashi retain the inside survivor without treating them as makuri',()=>{
+  for(const leader of [4,6]){
+    const common={boats:boats(),stage:'FINAL',exhibitionComplete:true};
+    const sashi=rankScenarioTicketCandidates({...common,scenario:{...scenario('SASHI',leader),beneficiaries:[]}});
+    const makuri=rankScenarioTicketCandidates({...common,scenario:{...scenario('MAKURI',leader),beneficiaries:[]}});
+    assert.equal(sashi[0].ticket.split('-')[1],'1');
+    assert.ok(sashi[0].reasons.some(reason=>reason.includes('内艇の残り')));
+    if(leader===4)assert.equal(makuri[0].ticket.split('-')[1],'5');
+    assert.notEqual(sashi.find(row=>row.ticket===leader+'-1-2').score,makuri.find(row=>row.ticket===leader+'-1-2').score);
+  }
+});
+test('missing venue suji evidence leaves conditional rules intact and venue marginals apply once',()=>{
+  const input=args('MAKURISASHI'),base=rankScenarioTicketCandidates(input);
+  assert.deepEqual(rankScenarioTicketCandidates({...input,venueSujiProfile:null,venueProfile:null}),base);
+  const invalid=rankScenarioTicketCandidates({...input,venueSujiProfile:{venue_code:'01',groups:{}}});
+  assert.deepEqual(invalid.map(row=>[row.ticket,row.score]),base.map(row=>[row.ticket,row.score]));
+  assert.ok(invalid.every(row=>row.components.venue_suji===0&&row.venue_suji_evidence?.applied!==true));
+  const venueProfile={courses:{'4':{second_rate:100,third_rate:0}}};
+  const adjusted=rankScenarioTicketCandidates({...input,venueProfile});
+  const second=adjusted.find(row=>row.ticket==='3-4-1'),third=adjusted.find(row=>row.ticket==='3-1-4');
+  assert.equal(second.components.second_role_score,60);assert.equal(second.components.second_score,66);
+  assert.equal(third.components.third_role_score,60);assert.equal(third.components.third_score,51);
+  assert.ok(adjusted.every(row=>row.ticket.startsWith('3-')));
+});
+test('venue suji follows actual entry courses and preserves the conditional source evidence',()=>{
+  const finish=[3,1,4,2,5,6];
+  const races=Array.from({length:5},(_,index)=>({id:'history-'+index,race_key:'2026-11-20_07_'+String(index+1).padStart(2,'0'),
+    race_date:'2026-11-20',venue_code:'07',race_number:index+1,status:'finished',
+    created_date:'2026-11-20T00:00:00Z',updated_date:'2026-11-20T09:00:00Z'}));
+  const results=races.map(race=>({id:'result-'+race.id,race_id:race.id,source:'BOATCAST',is_finished:true,
+    result_status:'RESULT_FINAL',details_complete:true,winning_method:'まくり差し',
+    created_date:'2026-11-20T09:00:00Z',updated_date:'2026-11-20T09:01:00Z',details_fetched_at:'2026-11-20T09:00:00Z',
+    result_trifecta:'3-1-4',finish_order:finish,boats:[1,2,3,4,5,6].map(boat=>({boat_number:boat,course:boat,
+      finish_order:finish.indexOf(boat)+1,winning_method:boat===3?'まくり差し':null,f_flag:null}))}));
+  const profile=buildVenueSujiProfile({races,results,venueCode:'07',raceDate:'2026-11-22',asOf:'2026-11-22T04:00:00Z'});
+  assert.equal(profile.sample_size,5);
+  const input={...args('MAKURISASHI'),venueSujiProfile:profile},before=JSON.stringify(profile);
+  const original=rankScenarioTicketCandidates(input),row=original.find(item=>item.ticket==='3-1-4');
+  assert.ok(row.components.venue_suji>0);
+  assert.equal(row.venue_suji_evidence.group_sample_size,5);
+  assert.equal(row.venue_suji_evidence.pair_count,5);
+  assert.equal(row.venue_suji_evidence.applied,true);
+  assert.ok(row.reasons.some(reason=>reason.includes('5/5走')));
+  const swapped=rankScenarioTicketCandidates({...input,boats:input.boats.map(boat=>({...boat,
+    observed_course:boat.boat_number===4?5:boat.boat_number===5?4:boat.boat_number}))});
+  assert.ok(swapped.find(item=>item.ticket==='3-1-5').components.venue_suji>0);
+  assert.ok(swapped.find(item=>item.ticket==='3-1-4').components.venue_suji<0);
+  assert.equal(JSON.stringify(profile),before);
 });
 test('the ordered beneficiaries affect follower order without changing the winning boat',()=>{
   const input={...args('ESCAPE'),scenario:scenario('ESCAPE',1)};
@@ -73,6 +136,15 @@ test('saved ticket sets are read unchanged and their metadata identifies the sou
   assert.equal(view.source_forecast_id,forecast.id);assert.equal(view.source_generated_at,forecast.generated_at);
   assert.equal(view.input_as_of,forecast.input_as_of);assert.equal(view.revision,SCENARIO_TICKET_REVISION);
   view.tickets.pop();assert.equal(JSON.stringify(forecast),before);
+});
+test('prior saved scenario revisions remain readable without replacement by new rankings',()=>{
+  for(const revision of ['V8_SCENARIO_TICKETS_1','V8_SCENARIO_TICKETS_2_RACER_PARAMETERS']){
+    const forecast=saved(),row=forecast.scenarios[0];
+    row.ticket_revision=revision;row.tickets.reverse();
+    const before=JSON.stringify(forecast),view=scenarioTicketView(forecast,row.key);
+    assert.equal(view.status,'SAVED');assert.equal(view.revision,revision);
+    assert.deepEqual(view.tickets,row.tickets);assert.equal(JSON.stringify(forecast),before);
+  }
 });
 test('legacy reconstruction uses frozen inputs, is explicit, and does not mutate the saved record',()=>{
   const forecast=legacy(),before=JSON.stringify(forecast),view=scenarioTicketView(forecast,'3_MAKURI');

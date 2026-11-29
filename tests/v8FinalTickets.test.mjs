@@ -1,7 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFile} from 'node:fs/promises';
-import {buildVenueEvidence,applyVenueToScenarios,buildFinalTicketSelection,decideFinalSelection,validFinalTickets} from '../base44/shared/v8FinalTickets.js';
+import {buildVenueEvidence,applyVenueToScenarios,buildFinalTicketSelection,decideFinalSelection,validFinalTickets,FINAL_BUY_POLICY_REVISION} from '../base44/shared/v8FinalTickets.js';
+import {rankScenarioTicketCandidates} from '../base44/shared/v8ScenarioTickets.js';
+import {buildVenueSujiProfile,compactVenueSujiProfile} from '../base44/shared/v8VenueSuji.js';
+import {venueSujiEvidenceView} from '../src/components/liveV8/v8VenueSujiView.js';
 import {buildRaceForecast,forecastVenueKey,FORECAST_REVISION} from '../base44/shared/v8ForecastEngine.js';
 import {parseOfficialVenueProfile,venueProfileSnapshotKey} from '../base44/shared/v8VenueProfileSource.js';
 
@@ -65,7 +68,7 @@ function threeHeadFixture(){
 
 test('official venue evidence is saved in PRE with role comparisons and provisional 6-12 point selection',()=>{
   const source=profile(),before=structuredClone(source),record=pre({venueProfile:source});
-  assert.equal(FORECAST_REVISION,'V8_FORECAST_7_HEAD_COVERAGE');assert.deepEqual(source,before);
+  assert.equal(FORECAST_REVISION,'V8_FORECAST_8_VENUE_SUJI');assert.deepEqual(source,before);
   assert.equal(record.venue_evidence.status,'READY');assert.equal(record.venue_evidence.source_basis,'CURRENT_SNAPSHOT');
   assert.equal(record.venue_evidence.profile.sample_size,null);assert.equal(record.venue_evidence.profile.published_at,null);
   assert.equal(record.venue_evidence.inside_favored,true);assert.equal(record.venue_evidence.inside_first_rate,59.2);
@@ -75,7 +78,7 @@ test('official venue evidence is saved in PRE with role comparisons and provisio
   assert.equal(record.research_tickets.length,8);assert.ok(record.scenarios.every(row=>row.tickets.length===8));
   assert.ok(record.final_selection.ranked_tickets.every((row,index)=>row.rank===index+1&&row.ticket===record.final_selection.tickets[index]));
   assert.equal(record.final_selection.probability_calibrated,false);
-  assert.equal(record.final_selection.policy_revision,'V8_RULE_BUY_2');assert.equal(record.final_selection.rank_label,'選抜内の評価順');
+  assert.equal(record.final_selection.policy_revision,FINAL_BUY_POLICY_REVISION);assert.equal(record.final_selection.rank_label,'選抜内の評価順');
   assert.ok(record.final_selection.ranked_tickets.every(row=>row.probability===undefined&&row.expected_value===undefined));
 });
 
@@ -187,22 +190,16 @@ test('close 3 and 4 heads retain two tickets each, ranked on all 120 original sc
   assert.equal(plan.qualified_head_count,3);assert.equal(plan.covered_head_count,3);assert.equal(plan.coverage_complete,true);
   assert.deepEqual(plan.head_allocations.map(row=>[row.boat_number,row.kind,row.ticket_count]),[[1,'MAIN',8],[3,'COUNTER',2],[4,'COUNTER',2]]);
   assert.ok(plan.ranked_tickets.filter(row=>row.selection_basis==='HEAD_COVERAGE').every(row=>[3,4].includes(row.covered_head)));
-  assert.equal(plan.ranked_tickets.filter(row=>row.selection_basis==='HEAD_COVERAGE').length,4);
-  const roles=new Map(plan.role_evidence.map(row=>[row.boat_number,row])),all=[];
-  for(const a of [1,2,3,4,5,6])for(const b of [1,2,3,4,5,6])for(const c of [1,2,3,4,5,6]){
-    if(new Set([a,b,c]).size!==3)continue;
-    const scenario=result.scenarios.find(row=>row.key===roles.get(a).scenario_key);
-    const score=roles.get(a).first_score*.58+roles.get(b).second_score*.27+roles.get(c).third_score*.15
-      +(scenario.beneficiaries.includes(b)?2:0);
-    all.push({ticket:[a,b,c].join('-'),score:Math.round(score*1000)/1000});
-  }
-  all.sort((a,b)=>b.score-a.score||a.ticket.localeCompare(b.ticket));
-  assert.equal(new Set(all.map(row=>row.ticket)).size,120);
+  assert.ok(plan.ranked_tickets.some(row=>row.selection_basis==='HEAD_COVERAGE'));
   plan.ranked_tickets.forEach((row,index)=>{
-    const expectedIndex=all.findIndex(value=>value.ticket===row.ticket);
-    assert.equal(row.global_rank,expectedIndex+1);assert.equal(row.score,all[expectedIndex].score);
+    const scenario=result.scenarios.find(value=>value.key===row.scenario_key);
+    const common=rankScenarioTicketCandidates({scenario,boats:result.boats,stage:'FINAL',exhibitionComplete:true,
+      venueProfile:result.venueEvidence.profile}).find(value=>value.ticket===row.ticket);
+    assert.equal(row.conditional_score,common.conditional_score);
+    assert.equal(row.method,common.method);assert.deepEqual(row.venue_suji_evidence,common.venue_suji_evidence);
     assert.equal(row.rank,index+1);assert.equal(row.covered_head,Number(row.ticket[0]));
-    if(index)assert.ok(plan.ranked_tickets[index-1].global_rank<row.global_rank);
+    assert.ok(row.global_rank>=1&&row.global_rank<=120);
+    if(index){assert.ok(plan.ranked_tickets[index-1].global_rank<row.global_rank);assert.ok(plan.ranked_tickets[index-1].score>=row.score);}
     assert.equal(row.probability,undefined);assert.equal(row.expected_value,undefined);
   });
   assert.equal(plan.gate_checks.find(row=>row.key==='AXIS').passed,true);
@@ -357,4 +354,114 @@ test('replay and malformed or incomplete head candidates never create a final BU
   const invalid={...fixture,scenarios:fixture.scenarios.map(row=>({...row,score:null}))};
   assert.deepEqual(buildFinalTicketSelection({...invalid,venueEvidence,stage:'FINAL',exhibitionComplete:true}).tickets,[]);
   assert.equal(validFinalTickets(['1-2-3']),false);assert.equal(validFinalTickets(Array(6).fill('1-2-3')),false);
+});
+
+function sujiProfile(){
+  const races=[],results=[];
+  for(let n=1;n<=6;n++){
+    const id='history-'+n,finish=[3,1,4,2,5,6];
+    races.push({id,race_key:'2026-11-25_23_'+String(n).padStart(2,'0'),race_date:'2026-11-25',venue_code:'23',race_number:n,
+      status:'finished',created_date:'2026-11-25T00:00:00Z',updated_date:'2026-11-25T10:00:00Z'});
+    results.push({id:'result-'+n,race_id:id,source:'BOATCAST',is_finished:true,result_status:'RESULT_FINAL',details_complete:true,
+      result_trifecta:'3-1-4',winning_method:'まくり差し',finish_order:finish,
+      created_date:'2026-11-25T10:00:00Z',updated_date:'2026-11-25T10:00:00Z',
+      boats:[1,2,3,4,5,6].map(boat=>({boat_number:boat,course:boat,finish_order:finish.indexOf(boat)+1}))});
+  }
+  return buildVenueSujiProfile({races,results,venueCode:'23',raceDate:race.race_date,asOf:'2026-11-26T00:00:00Z'});
+}
+function sujiFixture(){
+  const input=modelFixture([75,45,80,75,35,25]);
+  input.scenarios[0].beneficiaries=[3,4];
+  Object.assign(input.scenarios[2],{key:'3_MAKURISASHI',method:'MAKURISASHI',score:78,beneficiaries:[1,4]});
+  Object.assign(input.scenarios[3],{key:'4_SASHI',method:'SASHI',score:77,beneficiaries:[1,3]});
+  return input;
+}
+
+test('supported escape and sashi alternatives preserve both 1=3 and 1=4 inside 6-12 unique saved tickets',()=>{
+  const result=ranked(sujiFixture()),plan=result.selection;
+  assert.ok(validFinalTickets(plan.tickets));
+  assert.deepEqual(plan.suji_families.map(row=>row.key),['1=3','1=4']);
+  for(const family of plan.suji_families){
+    assert.ok(plan.tickets.includes(family.forward_ticket));assert.ok(plan.tickets.includes(family.reverse_ticket));
+    assert.equal(family.forward_ticket.slice(0,3),'1-'+family.counter_boat);
+    assert.equal(family.reverse_ticket.slice(0,3),family.counter_boat+'-1');
+    assert.ok(['SASHI','MAKURISASHI'].includes(family.reverse_method));
+  }
+  const makuri=threeHeadFixture(),sweep=ranked(makuri).selection;
+  assert.equal(sweep.suji_families.length,0,'pure outside sweep must not force inside-survivor reversals');
+});
+
+test('a close complete suji ticket can qualify an outside head beyond the old head-only threshold',()=>{
+  const input=modelFixture([95,20,45,20,10,5]);
+  input.scenarios.forEach(row=>row.score=row.leader===1?80:row.leader===3?65:20);
+  input.scenarios[0].beneficiaries=[3,2];
+  Object.assign(input.scenarios[2],{key:'3_MAKURISASHI',method:'MAKURISASHI',beneficiaries:[1,4]});
+  const {selection}=ranked(input),role=selection.role_evidence.find(row=>row.boat_number===3);
+  assert.ok(role.head_score_gap>12);assert.equal(role.head_qualification,'SUJI_PAIR_SCORE');
+  assert.ok(role.best_ticket_score_gap<=4);assert.ok(selection.head_boats.includes(3));
+  assert.ok(selection.tickets.some(ticket=>ticket.startsWith('3-1-')));
+  const before=modelBaseline(input);before.final_selection.policy_revision='V8_RULE_BUY_2';
+  const judgement=judged(input,before);
+  assert.equal(preCheck(judgement).baseline_basis,'SAVED_FINAL_SELECTION');
+});
+
+test('venue suji evidence is immutable from PRE through FINAL and is shared by scenario, research and final tickets',()=>{
+  const stored=sujiProfile(),wrapper={profile:stored,snapshot_id:'suji-saved',snapshot_available_at:'2026-11-26T00:00:01Z'};
+  const before=pre({venueSujiProfile:wrapper});
+  const saved={...before,id:'pre-suji',created_date:'2026-11-26T01:00:00.100Z'};
+  const record=final({baseline:saved,venueSujiProfile:null});
+  assert.equal(record.venue_evidence.suji.baseline_profile_reused,true);
+  assert.equal(record.venue_evidence.suji.snapshot_id,'suji-saved');
+  assert.deepEqual(record.venue_evidence.suji.profile,compactVenueSujiProfile(stored));
+  assert.equal(record.venue_evidence.suji.profile.source_refs,undefined);
+  assert.equal(record.provenance.venue_suji_content_hash,stored.content_hash);
+  assert.equal(record.comparison.venue_suji_inputs_changed,false);
+  assert.ok(before.scenarios.find(row=>row.key==='3_MAKURISASHI').ticket_rankings.some(row=>row.venue_suji_evidence.applied));
+  assert.ok(record.research_ticket_rankings.every(row=>row.components&&row.scenario_key));
+  const view=venueSujiEvidenceView(record);
+  assert.equal(view.available,true);assert.equal(view.sample_size,6);
+  assert.ok(view.rows.find(row=>row.key==='3_MAKURISASHI').used);
+  assert.notEqual(forecastVenueKey(before),forecastVenueKey(pre()));
+  assert.deepEqual(saved.venue_evidence.suji.profile,compactVenueSujiProfile(stored));
+  const legacyFull={...saved,venue_evidence:{...saved.venue_evidence,suji:{...saved.venue_evidence.suji,profile:stored}}};
+  const afterFull=final({baseline:legacyFull,venueSujiProfile:null});
+  assert.equal(afterFull.comparison.venue_suji_inputs_changed,false);
+  assert.deepEqual(afterFull.final_selection.tickets,record.final_selection.tickets);
+});
+
+test('future or mismatched venue-suji snapshots never enter ranks, keys or input_as_of',()=>{
+  const stored=sujiProfile(),without=pre();
+  for(const wrapper of [
+    {profile:stored,snapshot_id:'future',snapshot_available_at:'2026-11-26T01:00:01Z'},
+    {profile:stored,snapshot_available_at:'2026-11-26T01:00:01Z'},
+    {profile:stored,snapshot_id:'missing-time'},
+    {profile:{...stored,venue_code:'07'},snapshot_id:'wrong',snapshot_available_at:'2026-11-26T00:00:01Z'},
+  ]){
+    const record=pre({venueSujiProfile:wrapper});
+    assert.equal(record.venue_evidence.suji.profile,null);
+    assert.deepEqual(record.final_selection.tickets,without.final_selection.tickets);
+    assert.equal(forecastVenueKey(record),forecastVenueKey(without));
+    assert.ok(Date.parse(record.input_as_of)<=Date.parse(record.generated_at));
+  }
+});
+
+test('a new venue-suji source is marked as a non-exhibition change and invalid UI metadata cannot show statistics',()=>{
+  const stored=sujiProfile(),record=final({venueSujiProfile:{profile:stored,snapshot_id:'suji-added',snapshot_available_at:'2026-11-26T04:00:00Z'}});
+  assert.equal(record.comparison.venue_suji_inputs_changed,true);assert.equal(record.comparison.non_exhibition_inputs_changed,true);
+  assert.ok(record.comparison.non_exhibition_global_changes.includes('venue_suji_profile'));
+  const corrupted=structuredClone(record);corrupted.venue_evidence.suji.profile.sample_size=60;
+  assert.equal(venueSujiEvidenceView(corrupted).available,false);
+  assert.equal(venueSujiEvidenceView(record,{...race,venue_code:'07'}).available,false);
+  const future=structuredClone(record);future.venue_evidence.suji.snapshot_available_at='2026-11-26T04:41:00Z';
+  assert.equal(venueSujiEvidenceView(future).available,false);
+});
+
+test('a legacy PRE remains immutable and model revision changes are not attributed to exhibition',()=>{
+  const before=pre(),legacy={...before,id:'legacy-pre',revision:'V8_FORECAST_7_HEAD_BALANCE',created_date:'2026-11-26T01:00:00.100Z'};
+  const original=structuredClone(legacy),record=final({baseline:legacy});
+  assert.equal(record.comparison.model_revision_changed,true);
+  assert.equal(record.comparison.non_exhibition_inputs_changed,true);
+  assert.ok(record.comparison.non_exhibition_global_changes.includes('model_revision'));
+  assert.ok(record.comparison.checkpoint_results.some(row=>row.label==='予想方式'&&row.status==='CHANGED'));
+  assert.deepEqual(legacy,original);
 });

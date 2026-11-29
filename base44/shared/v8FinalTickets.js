@@ -2,10 +2,12 @@
 // probabilities or expected returns; prices never alter the ranking itself.
 import {validateVenueProfile} from './v8VenueProfileSource.js';
 import {roleAdjustedBoatScore} from './v8RacerParameters.js';
+import {rankScenarioTicketCandidates} from './v8ScenarioTickets.js';
+import {validateVenueSujiProfile,compactVenueSujiProfile} from './v8VenueSuji.js';
 
 export const FINAL_SELECTION_REVISION='V8_FINAL_SELECTION_1';
 export const VENUE_EVIDENCE_REVISION='V8_VENUE_EVIDENCE_1';
-export const FINAL_BUY_POLICY_REVISION='V8_RULE_BUY_2';
+export const FINAL_BUY_POLICY_REVISION='V8_RULE_BUY_3_VENUE_SUJI';
 export const VENUE_COMPARISON_WEIGHT=.15;
 export const FINAL_SELECTION_SCORE_WINDOW=4;
 export const FINAL_HEAD_SCORE_WINDOW=12;
@@ -37,7 +39,7 @@ const validBaseline=(baseline,race,now)=>{
     &&generated<deadline-60000&&created<deadline-60000;
 };
 
-export function buildVenueEvidence({race,venueProfile=null,stage,now,baseline=null,replay=false,exhibitionComplete=false}={}){
+export function buildVenueEvidence({race,venueProfile=null,venueSujiProfile=null,stage,now,baseline=null,replay=false,exhibitionComplete=false}={}){
   const current=replay?null:validateVenueProfile(venueProfile,{venueCode:race?.venue_code,raceDate:race?.race_date,asOf:now});
   const canReuse=!replay&&stage==='FINAL'&&validBaseline(baseline,race,now)
     &&baseline.venue_evidence?.revision===VENUE_EVIDENCE_REVISION;
@@ -51,7 +53,31 @@ export function buildVenueEvidence({race,venueProfile=null,stage,now,baseline=nu
   const note=stage!=='FINAL'?null:previous
     ?changed?'場の資料は更新されていますが、展示前後の比較には事前保存と同じ資料を使用しています。':'場の資料は事前保存と同じです。'
     :current?'事前保存に場の資料がないため、今回保存済みの資料を追加しています。資料追加と展示の変化を区別します。':null;
-  return {revision:VENUE_EVIDENCE_REVISION,status:profile?'READY':'UNAVAILABLE',profile,source_basis:basis,
+  // Freeze conditional venue evidence separately from the published marginal
+  // rates. Adding a newly available profile is never attributed to exhibition.
+  const validSuji=(value,asOf)=>{
+    if(!value)return null;
+    const envelope=value.profile?value:{profile:value};
+    const hasSnapshot=envelope.snapshot_id!=null||envelope.snapshot_available_at!=null;
+    if(hasSnapshot&&!(typeof envelope.snapshot_id==='string'&&envelope.snapshot_id.trim()
+      &&time(envelope.snapshot_available_at)!==null&&time(asOf)!==null
+      &&time(envelope.snapshot_available_at)<=time(asOf)))return null;
+    const accepted=validateVenueSujiProfile(envelope.profile,{venueCode:race?.venue_code,raceDate:race?.race_date,asOf});
+    const compact=accepted?compactVenueSujiProfile(accepted):null;
+    return compact?{profile:compact,snapshot_id:envelope.snapshot_id||null,
+      snapshot_available_at:envelope.snapshot_available_at||null}:null;
+  };
+  const currentSuji=replay?null:validSuji(venueSujiProfile,now);
+  const priorSuji=canReuse?validSuji(baseline.venue_evidence.suji,baseline.generated_at):null;
+  const sujiSelected=priorSuji||currentSuji,sujiProfile=sujiSelected?.profile||null;
+  const suji={status:sujiProfile?sujiProfile.sample_size>0?'READY':'INSUFFICIENT':'UNAVAILABLE',profile:sujiProfile,
+    snapshot_id:sujiSelected?.snapshot_id||null,snapshot_available_at:sujiSelected?.snapshot_available_at||null,
+    source_basis:priorSuji?'BASELINE_SNAPSHOT':currentSuji?'CURRENT_SNAPSHOT':'UNAVAILABLE',
+    baseline_profile_reused:!!priorSuji,baseline_id:priorSuji?baseline.id:null,
+    sample_size:sujiProfile?.sample_size??0,
+    change_note:stage!=='FINAL'?null:priorSuji?'場別のスジ実績は事前保存と同じ期間・同じ記録を使用しています。'
+      :currentSuji?'場別のスジ実績を今回追加しました。資料追加と展示の変化を分けて検証します。':null};
+  return {revision:VENUE_EVIDENCE_REVISION,status:profile?'READY':'UNAVAILABLE',profile,source_basis:basis,suji,
     baseline_id:previous?baseline.id:null,baseline_profile_reused:!!previous,current_profile_changed:changed,change_note:note,
     used:false,course_basis:'ACTUAL_ENTRY_COURSE',selection_course_basis:stage==='FINAL'&&exhibitionComplete?'EXHIBITION_CONFIRMED':'EXPECTED',
     inside_favored:inside,inside_first_rate:finite(first)?first:null,sample_size:null,sample_size_status:'NOT_PUBLISHED',
@@ -59,8 +85,9 @@ export function buildVenueEvidence({race,venueProfile=null,stage,now,baseline=nu
 }
 
 export function venueEvidenceKey(value){
-  const profile=(value?.venue_evidence||value)?.profile;
-  return profile?'VENUE_'+hash([profile.venue_code,profile.snapshot_id,profile.snapshot_key,profile.content_hash,profile.available_at]):'NO_VENUE';
+  const evidence=value?.venue_evidence||value,profile=evidence?.profile,suji=evidence?.suji?.profile;
+  const base=profile?'VENUE_'+hash([profile.venue_code,profile.snapshot_id,profile.snapshot_key,profile.content_hash,profile.available_at]):'NO_VENUE';
+  return suji?base+':SUJI_'+hash([suji.venue_code,suji.target_race_date,evidence.suji.snapshot_id,suji.source_content_hash||suji.content_hash,suji.available_at]):base;
 }
 
 /** Use the course first-place rate once, combined with its conditional method mix.
@@ -128,7 +155,7 @@ function scoredHeadScenarios({boats,scenarios,profile,stage,complete=false}){
   all.sort(compare);
   const byHead=new Map();for(const row of all)if(!byHead.has(row.boat_number))byHead.set(row.boat_number,row);
   if(active.some(row=>!byHead.has(row.boat_number)))return null;
-  return {active,byHead,heads:[...byHead.values()].sort(compare)};
+  return {active,byHead,heads:[...byHead.values()].sort(compare),all};
 }
 
 export function buildFinalTicketSelection({boats=[],scenarios=[],venueEvidence,stage,exhibitionComplete=false,replay=false}={}){
@@ -136,15 +163,18 @@ export function buildFinalTicketSelection({boats=[],scenarios=[],venueEvidence,s
     score_type:'UNCALIBRATED_TICKET_SCORE',probability_calibrated:false,tickets:[],ticket_count:0,ranked_tickets:[],
     candidate_count:0,eligible_candidate_count:0,selection_reason:'買い目を組み立てるための入力を待っています',selection_code:'INPUTS_INCOMPLETE',
     nearby_candidate_count:0,head_boats:[],head_allocations:[],qualified_head_count:0,covered_head_count:0,
-    coverage_complete:false,role_evidence:[],gate_checks:[],
+    coverage_complete:false,role_evidence:[],suji_families:[],gate_checks:[],
     venue_evidence:{status:venueEvidence?.status||'UNAVAILABLE',source_basis:venueEvidence?.source_basis||'UNAVAILABLE',
       snapshot_id:venueEvidence?.profile?.snapshot_id||null,inside_favored:venueEvidence?.inside_favored===true,
-      inside_first_rate:venueEvidence?.inside_first_rate??null,course_basis:'ACTUAL_ENTRY_COURSE'},
+      inside_first_rate:venueEvidence?.inside_first_rate??null,course_basis:'ACTUAL_ENTRY_COURSE',
+      suji_status:venueEvidence?.suji?.status||'UNAVAILABLE',suji_content_hash:venueEvidence?.suji?.profile?.source_content_hash||venueEvidence?.suji?.profile?.content_hash||null,
+      suji_sample_size:venueEvidence?.suji?.profile?.sample_size??0},
     odds:{},odds_snapshot_id:null,odds_captured_at:null,composite_odds:null,price_checked:false,valid_until:null,
     policy_revision:FINAL_BUY_POLICY_REVISION,research_only:true,
     policy:{min_tickets:6,max_tickets:12,score_window:FINAL_SELECTION_SCORE_WINDOW,max_head_boats:FINAL_MAX_HEADS,
       head_score_window:FINAL_HEAD_SCORE_WINDOW,min_tickets_per_head:FINAL_MIN_TICKETS_PER_HEAD,head_prior_basis:'COURSE_FIRST_RATE',
-      new_head_min_exhibition_support:1,inside_min_first_rate:50,inside_min_course_margin:20,history_min_course_starts:10,
+      suji_head_score_window:FINAL_SELECTION_SCORE_WINDOW,suji_pair_score_window:FINAL_SELECTION_SCORE_WINDOW,
+      conditional_ticket_basis:'SHARED_SCENARIO_SCORER',new_head_min_exhibition_support:1,inside_min_first_rate:50,inside_min_course_margin:20,history_min_course_starts:10,
       historical_first_rate_edge:8,exhibition_st_edge_seconds:.04,exhibition_time_edge_seconds:.06,exhibition_sum_score_edge:15,
       venue_weight:VENUE_COMPARISON_WEIGHT,odds_max_age_ms:300000,cutoff_ms:60000,composite_odds_min_exclusive:1}};
   if(replay)return out;
@@ -165,36 +195,49 @@ export function buildFinalTicketSelection({boats=[],scenarios=[],venueEvidence,s
       venue_first_rate:head.venue_first_rate,venue_second_rate:prior?.second_rate??null,venue_third_rate:prior?.third_rate??null,
       venue_method_rate:head.scenario.venue_evidence?.method_rate??null,venue_first_used:head.venue_first_used};
   });
-  const featuresByBoat=new Map(features.map(row=>[row.boat_number,row])),candidates=[];
-  for(const first of active)for(const second of active)for(const third of active){
-    if(new Set([first.boat_number,second.boat_number,third.boat_number]).size!==3)continue;
-    const a=featuresByBoat.get(first.boat_number),b=featuresByBoat.get(second.boat_number),c=featuresByBoat.get(third.boat_number);
-    const scenario=byHead.get(first.boat_number).scenario,benefit=scenario.beneficiaries?.includes(second.boat_number)?2:0;
-    const score=a.first_score*.58+b.second_score*.27+c.third_score*.15+benefit;
-    candidates.push({ticket:[first.boat_number,second.boat_number,third.boat_number].join('-'),score:round(score),
-      covered_head:first.boat_number,scenario_key:scenario.key,method:scenario.method,
-      components:{first:a.first_score,second:b.second_score,third:c.third_score,following_support:benefit}});
+  // Use every supported method's conditional followers. The same scorer feeds
+  // each scenario's eight tickets and these final candidates; no marginal-rate
+  // mixing or method bonus is applied a second time here.
+  const candidateMap=new Map();
+  for(const head of scored.all){
+    const conditional=rankScenarioTicketCandidates({scenario:head.scenario,boats:active,stage,exhibitionComplete,
+      venueProfile:venueEvidence?.profile,venueSujiProfile:venueEvidence?.suji?.profile});
+    for(const row of conditional){
+      const score=round(head.first_score*.58+row.conditional_score*.42);
+      const source={scenario_key:row.scenario_key,method:row.method,score};
+      const previous=candidateMap.get(row.ticket),sources=[...(previous?.scenario_sources||[]),source];
+      if(!previous||score>previous.score||score===previous.score&&row.scenario_key<previous.scenario_key){
+        candidateMap.set(row.ticket,{...row,score,covered_head:head.boat_number,scenario_sources:sources,
+          components:{...row.components,first:head.first_score,first_weight:.58,conditional_weight:.42}});
+      }else previous.scenario_sources=sources;
+    }
   }
-  candidates.sort((a,b)=>b.score-a.score||a.ticket.localeCompare(b.ticket));
-  candidates.forEach((row,index)=>{row.global_rank=index+1;});
+  const candidates=[...candidateMap.values()].sort((a,b)=>b.score-a.score||a.ticket.localeCompare(b.ticket));
+  candidates.forEach((row,index)=>{row.global_rank=index+1;row.scenario_sources.sort((a,b)=>b.score-a.score||a.scenario_key.localeCompare(b.scenario_key));});
   out.candidate_count=candidates.length;
   if(candidates.length!==120)return out;
-
-  // Every valid permutation receives a global rank before head coverage is
-  // selected. Coverage changes membership only, never a ticket's score.
-  const qualified=heads.filter(row=>row.first_score>=heads[0].first_score-FINAL_HEAD_SCORE_WINDOW);
+  const bestByHead=new Map(heads.map(head=>[head.boat_number,candidates.find(row=>row.covered_head===head.boat_number)]));
+  const bestGap=head=>round(candidates[0].score-bestByHead.get(head.boat_number).score);
+  // An outside contender may qualify on a close complete ticket (head + its
+  // actual followers), not only on a head score already favoring the inside.
+  const qualified=heads.filter(row=>row.first_score>=heads[0].first_score-FINAL_HEAD_SCORE_WINDOW
+    ||bestGap(row)<=FINAL_SELECTION_SCORE_WINDOW);
   const selectedHeads=qualified.slice(0,FINAL_MAX_HEADS),selectedSet=new Set(selectedHeads.map(row=>row.boat_number));
   const qualifiedSet=new Set(qualified.map(row=>row.boat_number));
   const roles=features.map(row=>{
     const selected=selectedSet.has(row.boat_number),isMain=row.boat_number===heads[0].boat_number;
     const gap=round(heads[0].first_score-row.first_score),qualifiedHead=qualifiedSet.has(row.boat_number);
+    const ticketGap=round(candidates[0].score-bestByHead.get(row.boat_number).score);
+    const qualification=gap<=FINAL_HEAD_SCORE_WINDOW?'HEAD_SCORE':ticketGap<=FINAL_SELECTION_SCORE_WINDOW?'SUJI_PAIR_SCORE':null;
     const reason=selected?isMain?'場のコース別1着実績と選手・展示の展開評価を合わせた本線'
-      :'本線との1着評価差'+gap.toFixed(3)+'点が'+FINAL_HEAD_SCORE_WINDOW+'点以内の対抗'
+      :qualification==='SUJI_PAIR_SCORE'?'攻め方と相手の残りを合わせた買い目評価が最上位から'+ticketGap.toFixed(3)+'点以内の対抗'
+        :'本線との1着評価差'+gap.toFixed(3)+'点が'+FINAL_HEAD_SCORE_WINDOW+'点以内の対抗'
       :qualifiedHead?'有力な1着候補が3艇を超えるため表示候補を3艇までに限定し、判断を保留'
-        :'本線との1着評価差が'+FINAL_HEAD_SCORE_WINDOW+'点を超えるため2・3着側で評価';
+        :'1着評価とスジを合わせても上位との差が大きいため2・3着側で評価';
     return {...row,role:selected?row.boat_number===inside.boat_number?'INSIDE_AXIS':'WIN_CANDIDATE'
       :strong.includes(row.boat_number)?'FOLLOWER_FOCUS':'SUPPORT_CANDIDATE',
       win_eligible:selected,head_selected:selected,head_qualified:qualifiedHead,head_score_gap:gap,
+      head_qualification:qualification,best_ticket_score_gap:ticketGap,
       selection_reason:reason,reasons:[reason,...row.reverse_support.map(item=>item.label)]};
   }).sort((a,b)=>a.boat_number-b.boat_number);
   out.role_evidence=roles;
@@ -203,15 +246,35 @@ export function buildFinalTicketSelection({boats=[],scenarios=[],venueEvidence,s
   out.eligible_candidate_count=pool.length;
   const nearby=pool.filter(row=>row.score>=pool[0].score-FINAL_SELECTION_SCORE_WINDOW).length;
   const baseCount=Math.min(12,Math.max(6,nearby)),base=pool.slice(0,baseCount),baseSet=new Set(base.map(row=>row.ticket));
-  const reserved=selectedHeads.flatMap(head=>pool.filter(row=>row.covered_head===head.boat_number).slice(0,FINAL_MIN_TICKETS_PER_HEAD));
-  const missing=reserved.filter(row=>!baseSet.has(row.ticket)),coverageTickets=new Set(missing.map(row=>row.ticket));
-  const count=Math.min(12,baseCount+missing.length),picked=new Map(reserved.map(row=>[row.ticket,row]));
+  const headReserved=selectedHeads.flatMap(head=>pool.filter(row=>row.covered_head===head.boat_number).slice(0,FINAL_MIN_TICKETS_PER_HEAD));
+  const families=[],sujiReserved=[];
+  if(selectedSet.has(inside.boat_number))for(const head of selectedHeads){
+    if(head.boat_number===inside.boat_number)continue;
+    const withinHead=row=>row&&round(bestByHead.get(row.covered_head).score-row.score)<=FINAL_SELECTION_SCORE_WINDOW;
+    const forward=pool.find(row=>row.covered_head===inside.boat_number&&Number(row.ticket[2])===head.boat_number&&row.method==='ESCAPE');
+    const reverse=pool.find(row=>row.covered_head===head.boat_number&&Number(row.ticket[2])===inside.boat_number
+      &&['SASHI','MAKURISASHI'].includes(row.method));
+    if(!withinHead(forward)||!withinHead(reverse))continue;
+    sujiReserved.push(forward,reverse);
+    families.push({key:inside.boat_number+'='+head.boat_number,inside_boat:inside.boat_number,counter_boat:head.boat_number,
+      forward_ticket:forward.ticket,reverse_ticket:reverse.ticket,forward_scenario_key:forward.scenario_key,
+      reverse_scenario_key:reverse.scenario_key,reverse_method:reverse.method,
+      reason:inside.boat_number+'号艇の逃げと'+head.boat_number+'号艇の'+METHODS[reverse.method]+'、双方で内艇が残るスジを比較',
+      within_head_score_window:FINAL_SELECTION_SCORE_WINDOW});
+  }
+  const reserved=[...new Map([...headReserved,...sujiReserved].map(row=>[row.ticket,row])).values()];
+  const missing=reserved.filter(row=>!baseSet.has(row.ticket));
+  const headCoverage=new Set(headReserved.filter(row=>!baseSet.has(row.ticket)).map(row=>row.ticket));
+  const sujiCoverage=new Set(sujiReserved.filter(row=>!baseSet.has(row.ticket)).map(row=>row.ticket));
+  const count=Math.min(12,Math.max(reserved.length,baseCount+missing.length)),picked=new Map(reserved.map(row=>[row.ticket,row]));
   for(const row of pool){if(picked.size>=count)break;picked.set(row.ticket,row);}
   out.ranked_tickets=[...picked.values()].sort((a,b)=>a.global_rank-b.global_rank).map((row,index)=>({...row,rank:index+1,
-    selection_basis:coverageTickets.has(row.ticket)?'HEAD_COVERAGE':'SCORE_RANK',
+    selection_basis:sujiCoverage.has(row.ticket)?'SUJI_COVERAGE':headCoverage.has(row.ticket)?'HEAD_COVERAGE':'SCORE_RANK',
     reasons:[roleByBoat.get(row.covered_head).selection_reason,
-      ...(coverageTickets.has(row.ticket)?[row.covered_head+'号艇1着の上位2点を残すため選抜']:[]),
-      row.ticket.split('-')[1]+'号艇を2着、'+row.ticket.split('-')[2]+'号艇を3着側の評価で組み合わせ']}));
+      ...(sujiCoverage.has(row.ticket)?['逃げと差し・まくり差しの両方向を評価したスジとして選抜']
+        :headCoverage.has(row.ticket)?[row.covered_head+'号艇1着の上位2点を残すため選抜']:[]),
+      ...row.reasons]}));
+  out.suji_families=families.filter(row=>picked.has(row.forward_ticket)&&picked.has(row.reverse_ticket));
   out.tickets=out.ranked_tickets.map(row=>row.ticket);out.ticket_count=out.tickets.length;
   out.nearby_candidate_count=nearby;out.head_boats=[...new Set(out.tickets.map(ticket=>Number(ticket[0])))];
   out.head_allocations=selectedHeads.map((head,index)=>({boat_number:head.boat_number,course:head.course,
@@ -224,10 +287,11 @@ export function buildFinalTicketSelection({boats=[],scenarios=[],venueEvidence,s
   out.coverage_complete=out.covered_head_count===qualified.length;
   out.base_ticket_count=baseCount;out.unsupported_top_hypothesis=false;
   out.status='WATCH';out.selection_code=qualified.length>FINAL_MAX_HEADS?'TOO_MANY_HEADS':nearby>12?'TOO_MANY_NEARBY'
-    :missing.length?'HEAD_COVERAGE':nearby<=6?'TIGHT_TOP_SET':'NEARBY_CONTENDERS';
+    :sujiCoverage.size?'SUJI_COVERAGE':missing.length?'HEAD_COVERAGE':nearby<=6?'TIGHT_TOP_SET':'NEARBY_CONTENDERS';
   out.selection_reason=qualified.length>FINAL_MAX_HEADS?'1着評価が近い候補が4艇以上あるため、本線と対抗の最大3艇を表示して保留'
     :nearby>12?'近い評価の組合せが12点を超えるため、本線・対抗を含む12点を候補として保留'
-      :selectedHeads.length>1?'本線・対抗の各1着候補を2点以上含む'+out.ticket_count+'点を、採用券内の評価順に保存'
+      :out.suji_families.length?'本線・対抗と'+out.suji_families.map(row=>row.key).join('・')+'の両方向を含む'+out.ticket_count+'点を、選抜内の評価順に保存'
+        :selectedHeads.length>1?'本線・対抗の各1着候補を2点以上含む'+out.ticket_count+'点を、採用券内の評価順に保存'
         :'1着評価が絞れた本線の'+out.ticket_count+'点を、評価順に保存';
   return out;
 }
@@ -247,12 +311,12 @@ function baselineHeadEvidence(baseline){
     if(plan.revision!==FINAL_SELECTION_REVISION||plan.stage!==baseline.stage||!validFinalTickets(plan.tickets)
       ||plan.ticket_count!==plan.tickets.length||!Array.isArray(plan.ranked_tickets)||plan.ranked_tickets.length!==plan.tickets.length
       ||!plan.ranked_tickets.every((row,index)=>row?.rank===index+1&&row.ticket===plan.tickets[index]&&finite(row.score))
-      ||!['V8_RULE_BUY_1',FINAL_BUY_POLICY_REVISION].includes(plan.policy_revision))return invalid();
+      ||!['V8_RULE_BUY_1','V8_RULE_BUY_2',FINAL_BUY_POLICY_REVISION].includes(plan.policy_revision))return invalid();
     const heads=[...new Set(plan.tickets.map(ticket=>Number(ticket.split('-')[0])))].sort((a,b)=>a-b);
     if(!Array.isArray(plan.head_boats)||plan.head_boats.length!==heads.length||!plan.head_boats.every(validBoat)
       ||new Set(plan.head_boats).size!==heads.length||!heads.every(number=>plan.head_boats.includes(number)))
       return invalid();
-    if(plan.policy_revision===FINAL_BUY_POLICY_REVISION)return {basis:'SAVED_FINAL_SELECTION',heads,saved_heads:[...heads]};
+    if(['V8_RULE_BUY_2',FINAL_BUY_POLICY_REVISION].includes(plan.policy_revision))return {basis:'SAVED_FINAL_SELECTION',heads,saved_heads:[...heads]};
     const rawProfile=baseline.venue_evidence?.profile;
     const profile=validateVenueProfile(rawProfile,{venueCode:baseline.venue_code,raceDate:baseline.race_date,asOf:baseline.generated_at});
     const previous=scoredHeadScenarios({boats:baseline.boats,scenarios:baseline.scenarios,profile,stage:baseline.stage});
@@ -315,7 +379,8 @@ export function decideFinalSelection({race,stage,now,baseline,comparison,complet
     }
     return {boat_number:number,head_score_gap:role?.head_score_gap??null,support,
       supported:role?.head_selected===true&&role?.head_qualified===true&&finite(role.head_score_gap)
-        &&role.head_score_gap<=FINAL_HEAD_SCORE_WINDOW&&support.length>=1};
+        &&(role.head_score_gap<=FINAL_HEAD_SCORE_WINDOW||role.head_qualification==='SUJI_PAIR_SCORE'
+          &&finite(role.best_ticket_score_gap)&&role.best_ticket_score_gap<=FINAL_SELECTION_SCORE_WINDOW)&&support.length>=1};
   });
   const aligned=before&&baselineHeads.heads.length>0&&selection?.head_boats?.length>0
     &&newHeadEvidence.every(row=>row.supported);

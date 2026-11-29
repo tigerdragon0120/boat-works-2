@@ -48,6 +48,29 @@ function balancedForecast() {
   return row;
 }
 
+function sujiForecast() {
+  const row=balancedForecast(),plan=row.final_selection;
+  row.revision='V8_FORECAST_8_VENUE_SUJI';plan.policy_revision='V8_RULE_BUY_3_VENUE_SUJI';
+  plan.ranked_tickets=plan.ranked_tickets.map((ticket,index)=>({...ticket,score:80-index*.2,
+    scenario_key:ticket.ticket.startsWith('1-')?'1_ESCAPE':ticket.ticket.startsWith('3-')?'3_MAKURISASHI':'4_SASHI',
+    method:ticket.ticket.startsWith('1-')?'ESCAPE':ticket.ticket.startsWith('3-')?'MAKURISASHI':'SASHI',
+    selection_basis:[8,10].includes(index)?'SUJI_COVERAGE':ticket.selection_basis}));
+  Object.assign(plan.head_allocations[1],{first_score:49,score_gap:14,reason:'相手を含む買い目評価が最上位から1.6点以内の対抗'});
+  plan.role_evidence=plan.role_evidence.map(role=>({...role,head_selected:true,head_qualified:true,
+    head_qualification:role.boat_number===3?'SUJI_PAIR_SCORE':'HEAD_SCORE',
+    head_score_gap:role.boat_number===1?0:role.boat_number===3?14:8,
+    best_ticket_score_gap:role.boat_number===1?0:role.boat_number===3?1.6:2}));
+  plan.suji_families=[
+    {key:'1=3',inside_boat:1,counter_boat:3,forward_ticket:'1-3-2',reverse_ticket:'3-1-2',
+      forward_scenario_key:'1_ESCAPE',reverse_scenario_key:'3_MAKURISASHI',reverse_method:'MAKURISASHI',
+      reason:'1号艇の逃げと3号艇のまくり差しで、内艇が残る組み合わせを比較',within_head_score_window:4},
+    {key:'1=4',inside_boat:1,counter_boat:4,forward_ticket:'1-4-2',reverse_ticket:'4-1-2',
+      forward_scenario_key:'1_ESCAPE',reverse_scenario_key:'4_SASHI',reverse_method:'SASHI',
+      reason:'1号艇の逃げと4号艇の差しで、内艇が残る組み合わせを比較',within_head_score_window:4},
+  ];
+  return row;
+}
+
 test('the saved 6–12 ticket order, role and reasons survive without research-ticket fallback or mutation',()=>{
   for(const count of [6,8,12]) {
     const row=forecast(count),before=structuredClone(row),view=finalSelectionView(row);
@@ -74,6 +97,90 @@ test('policy2 shows all three saved heads with counts checked against the actual
   assert.equal(finalSelectionOdds(row,race,NOW).quotes['3-1-2'],28);assert.equal(finalSelectionOdds(row,race,NOW).composite,2.91);
   assert.equal(finalSelectionDecision(row,race,NOW).key,'BUY');assert.equal(finalSelectionResultView(row,settlement(row)).status,'SETTLED');
   assert.deepEqual(row,before);
+});
+
+test('policy3 displays only saved reciprocal suji pairs and preserves ranks, odds and result cohorts',()=>{
+  const row=sujiForecast(),before=structuredClone(row),view=finalSelectionView(row);
+  assert.equal(view.available,true);assert.equal(view.head_balanced,true);assert.equal(view.suji_policy,true);
+  assert.equal(view.head_allocation_status,'VALID');assert.equal(view.suji_status,'VALID');
+  assert.deepEqual(view.suji_families.map(family=>[family.label,family.tickets_label]),[['1⇄3','1-3-2・3-1-2'],['1⇄4','1-4-2・4-1-2']]);
+  assert.equal(view.coverage_count,4);assert.equal(view.head_coverage_count,2);assert.equal(view.suji_coverage_count,2);
+  assert.equal(view.roles.find(role=>role.boat_number===3).head_qualification,'SUJI_PAIR_SCORE');
+  assert.equal(view.roles.find(role=>role.boat_number===3).best_ticket_score_gap,1.6);
+  assert.equal(view.roles.find(role=>role.boat_number===3).label,'対抗の1着候補');
+  assert.deepEqual(view.ranked.map(ticket=>[ticket.rank,ticket.ticket,ticket.score,ticket.global_rank]),
+    row.final_selection.ranked_tickets.map(ticket=>[ticket.rank,ticket.ticket,ticket.score,ticket.global_rank]));
+  assert.equal(finalSelectionOdds(row,race,NOW).composite,2.91);
+  assert.equal(finalSelectionDecision(row,race,NOW).key,'BUY');
+  assert.equal(finalSelectionResultView(row,settlement(row)).status,'SETTLED');
+  assert.deepEqual(row,before);
+});
+
+test('false, one-sided, mismatched or conflicting suji metadata cannot hide saved tickets or create a pair',()=>{
+  const changes=[
+    row=>{row.final_selection.suji_families[0].forward_ticket='1-3-6';},
+    row=>{row.final_selection.suji_families[0].reverse_ticket='1-3-2';},
+    row=>{row.final_selection.suji_families[0].reverse_ticket='3-2-1';},
+    row=>{row.final_selection.suji_families[0].key='1=4';},
+    row=>{row.final_selection.suji_families[0].inside_boat=2;},
+    row=>{row.final_selection.suji_families[0].counter_boat=4;},
+    row=>{row.final_selection.suji_families[0].reverse_method='MAKURI';},
+    row=>{row.final_selection.suji_families[0].forward_scenario_key='3_ESCAPE';},
+    row=>{row.final_selection.suji_families[0].reverse_scenario_key='3_SASHI';},
+    row=>{row.final_selection.ranked_tickets.find(ticket=>ticket.ticket==='3-1-2').method='MAKURI';},
+    row=>{row.final_selection.ranked_tickets.find(ticket=>ticket.ticket==='3-1-2').scenario_key='3_MAKURI';},
+    row=>{row.final_selection.suji_families[0].within_head_score_window=5;},
+    row=>{row.final_selection.suji_families[0].reason=null;},
+    row=>{row.final_selection.suji_families.push({...row.final_selection.suji_families[0]});},
+  ];
+  for(const change of changes){
+    const row=sujiForecast();change(row);const before=structuredClone(row),view=finalSelectionView(row);
+    assert.equal(view.available,true);assert.equal(view.suji_status,'PARTIAL');
+    assert.deepEqual(view.suji_families.map(family=>family.key),['1=4']);
+    assert.deepEqual(view.tickets,row.final_selection.tickets);
+    assert.equal(finalSelectionDecision(row,race,NOW).key,'BUY');
+    assert.equal(finalSelectionResultView(row,settlement(row)).status,'SETTLED');
+    assert.deepEqual(row,before);
+  }
+  for(const value of [{},[null],['1=3']]){
+    const row=sujiForecast();row.final_selection.suji_families=value;
+    assert.equal(finalSelectionView(row).available,true);assert.equal(finalSelectionView(row).suji_status,'INVALID');
+    assert.deepEqual(finalSelectionView(row).suji_families,[]);
+  }
+});
+
+test('reciprocal annotations do not invent an inside MAIN or unsupported qualification',()=>{
+  const row=sujiForecast(),[inside,main,counter]=row.final_selection.head_allocations;
+  Object.assign(inside,{kind:'COUNTER',first_score:62,score_gap:2});
+  Object.assign(main,{kind:'MAIN',first_score:64,score_gap:0});
+  Object.assign(counter,{first_score:60,score_gap:4});
+  const view=finalSelectionView(row);
+  assert.equal(view.head_allocation_status,'VALID');assert.equal(view.head_allocations[0].boat_number,3);
+  assert.equal(view.roles.find(role=>role.boat_number===3).label,'本線の1着候補');
+  assert.equal(view.suji_families[0].label,'1⇄3');
+  row.final_selection.role_evidence[1].best_ticket_score_gap=7;
+  const invalid=finalSelectionView(row).roles.find(role=>role.boat_number===3);
+  assert.equal(invalid.head_qualification,null);assert.equal(invalid.qualification_label,null);
+  assert.equal(finalSelectionView(row).available,true);
+});
+
+test('old and unknown policies keep their saved selections without adopting new suji annotations',()=>{
+  for(const policy of ['V8_RULE_BUY_2','V8_RULE_BUY_FUTURE']){
+    const row=sujiForecast();row.final_selection.policy_revision=policy;
+    row.final_selection.ranked_tickets.forEach(ticket=>{ticket.label='選抜内の評価順';});
+    const before=structuredClone(row),view=finalSelectionView(row);
+    assert.equal(view.available,true);assert.equal(view.suji_policy,false);
+    assert.deepEqual(view.suji_families,[]);assert.equal(view.suji_status,'UNSUPPORTED_POLICY');
+    assert.deepEqual(view.tickets,row.final_selection.tickets);
+    assert.equal(finalSelectionDecision(row,race,NOW).key,'BUY');
+    if(policy==='V8_RULE_BUY_FUTURE'){
+      assert.equal(view.head_balanced,false);assert.equal(view.head_allocation_basis,'TICKETS');
+      assert.ok(view.head_allocations.every(head=>head.kind===null));
+      assert.ok(view.ranked.every(ticket=>ticket.selection_basis===null));
+      assert.ok(view.ranked.every(ticket=>ticket.label===null));
+    }else assert.equal(view.head_balanced,true);
+    assert.deepEqual(row,before);
+  }
 });
 
 test('the saved MAIN may be an outside boat; the UI does not promote boat one or reinterpret points as probabilities',()=>{
@@ -128,7 +235,7 @@ test('optional ranking metadata cannot invent coverage or reuse an invalid globa
   assert.deepEqual(view.tickets,row.final_selection.tickets);
 });
 
-test('the actual policy2 engine output renders all saved head allocations without rewriting its source scores',()=>{
+test('the current engine output renders all saved head allocations without rewriting its source scores',()=>{
   const boats=[75,35,80,70,25,20].map((score,index)=>({boat_number:index+1,score,base_score:score,
     active:true,expected_course:index+1,observed_course:index+1}));
   const scenarios=boats.map((row,index)=>({key:`${row.boat_number}_${index===0?'ESCAPE':'MAKURI'}`,
@@ -136,7 +243,7 @@ test('the actual policy2 engine output renders all saved head allocations withou
   const selection=buildFinalTicketSelection({boats,scenarios,venueEvidence:{status:'UNAVAILABLE'},stage:'FINAL',exhibitionComplete:true});
   const row={...forecast(),boats,final_selection:selection},before=structuredClone(row),view=finalSelectionView(row);
   assert.equal(view.available,true);assert.equal(view.head_allocation_status,'VALID');assert.equal(view.head_allocations.length,3);
-  assert.equal(view.coverage_count,selection.ranked_tickets.filter(ticket=>ticket.selection_basis==='HEAD_COVERAGE').length);
+  assert.equal(view.coverage_count,selection.ranked_tickets.filter(ticket=>['HEAD_COVERAGE','SUJI_COVERAGE'].includes(ticket.selection_basis)).length);
   for(const allocation of view.head_allocations){
     assert.equal(allocation.ticket_count,selection.tickets.filter(ticket=>ticket.startsWith(`${allocation.boat_number}-`)).length);
     assert.ok(allocation.ticket_count>=2);
@@ -144,6 +251,24 @@ test('the actual policy2 engine output renders all saved head allocations withou
   assert.deepEqual(view.ranked.map(ticket=>[ticket.ticket,ticket.score,ticket.global_rank]),
     selection.ranked_tickets.map(ticket=>[ticket.ticket,ticket.score,ticket.global_rank]));
   assert.deepEqual(row,before);
+});
+
+test('actual scenario-engine pairs survive the UI boundary while the head-score MAIN stays unchanged',()=>{
+  const boats=[75,35,80,70,25,20].map((score,index)=>({boat_number:index+1,score,base_score:score,
+    active:true,expected_course:index+1,observed_course:index+1}));
+  const scenarios=boats.flatMap((boat,index)=>(index===0?['ESCAPE']:index===2?['MAKURI','MAKURISASHI']
+    :index===3?['MAKURI','SASHI']:['MAKURI']).map(method=>({key:boat.boat_number+'_'+method,
+      leader:boat.boat_number,method,score:[80,30,78,74,25,20][index],beneficiaries:[]})));
+  const selection=buildFinalTicketSelection({boats,scenarios,venueEvidence:{status:'UNAVAILABLE'},stage:'FINAL',exhibitionComplete:true});
+  const before=structuredClone(selection),view=finalSelectionView({stage:'FINAL',boats,final_selection:selection});
+  assert.equal(view.available,true);assert.equal(view.suji_status,'VALID');
+  assert.deepEqual(view.suji_families.map(family=>family.label),['1⇄3','1⇄4']);
+  assert.equal(view.head_allocations[0].boat_number,1);
+  assert.ok(view.ranked[0].ticket.startsWith('3-'));
+  for(const family of view.suji_families){
+    assert.ok(view.tickets.includes(family.forward_ticket)&&view.tickets.includes(family.reverse_ticket));
+  }
+  assert.deepEqual(selection,before);
 });
 
 test('invalid counts, duplicate combinations, missing or inconsistent ranks never become a final plan',()=>{

@@ -9,6 +9,7 @@ import {enrichLatestRacerEntries} from './latestRacerEvidence.js';
 import {loadRacerFrameTendencies,emptyFrameTendencies} from './v8RacerTendencies.js';
 import {loadRecentLaneSnapshots,ensureRecentLaneSnapshot} from './v8RecentLaneStore.js';
 import {loadVenueProfiles,ensureVenueProfile} from './v8VenueStore.js';
+import {loadVenueSujiProfiles,ensureVenueSujiProfile} from './v8VenueSujiStore.js';
 import {classifyLiveFailure,confirmLiveLockHeld} from './v8LiveStatus.js';
 import {buildCommittedExhibitionKey} from './exhibitionInputKey.js';
 
@@ -20,6 +21,7 @@ const MAX_FORECASTS_PER_RUN=24;
 const FORECAST_INDEX_FIELDS=['id','revision','forecast_key','race_id','race_key','race_date','venue_code','race_number',
   'stage','record_mode','deadline','generated_at','created_date','updated_date','input_as_of','quality','exhibition_complete','research_tickets',
   'provenance.recent_lane_snapshot_id','provenance.venue_snapshot_id','provenance.venue_read_snapshot_id',
+  'provenance.venue_suji_snapshot_id','provenance.venue_suji_read_snapshot_id',
   'final_selection.revision','final_selection.policy_revision','final_selection.stage','final_selection.ticket_count',
   'final_selection.tickets','final_selection.head_boats','final_selection.ranked_tickets.rank',
   'final_selection.ranked_tickets.ticket','final_selection.ranked_tickets.score'];
@@ -51,8 +53,9 @@ async function hydrateBaseline(entity,index,race,budget){
 // the previous compatible selection policy in favor of an older legacy day.
 const compatiblePreviousBaseline=row=>{
   const plan=row.final_selection;
-  if(row.revision!=='V8_FORECAST_6_FINAL_SELECTION'||row.record_mode==='REPLAY'||!['DAY_BEFORE','PRE'].includes(row.stage)
-    ||plan?.revision!=='V8_FINAL_SELECTION_1'||plan.policy_revision!=='V8_RULE_BUY_1'||plan.stage!==row.stage
+  const compatiblePolicy={'V8_FORECAST_6_FINAL_SELECTION':'V8_RULE_BUY_1','V8_FORECAST_7_HEAD_COVERAGE':'V8_RULE_BUY_2'}[row.revision];
+  if(!compatiblePolicy||row.record_mode==='REPLAY'||!['DAY_BEFORE','PRE'].includes(row.stage)
+    ||plan?.revision!=='V8_FINAL_SELECTION_1'||plan.policy_revision!==compatiblePolicy||plan.stage!==row.stage
     ||!Array.isArray(plan.tickets)||plan.tickets.length<6||plan.tickets.length>12||plan.ticket_count!==plan.tickets.length
     ||new Set(plan.tickets).size!==plan.tickets.length
     ||!plan.tickets.every(ticket=>typeof ticket==='string'&&/^[1-6]-[1-6]-[1-6]$/.test(ticket)&&new Set(ticket.split('-')).size===3)
@@ -68,10 +71,12 @@ export const selectCaptureBaseline=records=>{
   const firstStage=(rows,stage)=>rows.filter(row=>row.stage===stage).sort(chronological)[0];
   const latestStage=(rows,stage)=>rows.filter(row=>row.stage===stage).sort(chronological).at(-1);
   const preferSources=rows=>{
+    const withAll=rows.filter(row=>!!row.provenance?.recent_lane_snapshot_id&&!!row.provenance?.venue_snapshot_id&&!!row.provenance?.venue_suji_snapshot_id);
     const withBoth=rows.filter(row=>!!row.provenance?.recent_lane_snapshot_id&&!!row.provenance?.venue_snapshot_id);
     const withRecent=rows.filter(row=>!!row.provenance?.recent_lane_snapshot_id);
     const withVenue=rows.filter(row=>!!row.provenance?.venue_snapshot_id);
-    return latestStage(withBoth,'DAY_BEFORE')||latestStage(withBoth,'PRE')
+    return latestStage(withAll,'DAY_BEFORE')||latestStage(withAll,'PRE')
+      ||latestStage(withBoth,'DAY_BEFORE')||latestStage(withBoth,'PRE')
       ||latestStage(withRecent,'DAY_BEFORE')||latestStage(withRecent,'PRE')
       ||latestStage(withVenue,'DAY_BEFORE')||latestStage(withVenue,'PRE')
       ||firstStage(rows,'DAY_BEFORE')||firstStage(rows,'PRE');
@@ -163,14 +168,19 @@ export async function runV8LiveCapture(client,options={}){
     const canonical=canonicalForecasts(prior),byRace=groupBy(canonical.rows,'race_id'),saved=new Set(prior.map(p=>p.forecast_key));
     summary.ambiguous_forecast_keys=canonical.conflicts.length;
     trace('READ_ENTRIES_AND_SNAPSHOTS');
-    const [entryRows,recentLaneRead,venueRead]=todo.length?await Promise.all([
+    const [entryRows,recentLaneRead,venueRead,sujiReads]=todo.length?await Promise.all([
       readV8Rows(sr.RaceEntry,{race_id:{$in:todo.map(r=>r.id)}},{budget:phaseBudget(25000),maxPages:25}),
       loadRecentLaneSnapshots(sr,{raceIds:todo.map(r=>r.id),budget:phaseBudget(10000)}),
-      loadVenueProfiles(sr,{venueCodes:[...new Set(todo.map(r=>String(r.venue_code).padStart(2,'0')))],budget:phaseBudget(10000)})
-    ]):[[],{status:'READY',byRaceId:new Map()},{status:'READY',byVenueCode:new Map()}];
+      loadVenueProfiles(sr,{venueCodes:[...new Set(todo.map(r=>String(r.venue_code).padStart(2,'0')))],budget:phaseBudget(10000)}),
+      Promise.all([...new Set(todo.map(r=>r.race_date))].map(async raceDate=>[raceDate,
+        await loadVenueSujiProfiles(sr,{venueCodes:[...new Set(todo.filter(r=>r.race_date===raceDate).map(r=>String(r.venue_code).padStart(2,'0')))],
+          raceDate,budget:phaseBudget(5000)}).catch(()=>({status:'READ_FAILED',byVenueCode:new Map(),rows:[]}))]))
+    ]):[[],{status:'READY',byRaceId:new Map()},{status:'READY',byVenueCode:new Map()},[]];
     summary.recent_lane={read_status:recentLaneRead.status,ready:0,unavailable:0};
     summary.venue_profiles={read_status:venueRead.status,ready:0,unavailable:0};
-    const venueResults=new Map();
+    const venueResults=new Map(),sujiResults=new Map(),sujiByDate=new Map(sujiReads);
+    const sujiWork={builds:0,spent_ms:0};
+    summary.venue_suji={ready:0,unavailable:0,cold_build_attempts:0};
     const entriesByRace=groupBy(entryRows,'race_id');
     trace('CAPTURE_RACES');
     for(const race of todo){
@@ -224,17 +234,39 @@ export async function runV8LiveCapture(client,options={}){
       const venueResult=venueResults.get(venueCode);
       const venueProfile=venueResult.status==='READY'?venueResult.profile:null;
       const venueSnapshotId=venueProfile?.snapshot_id||null;
+      const sujiKey=race.race_date+':'+venueCode;
+      const sujiLoaded=sujiByDate.get(race.race_date)||{status:'READ_FAILED',rows:[],byVenueCode:new Map()};
+      // Optional historical aggregation must not consume exhibition's critical
+      // path. Reuse daily snapshots; cold-build at most two venues / eight seconds.
+      const canBuildSuji=stage!=='FINAL'&&utcMs(race.deadline)>Date.now()+900000&&sujiWork.builds<2&&sujiWork.spent_ms<8000;
+      if(!sujiResults.has(sujiKey)||sujiResults.get(sujiKey)?.reason==='BUILD_DEFERRED'&&canBuildSuji){
+        const began=Date.now(),cold=!(sujiLoaded.byVenueCode?.get(venueCode)||[]).some(row=>row.record_type==='PROFILE');
+        if(cold&&canBuildSuji){sujiWork.builds++;summary.venue_suji.cold_build_attempts++;}
+        const allowance=Math.max(1,Math.min(5000,8000-sujiWork.spent_ms));
+        const result=await ensureVenueSujiProfile(sr,{venueCode,raceDate:race.race_date,now:new Date().toISOString(),
+          loaded:sujiLoaded,budget:phaseBudget(allowance),allowBuild:canBuildSuji})
+          .catch(()=>({status:'READ_FAILED',profile:null,snapshot:null,reason:'OPTIONAL_SOURCE_UNAVAILABLE'}));
+        if(cold)sujiWork.spent_ms+=Date.now()-began;
+        sujiResults.set(sujiKey,result);
+      }
+      const sujiResult=sujiResults.get(sujiKey),sujiSnapshotId=sujiResult.profile?sujiResult.snapshot?.id||null:null;
+      const venueSujiProfile=sujiResult.profile?{profile:sujiResult.profile,snapshot_id:sujiSnapshotId,
+        snapshot_available_at:sujiResult.snapshot?.created_date||null}:null;
+      summary.venue_suji[sujiResult.profile?'ready':'unavailable']++;
       if(expired()){stopForBudget();break;}
       const sameRecentSource=record=>!!record?.provenance&&Object.hasOwn(record.provenance,'recent_lane_snapshot_id')
         &&record.provenance.recent_lane_snapshot_id===recentSnapshotId;
       const priorStage=records.filter(row=>row.revision===FORECAST_REVISION&&row.stage===stage).sort(chronological).at(-1);
       const sameVenueSource=record=>!!record?.provenance&&Object.hasOwn(record.provenance,'venue_read_snapshot_id')
         &&record.provenance.venue_read_snapshot_id===venueSnapshotId;
+      const sameSujiSource=record=>!!record?.provenance&&Object.hasOwn(record.provenance,'venue_suji_read_snapshot_id')
+        &&record.provenance.venue_suji_read_snapshot_id===sujiSnapshotId;
       // Append a separately saved PRE when a missing source arrives; never replace
       // a rich PRE with a poorer one during a temporary source outage.
       const sourceLost=!!priorStage&&(!recentSnapshotId&&!!priorStage.provenance?.recent_lane_snapshot_id
-        ||!venueSnapshotId&&!!priorStage.provenance?.venue_snapshot_id);
-      if(stage!=='FINAL'&&(sameRecentSource(priorStage)&&sameVenueSource(priorStage)||sourceLost)){
+        ||!venueSnapshotId&&!!priorStage.provenance?.venue_snapshot_id
+        ||!sujiSnapshotId&&!!priorStage.provenance?.venue_suji_snapshot_id);
+      if(stage!=='FINAL'&&(sameRecentSource(priorStage)&&sameVenueSource(priorStage)&&sameSujiSource(priorStage)||sourceLost)){
         summary.existing++;pending.delete(race.id);continue;
       }
       const lastFinal=records.filter(r=>r.stage==='FINAL').sort(chronological).at(-1);
@@ -247,7 +279,7 @@ export async function runV8LiveCapture(client,options={}){
       });
       // Throttle only complete, unchanged forecasts. Exhibition corrections and
       // newly completed inputs must reach the existing source-time/cutoff checks now.
-      if(stage==='FINAL'&&lastFinalComplete&&unchangedInputs&&sameRecentSource(lastFinal)&&sameVenueSource(lastFinal)&&Date.now()-lastFinalAt<180000){summary.existing++;pending.delete(race.id);continue;}
+      if(stage==='FINAL'&&lastFinalComplete&&unchangedInputs&&sameRecentSource(lastFinal)&&sameVenueSource(lastFinal)&&sameSujiSource(lastFinal)&&Date.now()-lastFinalAt<180000){summary.existing++;pending.delete(race.id);continue;}
       try{
         racePhase='READ_RACE';
         const fresh=await sr.Race.get(race.id);
@@ -292,7 +324,7 @@ export async function runV8LiveCapture(client,options={}){
         }
         racerEvidence.provenance.dataset_read_status=racerDatasetRead.status;
         const output=buildRaceForecast({race:fresh,entries:racerEvidence.entries,stage,now:generatedAt,baseline,odds,weather,
-          originalExhibition:stage==='FINAL'?fresh.original_exhibition:null,venueProfile});
+          originalExhibition:stage==='FINAL'?fresh.original_exhibition:null,venueProfile,venueSujiProfile});
         if(!output.ok){hold(output.reason||'BUILD_HELD');continue;}
         if(stage==='FINAL'&&output.record.exhibition_complete===true){
           racePhase='CHECK_EXHIBITION_COMMIT';
@@ -313,6 +345,8 @@ export async function runV8LiveCapture(client,options={}){
         output.record.provenance.venue_snapshot_id=output.record.venue_evidence?.profile?.snapshot_id||null;
         output.record.provenance.venue_read_snapshot_id=venueSnapshotId;
         output.record.provenance.venue_read_status=venueResult.status;
+        output.record.provenance.venue_suji_read_snapshot_id=sujiSnapshotId;
+        output.record.provenance.venue_suji_read_status=sujiResult.status;
         if(racerEvidence.provenance.applied_boats>0){
           output.record.input_as_of=new Date(Math.max(utcMs(output.record.input_as_of),utcMs(racerEvidence.provenance.source.available_at))).toISOString();
         }
