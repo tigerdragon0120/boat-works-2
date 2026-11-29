@@ -68,7 +68,7 @@ function threeHeadFixture(){
 
 test('official venue evidence is saved in PRE with role comparisons and provisional 6-12 point selection',()=>{
   const source=profile(),before=structuredClone(source),record=pre({venueProfile:source});
-  assert.equal(FORECAST_REVISION,'V8_FORECAST_8_VENUE_SUJI');assert.deepEqual(source,before);
+  assert.equal(FORECAST_REVISION,'V8_FORECAST_9_VENUE_WEATHER');assert.deepEqual(source,before);
   assert.equal(record.venue_evidence.status,'READY');assert.equal(record.venue_evidence.source_basis,'CURRENT_SNAPSHOT');
   assert.equal(record.venue_evidence.profile.sample_size,null);assert.equal(record.venue_evidence.profile.published_at,null);
   assert.equal(record.venue_evidence.inside_favored,true);assert.equal(record.venue_evidence.inside_first_rate,59.2);

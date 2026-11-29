@@ -7,7 +7,8 @@ import {buildRacerParameters, parameterBoatFields, racerScenarioEvidence} from '
 import {buildRecentLaneEvidence,recentLaneEvidenceKey,RECENT_LANE_PRIOR_STRENGTH} from './v8RecentLaneEvidence.js';
 import {buildVenueEvidence,venueEvidenceKey,applyVenueToScenarios,buildFinalTicketSelection,decideFinalSelection,
   FINAL_SELECTION_REVISION,FINAL_BUY_POLICY_REVISION} from './v8FinalTickets.js';
-export const FORECAST_REVISION = 'V8_FORECAST_8_VENUE_SUJI';
+import {validateVenueWeatherProfile,compactVenueWeatherProfile,matchVenueWeather,applyVenueWeatherToScenarios} from './v8VenueWeather.js';
+export const FORECAST_REVISION = 'V8_FORECAST_9_VENUE_WEATHER';
 export const FINAL_ODDS_MAX_AGE_MS = 5 * 60 * 1000;
 const CUTOFF_MS = 60000;
 const STAGES = ['DAY_BEFORE', 'PRE', 'FINAL'];
@@ -385,7 +386,8 @@ function compare(baseline, boats, scenarios, complete, stage) {
   };
 }
 function conditionsSnapshot(race, weather, stage, now, missing) {
-  // This revision records conditions, but no unvalidated wind/tide coefficient is applied.
+  // Actual current weather is used only at FINAL. Prior forecasts retain the
+  // venue's historical profile, without treating today's weather as tomorrow's.
   if (stage !== 'FINAL') {
     missing.push('WEATHER_FORECAST_NOT_CONNECTED', 'TIDE_FORECAST_NOT_CONNECTED');
     return { kind: 'FORECAST', weather: null, wind_direction: null, wind_speed: null, wave_height: null, tide: null, used_for_scoring: false };
@@ -399,8 +401,11 @@ function conditionsSnapshot(race, weather, stage, now, missing) {
     observed_at: usable ? weather.observed_at : null,
     weather: usable ? weather.weather || null : null,
     wind_direction: usable ? weather.wind_dir || null : null,
+    wind_icon_code: usable ? weather.wind_icon_code ?? null : null,
     wind_speed: usable ? bounded(weather.wind_speed, 0, 100) : null,
     wave_height: usable ? bounded(weather.wave_height, 0, 1000) : null,
+    reference_race_number: usable ? weather.reference_race_number ?? weather.provenance?.reference_race_number ?? null : null,
+    source_scope: usable ? weather.source_scope || null : null,
     tide: null, used_for_scoring: false,
   };
 }
@@ -420,7 +425,27 @@ export function forecastRecentLaneKey(input){
 export function forecastVenueKey(input){
   return input?.race?venueEvidenceKey(buildVenueEvidence(input)):venueEvidenceKey(input);
 }
-function buildForecast({ race, entries = [], stage, now: nowText, baseline = null, odds = null, weather = null, originalExhibition = null,venueProfile=null,venueSujiProfile=null }, replay = false) {
+function weatherProfileEvidence(input,baseline,race,stage,now,replay){
+  const valid=(value,asOf)=>{
+    if(!value?.profile)return null;
+    const profile=validateVenueWeatherProfile(value.profile,{venueCode:race.venue_code,raceDate:race.race_date,asOf});
+    const savedAt=forecastTime(value.snapshot_available_at);
+    if(!profile||typeof value.snapshot_id!=='string'||!value.snapshot_id.trim()||savedAt==null
+      ||savedAt<forecastTime(profile.available_at)||savedAt>forecastTime(asOf))return null;
+    return {profile:compactVenueWeatherProfile(profile),snapshot_id:value.snapshot_id||null,snapshot_available_at:value.snapshot_available_at};
+  };
+  if(replay)return {value:null,basis:'REPLAY_EXCLUDED',history_changed:false};
+  const savedPrior=stage==='FINAL'&&baseline?valid(baseline.venue_weather_profile,baseline.generated_at):null;
+  // An empty placeholder is not historical evidence to freeze forever. When
+  // recovery fills it, append that addition and label it separately below.
+  const prior=savedPrior?.profile?.weather_sample_size>0?savedPrior:null;
+  const current=valid(input,now),value=prior||current;
+  const hash=row=>row?.profile?.source_content_hash||row?.profile?.content_hash||null;
+  return {value,basis:prior?'BASELINE_SNAPSHOT':current?'CURRENT_SNAPSHOT':'UNAVAILABLE',
+    history_changed:!!baseline&&hash(value)!==hash(baseline.venue_weather_profile),
+    newer_profile_available:!!prior&&!!current&&hash(prior)!==hash(current)};
+}
+function buildForecast({ race, entries = [], stage, now: nowText, baseline = null, odds = null, weather = null, originalExhibition = null,venueProfile=null,venueSujiProfile=null,venueWeatherProfile=null }, replay = false) {
   const now = forecastTime(nowText), deadline = forecastTime(race?.deadline);
   if (!STAGES.includes(stage)) return { ok: false, reason: 'INVALID_STAGE' };
   if (!race?.id || !/^\d{4}-\d{2}-\d{2}_\d{2}_\d{2}$/.test(race?.race_key || '')
@@ -460,6 +485,15 @@ function buildForecast({ race, entries = [], stage, now: nowText, baseline = nul
   const recentEvidence=buildRecentLaneEvidence({race,entries:sorted,stage,now:nowText,baseline:savedBaseline,
     exhibitionComplete:complete,replay});
   const venueEvidence=buildVenueEvidence({race,venueProfile,venueSujiProfile,stage,now:nowText,baseline:savedBaseline,exhibitionComplete:complete,replay});
+  const weatherProfile=weatherProfileEvidence(venueWeatherProfile,savedBaseline,race,stage,nowText,replay);
+  const weatherMatch=matchVenueWeather({profile:weatherProfile.value?.profile,
+    weather:stage==='FINAL'&&!replay?weather:null,race,asOf:nowText});
+  const weatherEvidence={...weatherMatch,profile_basis:weatherProfile.basis,
+    history_changed:weatherProfile.history_changed,newer_profile_available:weatherProfile.newer_profile_available,
+    snapshot_id:weatherProfile.value?.snapshot_id||null,
+    ...(stage!=='FINAL'?{status:'AWAITING_CURRENT_WEATHER',applied:false}:{}),
+    ...(stage==='FINAL'&&!complete?{status:'AWAITING_COMPLETE_EXHIBITION',applied:false}:{}),
+    ...(replay?{status:'REPLAY_EXCLUDED',applied:false}:{})};
   rawBoats=rawBoats.map((boat,index)=>{
     const parameters=racerEvidence.boats[index],selected=complete?boat.observed_course:boat.expected_course;
     const legacyCourse=courseRecord(sorted[index],selected);
@@ -483,8 +517,10 @@ function buildForecast({ race, entries = [], stage, now: nowText, baseline = nul
   const enoughBoats = replay ? active.length >= 3 : active.length === 6;
   sum.evidence.used_for_scoring = stage === 'FINAL' && sum.evidence.status === 'READY' && evaluated.meaningful && enoughBoats;
   if (stage === 'FINAL' && sum.evidence.status !== 'READY') missing.push('SUM_NOT_APPLIED');
-  const scenarios = evaluated.meaningful && enoughBoats ? applyVenueToScenarios({scenarios:buildScenarios(evaluated.boats,complete),
-    boats:allEvaluated,venueEvidence,stage,exhibitionComplete:complete}).map(scenario => {
+  const venueScenarios=evaluated.meaningful&&enoughBoats?applyVenueToScenarios({scenarios:buildScenarios(evaluated.boats,complete),
+    boats:allEvaluated,venueEvidence,stage,exhibitionComplete:complete}):[];
+  const scenarios = applyVenueWeatherToScenarios({scenarios:venueScenarios,boats:allEvaluated,
+    evidence:weatherEvidence,stage,exhibitionComplete:complete}).map(scenario => {
     const ticketRankings=rankScenarioTicketCandidates({scenario,boats:allEvaluated,stage,exhibitionComplete:complete,
       venueSujiProfile:venueEvidence.suji.profile,venueProfile:venueEvidence.profile}).slice(0,8);
     return {
@@ -498,8 +534,18 @@ function buildForecast({ race, entries = [], stage, now: nowText, baseline = nul
       tickets:ticketRankings.map(row=>row.ticket),ticket_rankings:ticketRankings,
       ticket_revision:SCENARIO_TICKET_REVISION, ticket_basis:SCENARIO_TICKET_BASIS,
     };
-  }) : [];
+  });
+  weatherEvidence.applied=scenarios.some(row=>row.weather_evidence?.applied===true);
   const comparison = compare(savedBaseline, allEvaluated, scenarios, complete, stage);
+  comparison.weather_history_changed=weatherProfile.history_changed;
+  comparison.weather_changes=scenarios.map(row=>({scenario_id:row.key,label:row.label,
+    baseline_score:savedBaseline?.scenarios?.find(old=>old.key===row.key)?.score??null,
+    score_before_weather:row.weather_evidence.score_before,weather_adjustment:row.weather_evidence.score_adjustment,
+    final_score:row.score}));
+  comparison.checkpoint_results.push({label:'気象と場別の展開実績',
+    status:weatherEvidence.applied?'CHANGED':weatherEvidence.status==='READY'?'SUPPORTED':'UNKNOWN',
+    detail:weatherEvidence.applied?'同条件の過去実績を母数で補正して展開評価へ反映（確率ではありません）'
+      :weatherEvidence.status==='READY'?'同条件の過去実績を確認。評価の補正はありません':'条件と件数を確認できるまで気象の補正を保留'});
   const venueChanged=!!savedBaseline&&(venueEvidence.profile?.snapshot_id??null)!==(savedBaseline.venue_evidence?.profile?.snapshot_id??null);
   const sourceSujiHash=profile=>profile?.source_content_hash||profile?.content_hash||null;
   const sujiChanged=!!savedBaseline&&sourceSujiHash(venueEvidence.suji.profile)!==sourceSujiHash(savedBaseline.venue_evidence?.suji?.profile);
@@ -507,8 +553,13 @@ function buildForecast({ race, entries = [], stage, now: nowText, baseline = nul
   comparison.venue_inputs_changed=venueChanged;
   comparison.venue_suji_inputs_changed=sujiChanged;
   comparison.model_revision_changed=modelChanged;
-  comparison.non_exhibition_global_changes=[...(venueChanged?['venue_profile']:[]),...(sujiChanged?['venue_suji_profile']:[]),...(modelChanged?['model_revision']:[])];
+  comparison.non_exhibition_global_changes=[...(venueChanged?['venue_profile']:[]),...(sujiChanged?['venue_suji_profile']:[]),
+    ...(weatherProfile.history_changed?['venue_weather_profile']:[]),...(modelChanged?['model_revision']:[])];
   if(savedBaseline){
+    if(weatherProfile.history_changed){
+      comparison.non_exhibition_inputs_changed=true;
+      comparison.changes.push('気象別の過去実績を追加しています。履歴資料の追加と今回の展示・気象による変化を分けて記録します');
+    }
     if(modelChanged){
       comparison.non_exhibition_inputs_changed=true;
       comparison.changes.push('事前保存後に予想方式が更新されています。買い目の差には方式更新の影響も含まれます');
@@ -562,13 +613,16 @@ function buildForecast({ race, entries = [], stage, now: nowText, baseline = nul
   const finalSelection=buildFinalTicketSelection({boats:allEvaluated,scenarios,venueEvidence,stage,exhibitionComplete:complete,replay});
   const decision=decideFinalSelection({race,stage,now,baseline:savedBaseline,comparison,complete,odds,
     meaningful:evaluated.meaningful,boats:allEvaluated,selection:finalSelection,replay});
-  const conditions = conditionsSnapshot(race, weather, stage, now, missing);
+  const conditions = conditionsSnapshot(race, weatherEvidence.current_weather&&!replay?weather:null, stage, now, missing);
+  conditions.used_for_scoring=weatherEvidence.applied;
+  if(stage==='FINAL'&&weatherEvidence.status!=='READY')missing.push('VENUE_WEATHER_'+weatherEvidence.status);
   const maxSourceAt = Math.max(sourceTime(race), ...sorted.map(sourceTime),
     forecastTime(decision.odds_captured_at) || 0,
     forecastTime(conditions.observed_at) || 0,
     forecastTime(sum.evidence.input_as_of) || 0,
     forecastTime(venueEvidence.profile?.available_at)||0,
     forecastTime(venueEvidence.suji.profile?.available_at)||0,forecastTime(venueEvidence.suji.snapshot_available_at)||0,
+    forecastTime(weatherProfile.value?.profile?.available_at)||0,forecastTime(weatherProfile.value?.snapshot_available_at)||0,
     ...recentEvidence.boats.map(row=>forecastTime(row.available_at)||0),
     ...racerEvidence.boats.flatMap(row=>[forecastTime(row.profile?.source?.available_at)||0,
       forecastTime(row.frame_tendencies?.latest_source_at||row.frame_tendencies?.as_of)||0]));
@@ -583,15 +637,16 @@ function buildForecast({ race, entries = [], stage, now: nowText, baseline = nul
     odds_id: stage === 'FINAL' ? decision.odds_snapshot_id || null : null,
     odds: decision.odds, decision, conditions, sum_evidence: sum.evidence, original_exhibition: sum.original_exhibition,
     racer_evidence:racerHashEvidence,
-    venue_evidence:venueEvidence,final_selection:finalSelection,
+    venue_evidence:venueEvidence,venue_weather_profile:weatherProfile.value,weather_evidence:weatherEvidence,final_selection:finalSelection,
     recent_lane_evidence:Object.fromEntries(Object.entries(recentEvidence).filter(([key])=>key!=='as_of')),
     scenario_tickets:scenarios.map(scenario => ({key:scenario.key,tickets:scenario.tickets,
       rankings:scenario.ticket_rankings,revision:scenario.ticket_revision})),
     research_ticket_rankings:researchTicketRankings });
   const recentKey=recentLaneEvidenceKey(recentEvidence);
   const venueKey=venueEvidenceKey(venueEvidence);
+  const weatherKey=weatherProfile.value?.profile?.source_content_hash||weatherProfile.value?.profile?.content_hash||null;
   return { ok: true, record: {
-    forecast_key: FORECAST_REVISION + ':' + race.race_key + ':' + stage + ':' + (stage === 'FINAL' ? contentHash : recentKey+':'+venueKey),
+    forecast_key: FORECAST_REVISION + ':' + race.race_key + ':' + stage + ':' + (stage === 'FINAL' ? contentHash : recentKey+':'+venueKey+(weatherKey?':WEATHER_'+weatherKey:'')),
     revision: FORECAST_REVISION, race_id: race.id, race_key: race.race_key, race_date: race.race_date,
     venue_code: String(race.venue_code).padStart(2, '0'), venue_name: race.venue_name || '',
     race_number: Number(race.race_number), deadline: race.deadline, stage, generated_at: new Date(now).toISOString(),
@@ -605,6 +660,7 @@ function buildForecast({ race, entries = [], stage, now: nowText, baseline = nul
     racer_evidence:racerEvidence,
     recent_lane_evidence:recentEvidence,recent_lane_key:recentKey,
     venue_evidence:venueEvidence,venue_key:venueKey,final_selection:finalSelection,
+    venue_weather_profile:weatherProfile.value,weather_evidence:weatherEvidence,
     score_type: 'UNCALIBRATED_RESEARCH_SCORE', model_label: '展開仮説 V8',
     gender_model: race.is_womens === true ? 'WOMENS' : race.is_womens === false ? 'OPEN' : 'UNKNOWN',
     provenance: {
@@ -614,7 +670,8 @@ function buildForecast({ race, entries = [], stage, now: nowText, baseline = nul
       odds_snapshot_id: stage === 'FINAL' ? decision.odds_snapshot_id || null : null,
       source_times_checked: true, future_inputs_excluded: true,
       exhibition_used: stage === 'FINAL', odds_used: stage === 'FINAL' && decision.price_checked,
-      weather_used_for_scoring: false, tide_used_for_scoring: false,
+      weather_used_for_scoring: weatherEvidence.applied, tide_used_for_scoring: false,
+      venue_weather_snapshot_id:weatherProfile.value?.snapshot_id||null,venue_weather_content_hash:weatherKey,
       sum_revision: sum.evidence.revision, sum_used_for_scoring: sum.evidence.used_for_scoring,
       sum_model: sum.evidence.selected_model, sum_speed_weight: sum.evidence.used_for_scoring ? .15 : 0,
       sum_replaces_exhibition_speed: sum.evidence.used_for_scoring,

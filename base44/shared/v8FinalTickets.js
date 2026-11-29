@@ -7,7 +7,7 @@ import {validateVenueSujiProfile,compactVenueSujiProfile} from './v8VenueSuji.js
 
 export const FINAL_SELECTION_REVISION='V8_FINAL_SELECTION_1';
 export const VENUE_EVIDENCE_REVISION='V8_VENUE_EVIDENCE_1';
-export const FINAL_BUY_POLICY_REVISION='V8_RULE_BUY_3_VENUE_SUJI';
+export const FINAL_BUY_POLICY_REVISION='V8_RULE_BUY_4_VENUE_WEATHER';
 export const VENUE_COMPARISON_WEIGHT=.15;
 export const FINAL_SELECTION_SCORE_WINDOW=4;
 export const FINAL_HEAD_SCORE_WINDOW=12;
@@ -147,7 +147,20 @@ function scoredHeadScenarios({boats,scenarios,profile,stage,complete=false}){
     if(!validScore(raw))return null;
     const boat=byBoat.get(scenario.leader),course=courseOf(boat,stage,complete),prior=profile?.courses?.[String(course)];
     const first=validScore(prior?.first_rate)?prior.first_rate:null;
-    all.push({boat_number:boat.boat_number,course,scenario,first_score:round(clamp(mix(raw,first))),
+    // The raw score intentionally excludes the method prior. Weather was
+    // applied after that prior, so retain its independently verified delta once
+    // here as well; otherwise the final tickets silently discard the weather.
+    const observed=scenario.weather_evidence;
+    const weatherDelta=hasRaw&&stage==='FINAL'&&complete&&observed?.status==='READY'
+      &&observed.course===course&&observed.method===scenario.method
+      &&finite(observed.score_adjustment)&&Math.abs(observed.score_adjustment)<=10
+      &&validScore(observed.score_before)&&validScore(observed.score_after)
+      &&Math.abs(observed.score_after-scenario.score)<.002
+      &&Math.abs(observed.score_after-observed.score_before-observed.score_adjustment)<.002
+      ?observed.score_adjustment:0;
+    const beforeWeather=mix(raw,first);
+    all.push({boat_number:boat.boat_number,course,scenario,first_score:round(clamp(beforeWeather+weatherDelta)),
+      weather_adjustment:weatherDelta,first_score_before_weather:round(beforeWeather),
       head_base_score:raw,head_score_source:hasRaw?'SCENARIO_WITHOUT_VENUE':'SCENARIO_SCORE',
       scenario_score:scenario.score,venue_first_used:finite(first),venue_first_rate:first});
   }
@@ -173,6 +186,7 @@ export function buildFinalTicketSelection({boats=[],scenarios=[],venueEvidence,s
     policy_revision:FINAL_BUY_POLICY_REVISION,research_only:true,
     policy:{min_tickets:6,max_tickets:12,score_window:FINAL_SELECTION_SCORE_WINDOW,max_head_boats:FINAL_MAX_HEADS,
       head_score_window:FINAL_HEAD_SCORE_WINDOW,min_tickets_per_head:FINAL_MIN_TICKETS_PER_HEAD,head_prior_basis:'COURSE_FIRST_RATE',
+      weather_adjustment_basis:'SAVED_SAME_VENUE_CONDITION_DELTA',weather_max_score_adjustment:10,
       suji_head_score_window:FINAL_SELECTION_SCORE_WINDOW,suji_pair_score_window:FINAL_SELECTION_SCORE_WINDOW,
       conditional_ticket_basis:'SHARED_SCENARIO_SCORER',new_head_min_exhibition_support:1,inside_min_first_rate:50,inside_min_course_margin:20,history_min_course_starts:10,
       historical_first_rate_edge:8,exhibition_st_edge_seconds:.04,exhibition_time_edge_seconds:.06,exhibition_sum_score_edge:15,
@@ -190,6 +204,7 @@ export function buildFinalTicketSelection({boats=[],scenarios=[],venueEvidence,s
     const second=mix(roleAdjustedBoatScore(boat,2),prior?.second_rate),third=mix(roleAdjustedBoatScore(boat,3),prior?.third_rate);
     return {boat_number:boat.boat_number,course,base_score:boat.base_score,first_score:head.first_score,
       head_base_score:head.head_base_score,head_score_source:head.head_score_source,scenario_key:head.scenario.key,
+      weather_adjustment:head.weather_adjustment,first_score_before_weather:head.first_score_before_weather,
       scenario_score:head.scenario_score,head_prior_basis:'COURSE_FIRST_RATE',
       second_score:round(second),third_score:round(third),reverse_support:support,
       venue_first_rate:head.venue_first_rate,venue_second_rate:prior?.second_rate??null,venue_third_rate:prior?.third_rate??null,
@@ -208,7 +223,8 @@ export function buildFinalTicketSelection({boats=[],scenarios=[],venueEvidence,s
       const previous=candidateMap.get(row.ticket),sources=[...(previous?.scenario_sources||[]),source];
       if(!previous||score>previous.score||score===previous.score&&row.scenario_key<previous.scenario_key){
         candidateMap.set(row.ticket,{...row,score,covered_head:head.boat_number,scenario_sources:sources,
-          components:{...row.components,first:head.first_score,first_weight:.58,conditional_weight:.42}});
+          components:{...row.components,first:head.first_score,first_weight:.58,conditional_weight:.42,
+            first_score_before_weather:head.first_score_before_weather,weather_adjustment:head.weather_adjustment}});
       }else previous.scenario_sources=sources;
     }
   }
@@ -311,12 +327,12 @@ function baselineHeadEvidence(baseline){
     if(plan.revision!==FINAL_SELECTION_REVISION||plan.stage!==baseline.stage||!validFinalTickets(plan.tickets)
       ||plan.ticket_count!==plan.tickets.length||!Array.isArray(plan.ranked_tickets)||plan.ranked_tickets.length!==plan.tickets.length
       ||!plan.ranked_tickets.every((row,index)=>row?.rank===index+1&&row.ticket===plan.tickets[index]&&finite(row.score))
-      ||!['V8_RULE_BUY_1','V8_RULE_BUY_2',FINAL_BUY_POLICY_REVISION].includes(plan.policy_revision))return invalid();
+      ||!['V8_RULE_BUY_1','V8_RULE_BUY_2','V8_RULE_BUY_3_VENUE_SUJI',FINAL_BUY_POLICY_REVISION].includes(plan.policy_revision))return invalid();
     const heads=[...new Set(plan.tickets.map(ticket=>Number(ticket.split('-')[0])))].sort((a,b)=>a-b);
     if(!Array.isArray(plan.head_boats)||plan.head_boats.length!==heads.length||!plan.head_boats.every(validBoat)
       ||new Set(plan.head_boats).size!==heads.length||!heads.every(number=>plan.head_boats.includes(number)))
       return invalid();
-    if(['V8_RULE_BUY_2',FINAL_BUY_POLICY_REVISION].includes(plan.policy_revision))return {basis:'SAVED_FINAL_SELECTION',heads,saved_heads:[...heads]};
+    if(['V8_RULE_BUY_2','V8_RULE_BUY_3_VENUE_SUJI',FINAL_BUY_POLICY_REVISION].includes(plan.policy_revision))return {basis:'SAVED_FINAL_SELECTION',heads,saved_heads:[...heads]};
     const rawProfile=baseline.venue_evidence?.profile;
     const profile=validateVenueProfile(rawProfile,{venueCode:baseline.venue_code,raceDate:baseline.race_date,asOf:baseline.generated_at});
     const previous=scoredHeadScenarios({boats:baseline.boats,scenarios:baseline.scenarios,profile,stage:baseline.stage});

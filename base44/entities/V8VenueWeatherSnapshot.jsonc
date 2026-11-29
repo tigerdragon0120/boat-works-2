@@ -1,0 +1,32 @@
+{
+  "name": "V8VenueWeatherSnapshot",
+  "type": "object",
+  "description": "保存済みの公式確定結果と当該レース実測気象から、対象日の前日まで90日間の場・風向表現・風速帯・波高帯別の実進入コース×決まり手発生実績を固定保存。PROFILEは内容別の不変履歴。通常1時間、空集計や失敗は5分で再試行し、後から補完された履歴を新しい版で取り込む。部分取得は集計しない。",
+  "properties": {
+    "revision": {"type": "string"},
+    "record_type": {"type": "string", "enum": ["PROFILE", "REFRESH"]},
+    "status": {"type": "string", "enum": ["READY", "EMPTY", "FAILED"]},
+    "snapshot_key": {"type": "string"},
+    "venue_code": {"type": "string"},
+    "target_race_date": {"type": "string", "format": "date"},
+    "source": {"type": "string", "enum": ["SAVED_OFFICIAL_RESULT_WEATHER"]},
+    "period_start": {"type": "string", "format": "date"},
+    "period_end": {"type": "string", "format": "date"},
+    "as_of": {"type": "string", "format": "date-time"},
+    "available_at": {"type": "string", "format": "date-time"},
+    "attempted_at": {"type": "string", "format": "date-time"},
+    "next_retry_at": {"type": "string", "format": "date-time"},
+    "reason": {"type": "string"},
+    "sample_size": {"type": "number"},
+    "weather_sample_size": {"type": "number"},
+    "content_hash": {"type": "string"},
+    "profile": {"type": "object", "description": "元記録の参照を含むFULL集計。予想にはCOUNTS_ONLY版または選択条件のコンパクトな根拠を保持。"}
+  },
+  "required": ["revision", "record_type", "status", "snapshot_key", "venue_code", "target_race_date", "source", "period_start", "period_end", "attempted_at"],
+  "rls": {
+    "read": {},
+    "create": {"user_condition": {"role": "none"}},
+    "update": {"user_condition": {"role": "none"}},
+    "delete": {"user_condition": {"role": "none"}}
+  }
+}

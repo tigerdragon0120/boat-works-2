@@ -1,41 +1,31 @@
 // Administrator-only independent V8 theory trial comparison.
-import React,{useEffect,useMemo,useState} from 'react';
+import React,{useEffect,useMemo,useRef,useState} from 'react';
 import {base44} from '@/api/base44Client';
 import {useAuth} from '@/lib/AuthContext';
 import {jstDate} from '@/lib/v7Verification';
+import {readResearchRows,selectLatestTheoryTrials} from './v8ResearchPagination.js';
 const LABELS={UICHI_MAIN:'ういち基本型',UICHI_URA:'裏ういち型',UICHI_NEW_MAIN:'新ういち型',UICHI_NEW_URA:'新裏ういち型',EXHIBITION_RELATIVE:'展示・スタート相対評価',V8_ALL_FACTOR:'V8多因子'};
 const fmt=x=>x==null?'—':(100*x).toFixed(1);
 const pct=(a,n)=>n?(100*a/n).toFixed(1)+'%':'—';
 export default function V8TheoryLab(){
  const {user}=useAuth();const admin=user?.role==='admin';
  const [data,setData]=useState(null),[error,setError]=useState(null),[loading,setLoading]=useState(false);
+ const [readProgress,setReadProgress]=useState(null),requestId=useRef(0);
  const [model,setModel]=useState('OPEN'),[stage,setStage]=useState('FINAL'),[pattern,setPattern]=useState('ALL');
  const load=async()=>{
   if(!admin)return;
-  setLoading(true);setError(null);
+  const request=++requestId.current;
+  setLoading(true);setError(null);setData(null);setReadProgress(null);
   try{
-   const dates=Array.from({length:7},(_,i)=>jstDate(-i));
-   const pages=await Promise.all(dates.map(race_date=>base44.entities.V8TheoryTrial.filter({race_date},'-created_date',500)));
-   if(pages.some(p=>!Array.isArray(p)||p.length>=500))throw new Error('一部の日付が500件以上あるため集計を停止しました');
-   const keys=new Set(),rows=[];
-   for(const page of pages)for(const r of page){
-    if(!r?.id||keys.has(r.id))throw new Error('台帳の重複・不整合を検出しました');
-    keys.add(r.id);rows.push(r);
-   }setData(rows);
-  }catch(e){setData(null);setError(e?.message||'読込に失敗しました')}
-  finally{setLoading(false)}
+   const rows=await readResearchRows(base44.entities.V8TheoryTrial,{
+    race_date:{$gte:jstDate(-6),$lte:jstDate(0)},created_date:{$lte:new Date().toISOString()}
+   },{onProgress:progress=>{if(requestId.current===request)setReadProgress(progress)}});
+   if(requestId.current===request)setData(rows);
+  }catch(e){if(requestId.current===request){setData(null);setError(e?.message||'読込に失敗しました')}}
+  finally{if(requestId.current===request)setLoading(false)}
  };
- useEffect(()=>{void load()},[admin]);
- const records=useMemo(()=>{
-  const byRace=new Map();
-  for(const r of data||[]){
-   if(r.gender_model!==model)continue;
-   if(stage==='PRE'?r.stage!=='PRE':!['FINAL','LOCK'].includes(r.stage))continue;
-   const old=byRace.get(r.race_key),order={PRE:1,FINAL:2,LOCK:3};
-   if(!old||order[r.stage]>order[old.stage])byRace.set(r.race_key,r);
-  }
-  return [...byRace.values()].sort((a,b)=>String(b.generated_at).localeCompare(String(a.generated_at)));
- },[data,model,stage]);
+ useEffect(()=>{void load();return()=>{requestId.current++}},[admin]);
+ const records=useMemo(()=>selectLatestTheoryTrials(data,{model,stage}),[data,model,stage]);
  const stats=useMemo(()=>{
   const keys=Object.keys(LABELS);
   return keys.map(k=>{
@@ -55,8 +45,9 @@ export default function V8TheoryLab(){
    <label className="text-xs">理論 <select className="min-h-10 rounded-lg border bg-white p-2" value={pattern} onChange={e=>setPattern(e.target.value)}><option value="ALL">全理論</option>{Object.entries(LABELS).map(([k,v])=><option key={k} value={k}>{v}</option>)}</select></label>
   </div>
   {error&&<p role="alert" className="rounded-lg bg-rose-50 p-3 text-sm text-rose-800">{error}</p>}
-  {!data&&!error&&<p className="text-sm text-slate-500">記録を読み込み中…</p>}
+  {loading&&<p role="status" className="text-sm text-slate-500">保存記録を全ページ読み込み中…{readProgress?` ${readProgress.rowCount.toLocaleString('ja-JP')}件取得`:''}</p>}
   {data&&<>
+   <p className="text-xs text-slate-500">直近7日・保存記録{data.length.toLocaleString('ja-JP')}件を全件取得。1レースにつき選択段階の最新記録を集計します。直前はLOCKを優先します。</p>
    <div className="grid grid-cols-2 gap-2 sm:grid-cols-3">
     <div className="rounded-lg bg-slate-50 border p-3"><p className="text-xs text-slate-600">対象レース</p><p className="text-xl font-black">{records.length}件</p></div>
     {stats.filter(s=>pattern==='ALL'||pattern===s.key).slice(0,2).map(s=><div key={s.key} className="rounded-lg bg-slate-50 border p-3">

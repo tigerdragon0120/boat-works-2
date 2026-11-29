@@ -1,7 +1,7 @@
 {
   "name": "V8PatternEvidence",
   "type": "object",
-  "description": "V8\u30ec\u30fc\u30b9\u5b9f\u7e3e\u56fa\u5b9a\u53f0\u5e33\u3002\u78ba\u5b9a\u30ec\u30fc\u30b9\u30fb\u9078\u624b\u5225\u7740\u9806/\u6c7a\u307e\u308a\u624b\u30fb\u5834\u5225\u98a8\u5411\u98a8\u901f\u3092\u7167\u5408\u3057\u3066\u8a18\u9332\u3002\u67a0\u756a\u3068\u672a\u78ba\u8a8d\u306e\u5b9f\u9032\u5165\u306f\u660e\u78ba\u306b\u533a\u5225\u3002",
+  "description": "V8レース実績固定台帳。確定レース・選手別着順/決まり手・場別風向風速を照合して記録。枠番と未確認の実進入は明確に区別。",
   "properties": {
     "evidence_key": {
       "type": "string"
@@ -95,6 +95,20 @@
     },
     "source": {
       "type": "object"
+    },
+    "winner_course": {
+      "type": "number",
+      "description": "公式の実進入を全艇で照合した勝ちコース。艇番から推定しない。"
+    },
+    "weather_kind": {
+      "type": "string"
+    },
+    "weather_observed_at": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "weather_source_scope": {
+      "type": "string"
     }
   },
   "required": [

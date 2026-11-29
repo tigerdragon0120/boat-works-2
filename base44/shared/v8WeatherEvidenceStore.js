@@ -1,0 +1,129 @@
+// Keep fresh reference weather and historical actual weather separate. Reuse
+// already fetched HTML; only the independent research worker fetches missing pages.
+import {parseWeatherEvidence,weatherObservation} from './v7WeatherEvidence.js';
+import {buildV8Evidence,V8_EVIDENCE_VERSION,evidenceHash,selectResultWeather} from './v8PatternEvidence.js';
+import {readV8Rows,groupBy,jstDate,dateValid} from './v8Repository.js';
+import {utcMs} from './v7FeatureObservation.js';
+import {fetchHtml,buildUrl,parseResult} from './boatraceOfficialParser.js';
+import {hasCompleteResultDetails} from './v8ResultDetails.js';
+import {acquireLock,releaseLock} from './concurrencyLock.js';
+const num=x=>x==null||x===''?null:Number.isFinite(Number(x))?Number(x):null;
+const clean=x=>typeof x==='string'?x.normalize('NFKC').replace(/\s+/g,'').trim():'';
+const combo=x=>typeof x==='string'&&/^[1-6]-[1-6]-[1-6]$/.test(x)&&new Set(x.split('-')).size===3;
+const final=r=>r&&(r.is_finished===true||r.result_status==='RESULT_FINAL')&&combo(r.result_trifecta);
+const safeError=e=>String(e?.message||'WEATHER_CAPTURE_FAILED').split('\n')[0].replace(/Bearer\s+\S+/gi,'Bearer [redacted]').slice(0,140);
+export function weatherCaptureFailure(error){
+  const reason=safeError(error),retryable=error?.retryable_read===true||/^INCOMPLETE_READ:(read_budget_exhausted|retry_budget_exhausted|page_read_failed_or_timed_out)$/.test(reason)||['ERR_NETWORK','ECONNRESET','ETIMEDOUT'].includes(error?.code)||[429,502,503,504].includes(Number(error?.response?.status));
+  return {ok:retryable,complete:false,status:retryable?'PARTIAL':'FAILED',retryable,error:reason,created:0,weather_saved:0};
+}
+export function weatherPageMatchesRace(sourceUrl,race,kind){
+  try{const u=new URL(sourceUrl);return ['boatrace.jp','www.boatrace.jp'].includes(u.hostname)&&u.pathname.endsWith('/'+(kind==='PRE_REFERENCE'?'beforeinfo':'raceresult'))&&u.searchParams.get('hd')===race.race_date.replace(/-/g,'')&&u.searchParams.get('jcd')===String(race.venue_code).padStart(2,'0')&&Number(u.searchParams.get('rno'))===Number(race.race_number);}catch{return false;}
+}
+export async function saveV8WeatherObservation(sr,{race,kind,html,parsed,observedAt,resultTrifecta=null,sourceUrl='',existingRows,budget=Date.now()+4000}={}){
+  if(!sr?.V7WeatherObservation?.create)return {ok:false,reason:'WEATHER_STORE_UNAVAILABLE'};
+  if(!weatherPageMatchesRace(sourceUrl,race,kind))return {ok:false,reason:'WEATHER_PAGE_IDENTITY_MISMATCH'};
+  const input=parsed||parseWeatherEvidence(html,kind,race.race_date);
+  const record=weatherObservation({race,kind,parsed:input,observedAt,resultTrifecta,sourceUrl});
+  if(!record)return {ok:false,reason:'WEATHER_NOT_USABLE'};
+  if(kind==='RESULT_ACTUAL'&&!combo(resultTrifecta))return {ok:false,reason:'WEATHER_RESULT_REQUIRED'};
+  const signature=[record.wind_speed??null,record.wind_icon_code??null,record.wind_dir??null,record.wave_height??null,record.weather??null,record.reference_race_number??null];
+  record.observation_key+=':OBSERVED_WEATHER_2:'+evidenceHash(signature)+(kind==='PRE_REFERENCE'?':'+Math.floor(utcMs(observedAt)/300000):'');
+  const rows=existingRows??await readV8Rows(sr.V7WeatherObservation,{observation_key:record.observation_key},{budget,maxPages:2});
+  const previous=rows.find(row=>row.observation_key===record.observation_key);
+  if(previous)return {ok:true,created:false,record:previous};
+  const saved=await sr.V7WeatherObservation.create(record);
+  if(!saved?.id)return {ok:false,reason:'WEATHER_SAVE_NOT_CONFIRMED'};
+  if(existingRows)existingRows.push(saved);
+  return {ok:true,created:true,record:saved};
+}
+export function weatherFromResultRecord(race,result,now){
+  if(!final(result)||!['BOATCAST','LOCAL'].includes(result.source)||result.race_id!==race.id)return null;
+  const c=result.conditions;
+  if(!c||typeof c!=='object')return null;
+  const speed=num(c.wind_speed),icon=num(c.wind_icon_code),dir=clean(c.wind_dir),observed=utcMs(c.observed_at)||utcMs(result.created_date)||utcMs(result.finished_at),captured=utcMs(now),deadline=utcMs(race.deadline);
+  if(speed==null||speed<0||speed>50||(speed!==0&&!dir&&!(Number.isInteger(icon)&&icon>=1&&icon<=16))||observed==null||deadline==null||observed<=deadline||observed>captured||utcMs(result.updated_date)>captured)return null;
+  const stamp=new Date(observed).toISOString(),parsed={ok:true,wind_speed:speed,wind_dir:dir||null,wind_icon_code:icon,wave_height:num(c.wave_height),weather:clean(c.weather)||null,air_temp:num(c.air_temp),water_temp:num(c.water_temp),source_display_time:null,missing:[]};
+  const output=weatherObservation({race,kind:'RESULT_ACTUAL',parsed,observedAt:stamp,resultTrifecta:result.result_trifecta,sourceUrl:c.source_url||result.source+':RaceResult:'+result.id});
+  if(!output)return null;
+  output.source_scope='OFFICIAL_RESULT_RECORD';
+  output.observation_key+=':RESULT_RECORD:'+evidenceHash([result.id,result.result_trifecta,speed,icon,dir,num(c.wave_height)]);
+  output.provenance={...output.provenance,recovered_from_record:true,result_id:result.id,result_source:result.source,result_recorded_at:result.created_date,repair_read_at:now,weather_scope:'SAME_RACE_RESULT_CONDITIONS'};
+  return output;
+}
+async function saveResultRecordWeather(sr,race,results,weatherRows,now){
+  let saved=0;
+  for(const result of results){if(selectResultWeather(weatherRows,race,result,now).row)break;const record=weatherFromResultRecord(race,result,now);if(!record||weatherRows.some(w=>w.observation_key===record.observation_key))continue;const row=await sr.V7WeatherObservation.create(record);if(!row?.id)throw Error('WEATHER_SAVE_NOT_CONFIRMED');weatherRows.push(row);saved++;}
+  return saved;
+}
+export async function captureV8PatternEvidenceBatch(client,{date,days=7,budgetMs=45000,maxRaces=40,maxFetches=6,cursor=null,fetchMissing=true}={}){
+  const sr=client.asServiceRole.entities,started=Date.now(),budget=started+Math.max(1000,Math.min(50000,Number(budgetMs)||45000)),today=jstDate();
+  if(date&&(!dateValid(date)||date>today))throw Error('INVALID_PATTERN_DATE');
+  const dates=date?[date]:Array.from({length:Math.max(1,Math.min(90,Math.trunc(Number(days)||7)))},(_,i)=>jstDate(-i));
+  const report={ok:true,dates,attempted:0,created:0,weather_saved:0,skipped:0,pending:0,next_cursor:0,fetches:0,reasons:{},errors:[]};
+  const reason=k=>{report.reasons[k]=(report.reasons[k]||0)+1;};
+  let lock=null,cursorState=null,lastRaceKey=null;
+  const cursorName='V8_PATTERN_WEATHER_RECOVERY:'+(date||'RECENT');
+  try{
+    lock=await acquireLock(client,'V8_PATTERN_CAPTURE','v8CapturePatternEvidence',70000);if(!lock)return {...report,skipped_reason:'locked'};
+    const [races,known,weather,progress]=await Promise.all([readV8Rows(sr.Race,{race_date:{$in:dates}},{budget,maxPages:45}),readV8Rows(sr.V8PatternEvidence,{race_date:{$in:dates}},{budget,maxPages:80}),readV8Rows(sr.V7WeatherObservation,{race_date:{$in:dates},kind:'RESULT_ACTUAL'},{budget,maxPages:60}),sr.AutoUpdateStatus?.filter?readV8Rows(sr.AutoUpdateStatus,{name:cursorName},{budget,maxPages:2}):Promise.resolve([])]);
+    if(progress.length>1)throw Error('PATTERN_CURSOR_AMBIGUOUS');
+    cursorState=progress[0]||null;
+    const unique=[...groupBy(races,'race_key').values()].filter(g=>g.length===1).map(g=>g[0]).filter(r=>r.status!=='cancelled'&&utcMs(r.deadline)!=null&&utcMs(r.deadline)<Date.now()-300000);
+    const knownBy=groupBy(known,'race_key'),weatherBy=groupBy(weather,'race_id'),keys=new Set(known.map(r=>r.evidence_key));
+    // Persisted successful revisions leave the work queue; incomplete ones are retried.
+    const ready=unique.filter(r=>!(knownBy.get(r.race_key)||[]).some(e=>String(e.evidence_key).startsWith(V8_EVIDENCE_VERSION+':')&&e.weather_quality==='COMPLETE'&&e.winner_course!=null&&e.source?.official_result_checked===true&&e.winning_method));
+    // Stable keys and a durable continuation prevent an unavailable first batch
+    // from starving later races. Completed rows may disappear between runs.
+    ready.sort((a,b)=>String(a.race_key).localeCompare(String(b.race_key)));
+    const savedAfter=cursorState?.job_summary?.last_race_key;
+    const found=savedAfter?ready.findIndex(r=>String(r.race_key)>String(savedAfter)):0;
+    const start=ready.length?(cursor!=null?Math.max(0,Math.trunc(Number(cursor)||0))%ready.length:Math.max(0,found)):0;
+    const chosen=[...ready.slice(start),...ready.slice(0,start)].slice(0,Math.max(1,Math.min(60,Math.trunc(Number(maxRaces)||40))));
+    report.pending=ready.length;
+    if(!chosen.length)return {...report,duration_ms:Date.now()-started};
+    const ids=chosen.map(r=>r.id);
+    const [results,entries]=await Promise.all([readV8Rows(sr.RaceResult,{race_id:{$in:ids}},{budget,maxPages:12}),readV8Rows(sr.RaceEntry,{race_id:{$in:ids}},{budget,maxPages:12})]);
+    const resultsBy=groupBy(results,'race_id'),entriesBy=groupBy(entries,'race_id');
+    for(const race of chosen){
+      if(Date.now()>=budget-750){reason('BUDGET_EXHAUSTED');break;}
+      report.attempted++;lastRaceKey=race.race_key;
+      try{
+        const resultRows=(resultsBy.get(race.id)||[]).filter(final),combos=new Set(resultRows.map(r=>r.result_trifecta));
+        if(combos.size!==1){reason('RESULT_MISSING_OR_CONFLICT');continue;}
+        const currentWeather=weatherBy.get(race.id)||[];weatherBy.set(race.id,currentWeather);
+        report.weather_saved+=await saveResultRecordWeather(sr,race,resultRows,currentWeather,new Date().toISOString());
+        const result=[...resultRows].sort((a,b)=>Number(hasCompleteResultDetails(b,race))-Number(hasCompleteResultDetails(a,race)))[0];
+        const hasWeather=!!selectResultWeather(currentWeather,race,result,new Date().toISOString()).row;
+        let officialResult=null;
+        if(fetchMissing&&(!hasWeather||!hasCompleteResultDetails(result,race)||!result.boats?.every(b=>Number.isInteger(b.course)))&&report.fetches<Math.max(0,Math.min(12,Number(maxFetches)||0))&&Date.now()<budget-3000){
+          report.fetches++;
+          const url=buildUrl('raceresult',race.race_date,String(race.venue_code).padStart(2,'0'),race.race_number);
+          const response=await fetchHtml(url,0,{timeoutMs:4500,deadlineMs:budget-750});
+          if(response?.ok){
+            const parsed=parseResult(response.html,race.race_date,String(race.venue_code).padStart(2,'0'),race.venue_name||''),incoming=parsed?.data?.venues?.[0]?.results?.[0];
+            if(parsed.ok&&incoming?.result_trifecta===result.result_trifecta&&(!Number(result.payout)||Number(incoming.payout)===Number(result.payout))){
+              officialResult={...incoming,source_url:url};
+              const saved=await saveV8WeatherObservation(sr,{race,kind:'RESULT_ACTUAL',html:response.html,observedAt:new Date().toISOString(),resultTrifecta:result.result_trifecta,sourceUrl:url,existingRows:currentWeather,budget});
+              if(saved.created)report.weather_saved++;
+            }else reason('OFFICIAL_RESULT_MISMATCH');
+          }else reason('OFFICIAL_WEATHER_FETCH_UNAVAILABLE');
+        }
+        const built=buildV8Evidence({race,resultRows,entries:entriesBy.get(race.id)||[],weatherRows:currentWeather,officialResult,now:new Date().toISOString()});
+        if(!built.ok){reason(built.reason);continue;}
+        if(keys.has(built.record.evidence_key)){report.skipped++;continue;}
+        built.record.source.supersedes_evidence_ids=(knownBy.get(race.race_key)||[]).map(e=>e.id).filter(Boolean).sort();
+        const saved=await sr.V8PatternEvidence.create(built.record);if(!saved?.id)throw Error('PATTERN_SAVE_NOT_CONFIRMED');keys.add(saved.evidence_key);report.created++;
+        if(saved.weather_quality==='COMPLETE'&&saved.winner_course!=null&&saved.source?.official_result_checked&&saved.winning_method)report.pending--;
+        else for(const missing of saved.missing||[])if(missing!=='TIDE_NOT_COLLECTED')reason(missing);
+      }catch(error){report.errors.push({race_key:race.race_key,reason:safeError(error)});}
+    }
+    report.next_cursor=ready.length?(start+report.attempted)%ready.length:0;
+    report.ok=report.errors.length===0;
+    if(lastRaceKey&&sr.AutoUpdateStatus?.create){
+      const state={name:cursorName,status:report.errors.length?'partial':report.pending?'waiting':'success',last_updated:new Date().toISOString(),current_step:'場別の気象・結果を照合',error_count:report.errors.length,job_summary:{last_race_key:lastRaceKey,dates,attempted:report.attempted,created:report.created,weather_saved:report.weather_saved,pending:report.pending,errors:report.errors,reasons:report.reasons}};
+      try{const saved=cursorState?await sr.AutoUpdateStatus.update(cursorState.id,state):await sr.AutoUpdateStatus.create(state);if(!saved?.id)throw Error('PATTERN_CURSOR_SAVE_NOT_CONFIRMED');}
+      catch(error){report.errors.push({phase:'CURSOR',reason:safeError(error)});report.ok=false;}
+    }
+    return {...report,duration_ms:Date.now()-started};
+  }finally{if(lock)await releaseLock(client,lock).catch(()=>{});}
+}

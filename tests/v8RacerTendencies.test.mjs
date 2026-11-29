@@ -140,3 +140,11 @@ test('missing or invalid previous selection metadata is not promoted over the hi
     assert.equal(selectCaptureBaseline(rows).id,old.id);assert.deepEqual(rows,before);
   }
 });
+
+test('explicit V3 repair preserves one racer sample and never rewrites earlier-asOf evidence',()=>{
+ const old=evidence(),next={...structuredClone(old),id:'repair',captured_at:'2026-11-25T09:00:00Z',created_date:'2026-11-25T09:00:01Z',source:{...old.source,provenance:'OFFICIAL_RESULT_AND_OBSERVED_WEATHER',evidence_revision:'V8_EVIDENCE_3_WEATHER',supersedes_evidence_ids:[old.id]}};
+ const after=buildRacerFrameTendencies({rows:[old,next],asOf:AS_OF});assert.equal(after.summary.accepted_races,1);assert.deepEqual(after.profiles.get('4501').source_ids,['repair']);
+ const before=buildRacerFrameTendencies({rows:[old,next],asOf:'2026-11-25T08:30:00Z'});assert.deepEqual(before.profiles.get('4501').source_ids,[old.id]);
+ const partial={...next,source:{...next.source,official_result_checked:false}};assert.deepEqual(buildRacerFrameTendencies({rows:[old,partial],asOf:AS_OF}).profiles.get('4501').source_ids,[old.id]);
+ for(const changed of [{...next,result_trifecta:'1-3-2'},{...next,winning_method:'差し'},{...next,source:{...next.source,supersedes_evidence_ids:[]}}])assert.equal(buildRacerFrameTendencies({rows:[old,changed],asOf:AS_OF}).profiles.size,0);
+});

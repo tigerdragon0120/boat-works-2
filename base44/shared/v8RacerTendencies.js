@@ -11,11 +11,11 @@ const rank = value => Number.isInteger(value) && value >= 1 && value <= 6;
 const round = value => Math.round(value * 1000) / 1000;
 const readerCache = new WeakMap();
 const FRAME_FIELDS=['id','race_id','race_key','race_date','venue_code','race_number','result_trifecta','winner_boat','winner_register',
-  'winning_method','result_finished_at','captured_at','created_date','source.result_id','source.provenance',
+  'winning_method','result_finished_at','captured_at','created_date','source.result_id','source.provenance','source.official_result_checked','source.evidence_revision','source.supersedes_evidence_ids',
   'boat_results.boat_number','boat_results.registration_number','boat_results.finish','boat_results.entry_known','boat_results.winning_method'];
 const frameReadRow=row=>({
   ...Object.fromEntries(FRAME_FIELDS.filter(key=>!key.includes('.')).filter(key=>Object.hasOwn(row,key)).map(key=>[key,row[key]])),
-  source:row.source&&typeof row.source==='object'?{result_id:row.source.result_id,provenance:row.source.provenance}:row.source,
+  source:row.source&&typeof row.source==='object'?{result_id:row.source.result_id,provenance:row.source.provenance,official_result_checked:row.source.official_result_checked,evidence_revision:row.source.evidence_revision,supersedes_evidence_ids:row.source.supersedes_evidence_ids}:row.source,
   boat_results:Array.isArray(row.boat_results)?row.boat_results.map(boat=>boat&&typeof boat==='object'
     ?Object.fromEntries(['boat_number','registration_number','finish','entry_known','winning_method'].filter(key=>Object.hasOwn(boat,key)).map(key=>[key,boat[key]])):boat):row.boat_results,
 });
@@ -49,7 +49,7 @@ function usableEvidence(row, asOf, window) {
     || row.race_date < window.window_start || row.race_date > window.window_end
     || captured == null || created == null || finished == null
     || finished > captured || captured > created || created > at
-    || !row.source?.result_id || row.source.provenance !== 'RACE_RESULT_AND_RACER_HISTORY') return null;
+    || !row.source?.result_id || !(row.source.provenance === 'RACE_RESULT_AND_RACER_HISTORY' || (row.source.provenance === 'OFFICIAL_RESULT_AND_OBSERVED_WEATHER' && row.source.official_result_checked === true))) return null;
   const expectedKey = row.race_date + '_' + String(row.venue_code).padStart(2, '0') + '_' + String(row.race_number).padStart(2, '0');
   if (row.race_key !== expectedKey || !/^\d{4}-\d{2}-\d{2}_\d{2}_\d{2}$/.test(expectedKey)
     || !/^[1-6]-[1-6]-[1-6]$/.test(row.result_trifecta || '')) return null;
@@ -71,6 +71,23 @@ function usableEvidence(row, asOf, window) {
   return {row, boats, method};
 }
 
+// A declared append-only repair may enrich missing weather/courses, while an
+// arbitrary duplicate or conflicting known outcome remains an ambiguity.
+function declaredRepair(group) {
+  const roots=group.filter(row=>row.source?.evidence_revision==='V8_EVIDENCE_3_WEATHER'
+    &&Array.isArray(row.source.supersedes_evidence_ids)
+    &&group.every(other=>other.id===row.id||row.source.supersedes_evidence_ids.includes(other.id)));
+  if(roots.length!==1)return false;
+  const current=roots[0],newBoats=new Map((current.boat_results||[]).map(b=>[b.boat_number,b]));
+  return group.every(other=>other.id===current.id||(other.race_id===current.race_id
+    &&other.result_trifecta===current.result_trifecta&&other.winner_boat===current.winner_boat
+    &&utcMs(other.created_date)<=utcMs(current.created_date)
+    &&(!other.winning_method||!current.winning_method||other.winning_method===current.winning_method)
+    &&(other.boat_results||[]).every(boat=>{const next=newBoats.get(boat.boat_number);return next
+      &&(boat.finish==null||next.finish==null||boat.finish===next.finish)
+      &&(!boat.registration_number||!next.registration_number||boat.registration_number===next.registration_number);}))); 
+}
+
 export function buildRacerFrameTendencies({rows = [], asOf, status = 'READY'} = {}) {
   const window = frameWindow(asOf), profiles = new Map();
   const summary = {status, read_count: Array.isArray(rows)?rows.length:0, accepted_races: 0, rejected_races: 0, duplicate_races: 0,
@@ -85,8 +102,8 @@ export function buildRacerFrameTendencies({rows = [], asOf, status = 'READY'} = 
   }
   for (const group of byRace.values()) {
     // Duplicate race evidence is not selected by its eventual preferred outcome.
-    if (group.length !== 1) {summary.duplicate_races++; continue;}
-    const evidence = usableEvidence(group[0], asOf, window);
+    if (group.length !== 1 && !declaredRepair(group)) {summary.duplicate_races++; continue;}
+    const evidence = [...group].sort((a,b)=>(utcMs(b.created_date)||0)-(utcMs(a.created_date)||0)).map(row=>usableEvidence(row,asOf,window)).find(Boolean);
     if (!evidence) {summary.rejected_races++; continue;}
     summary.accepted_races++;
     const {row, boats, method} = evidence;

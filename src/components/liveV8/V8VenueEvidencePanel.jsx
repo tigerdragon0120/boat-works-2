@@ -1,6 +1,7 @@
 import React from 'react';
 import {venueEvidenceView, venueRateText} from './v8VenueView';
 import {venueSujiEvidenceView} from './v8VenueSujiView';
+import V8WeatherEvidencePanel from './V8WeatherEvidencePanel.jsx';
 
 export default function V8VenueEvidencePanel({forecast, race}) {
   const view = venueEvidenceView(forecast?.venue_evidence, race || forecast);
@@ -34,5 +35,6 @@ export default function V8VenueEvidencePanel({forecast, race}) {
         </details>
       </>}
     </div>
+    <V8WeatherEvidencePanel forecast={forecast} race={race||forecast}/>
   </section>;
 }

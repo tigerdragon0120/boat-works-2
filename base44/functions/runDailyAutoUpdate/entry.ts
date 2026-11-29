@@ -13,6 +13,7 @@ import { planRaceCardEntries } from '../../shared/raceCardEntryPlan.js';
 import { fetchOriginalExhibition } from '../../shared/originalExhibition.js';
 import { buildCommittedExhibitionKey } from '../../shared/exhibitionInputKey.js';
 import { fetchExhibitionSource } from '../../shared/exhibitionSource.js';
+import { saveV8WeatherObservation } from '../../shared/v8WeatherEvidenceStore.js';
 import { refreshOfficialDeadlines, hasConfirmedOfficialDeadline } from '../../shared/officialLiveDeadlines.js';
 import { readResultCollectionPlan } from '../../shared/resultCollectionPlan.js';
 import { syncFinishedRace } from '../../shared/resultRaceState.js';
@@ -691,6 +692,18 @@ async function fetchAndSaveExhibition(base44: any, raceDate: string, timeBudgetM
         errors.push(`${venueName} R${raceNumber}: 展示保存 ${e.message}`);
       }
     }
+    // Exhibition is already durable. Persist the weather from that same HTTP
+    // response independently; an optional weather outage cannot undo it.
+    if (raceSaved && acquired.weather_evidence && Date.now()+500<startTime+timeBudgetMs) {
+      try {
+        const weather=await saveV8WeatherObservation(sr,{race,kind:'PRE_REFERENCE',
+          parsed:acquired.weather_evidence.parsed,observedAt:acquired.weather_evidence.observed_at,
+          sourceUrl:acquired.weather_evidence.source_url,budget:Math.min(startTime+timeBudgetMs,Date.now()+2500)});
+        if (!weather.ok) logs.push(`${venueName} R${raceNumber}: 気象の保存は次回確認（${weather.reason}）`);
+      } catch (e: any) {
+        errors.push(`${venueName} R${raceNumber}: 展示は保存済み・気象の保存を再試行（${e.message}）`);
+      }
+    }
     // Recheck complete saved values even when the source has not changed.
     if (complete && sourceCommitted && raceSaved && deadlineMs > Date.now() + 90000) forecastReadyKeys.add(race.race_key);
     if (updated > 0 || complete) {
@@ -1071,3 +1084,4 @@ export default async function(req: Request) {
     return Response.json({ ok: false, failed: true, status_saved:saved.saved, error: error.message, logs, errors }, { status: [401,403].includes(status) ? status : 500 });
   }
 }
+

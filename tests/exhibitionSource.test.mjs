@@ -72,3 +72,18 @@ test('programming faults are not disguised as acquisition gaps',async()=>{
   await assert.rejects(setup({parseOfficial:()=>{throw new TypeError('bad parser');}}).run(),TypeError);
   await assert.rejects(setup({skipPrimary:true,fetchBackup:async()=>{throw new ReferenceError('missing parser');}}).run(),ReferenceError);
 });
+
+test('weather reuses the acquired official page even when standard exhibition uses the backup',async()=>{
+  const html='<h3>水面気象情報 2R時点</h3><div class="weather1"><div class="is-windDirection"><span class="is-wind7"></span></div><p>気温 12.0℃ 晴れ 風速 0m 水温 14.0℃ 波高 0cm</p></div>';
+  for(const complete of [true,false]){
+    let requests=0;
+    const result=await setup({fetchOfficial:async()=>{requests++;return {ok:true,status:200,html}},
+      parseOfficial:()=>complete?{ok:true,data:structuredClone(primary)}:{ok:false}}).run();
+    assert.equal(requests,1);assert.equal(result.source.provider,complete?'BOATRACE':'BOATCAST');
+    assert.equal(result.weather_evidence.parsed.wind_speed,0);assert.equal(result.weather_evidence.parsed.wave_height,0);
+    assert.equal(result.weather_evidence.observed_at,new Date(NOW).toISOString());
+    const url=new URL(result.weather_evidence.source_url);
+    assert.equal(url.searchParams.get('hd'),'20261128');assert.equal(url.searchParams.get('jcd'),'03');
+    assert.equal(url.searchParams.get('rno'),'2');
+  }
+});

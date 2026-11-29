@@ -11,11 +11,11 @@ const time = value => {
 };
 const boat = value => Number.isInteger(value) && value >= 1 && value <= 6;
 const ROLE_LABELS = {INSIDE_AXIS: '1着の軸', WIN_CANDIDATE: '1着候補', FOLLOWER_FOCUS: '2・3着を中心に評価', SUPPORT_CANDIDATE: '相手候補'};
-const VENUE_SUJI_POLICY = 'V8_RULE_BUY_3_VENUE_SUJI';
-const HEAD_BALANCE_POLICIES = new Set(['V8_RULE_BUY_2',VENUE_SUJI_POLICY]);
+const VENUE_SUJI_POLICIES = new Set(['V8_RULE_BUY_3_VENUE_SUJI','V8_RULE_BUY_4_VENUE_WEATHER']);
+const HEAD_BALANCE_POLICIES = new Set(['V8_RULE_BUY_2',...VENUE_SUJI_POLICIES]);
 const HEAD_KINDS = {MAIN: '本線', COUNTER: '対抗'};
 const selectionBasis = (value, policy) => HEAD_BALANCE_POLICIES.has(policy)
-  && (['SCORE_RANK', 'HEAD_COVERAGE'].includes(value) || policy === VENUE_SUJI_POLICY && value === 'SUJI_COVERAGE') ? value : null;
+  && (['SCORE_RANK', 'HEAD_COVERAGE'].includes(value) || VENUE_SUJI_POLICIES.has(policy) && value === 'SUJI_COVERAGE') ? value : null;
 const globalRank = value => Number.isInteger(value) && value >= 1 && value <= 120 ? value : null;
 
 // Ticket heads are the source of truth for counts. Optional explanatory metadata
@@ -62,7 +62,7 @@ function headAllocationView(plan, tickets, ranked) {
 // turn an unrecognized policy's optional metadata into a new recommendation.
 function sujiFamiliesView(plan, tickets, ranked) {
   const empty = status => ({suji_families:[], suji_status:status});
-  if (plan.policy_revision !== VENUE_SUJI_POLICY) return empty('UNSUPPORTED_POLICY');
+  if (!VENUE_SUJI_POLICIES.has(plan.policy_revision)) return empty('UNSUPPORTED_POLICY');
   if (plan.suji_families == null) return empty('MISSING');
   if (!Array.isArray(plan.suji_families)) return empty('INVALID');
   if (!plan.suji_families.length) return empty('NONE');
@@ -101,7 +101,7 @@ function sujiFamiliesView(plan, tickets, ranked) {
 
 function roleQualificationView(row, policy) {
   const empty={head_qualification:null,best_ticket_score_gap:null,qualification_label:null};
-  if(policy!==VENUE_SUJI_POLICY)return empty;
+  if(!VENUE_SUJI_POLICIES.has(policy))return empty;
   const headGap=bound(row.head_score_gap,0,100),ticketGap=bound(row.best_ticket_score_gap,0,100);
   if(headGap===null||ticketGap===null)return empty;
   if(row.head_qualification==='HEAD_SCORE'&&headGap<=12.002)
@@ -113,7 +113,7 @@ function roleQualificationView(row, policy) {
 
 export function finalSelectionView(forecast) {
   const plan = forecast?.final_selection;
-  const headBalanced = HEAD_BALANCE_POLICIES.has(plan?.policy_revision), sujiPolicy = plan?.policy_revision === VENUE_SUJI_POLICY;
+  const headBalanced = HEAD_BALANCE_POLICIES.has(plan?.policy_revision), sujiPolicy = VENUE_SUJI_POLICIES.has(plan?.policy_revision);
   const rankLabel = headBalanced ? '選抜内の評価順' : '推定順位';
   const empty = kind => ({kind, available: false, plan: plan || null, tickets: [], ranked: [], roles: [], count: 0,
     head_balanced: headBalanced, suji_policy:sujiPolicy, rank_label: rankLabel, head_allocations: [], head_allocation_status: 'MISSING',

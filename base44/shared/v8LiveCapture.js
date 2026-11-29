@@ -10,6 +10,7 @@ import {loadRacerFrameTendencies,emptyFrameTendencies} from './v8RacerTendencies
 import {loadRecentLaneSnapshots,ensureRecentLaneSnapshot} from './v8RecentLaneStore.js';
 import {loadVenueProfiles,ensureVenueProfile} from './v8VenueStore.js';
 import {loadVenueSujiProfiles,ensureVenueSujiProfile} from './v8VenueSujiStore.js';
+import {loadVenueWeatherProfiles,ensureVenueWeatherProfile,validateStoredVenueWeatherProfile} from './v8VenueWeatherStore.js';
 import {classifyLiveFailure,confirmLiveLockHeld} from './v8LiveStatus.js';
 import {buildCommittedExhibitionKey} from './exhibitionInputKey.js';
 
@@ -22,6 +23,7 @@ const FORECAST_INDEX_FIELDS=['id','revision','forecast_key','race_id','race_key'
   'stage','record_mode','deadline','generated_at','created_date','updated_date','input_as_of','quality','exhibition_complete','research_tickets',
   'provenance.recent_lane_snapshot_id','provenance.venue_snapshot_id','provenance.venue_read_snapshot_id',
   'provenance.venue_suji_snapshot_id','provenance.venue_suji_read_snapshot_id',
+  'provenance.venue_weather_snapshot_id','provenance.venue_weather_read_snapshot_id',
   'final_selection.revision','final_selection.policy_revision','final_selection.stage','final_selection.ticket_count',
   'final_selection.tickets','final_selection.head_boats','final_selection.ranked_tickets.rank',
   'final_selection.ranked_tickets.ticket','final_selection.ranked_tickets.score'];
@@ -53,7 +55,8 @@ async function hydrateBaseline(entity,index,race,budget){
 // the previous compatible selection policy in favor of an older legacy day.
 const compatiblePreviousBaseline=row=>{
   const plan=row.final_selection;
-  const compatiblePolicy={'V8_FORECAST_6_FINAL_SELECTION':'V8_RULE_BUY_1','V8_FORECAST_7_HEAD_COVERAGE':'V8_RULE_BUY_2'}[row.revision];
+  const compatiblePolicy={'V8_FORECAST_6_FINAL_SELECTION':'V8_RULE_BUY_1','V8_FORECAST_7_HEAD_COVERAGE':'V8_RULE_BUY_2',
+    'V8_FORECAST_8_VENUE_SUJI':'V8_RULE_BUY_3_VENUE_SUJI'}[row.revision];
   if(!compatiblePolicy||row.record_mode==='REPLAY'||!['DAY_BEFORE','PRE'].includes(row.stage)
     ||plan?.revision!=='V8_FINAL_SELECTION_1'||plan.policy_revision!==compatiblePolicy||plan.stage!==row.stage
     ||!Array.isArray(plan.tickets)||plan.tickets.length<6||plan.tickets.length>12||plan.ticket_count!==plan.tickets.length
@@ -168,18 +171,23 @@ export async function runV8LiveCapture(client,options={}){
     const canonical=canonicalForecasts(prior),byRace=groupBy(canonical.rows,'race_id'),saved=new Set(prior.map(p=>p.forecast_key));
     summary.ambiguous_forecast_keys=canonical.conflicts.length;
     trace('READ_ENTRIES_AND_SNAPSHOTS');
-    const [entryRows,recentLaneRead,venueRead,sujiReads]=todo.length?await Promise.all([
+    const [entryRows,recentLaneRead,venueRead,sujiReads,weatherReads]=todo.length?await Promise.all([
       readV8Rows(sr.RaceEntry,{race_id:{$in:todo.map(r=>r.id)}},{budget:phaseBudget(25000),maxPages:25}),
       loadRecentLaneSnapshots(sr,{raceIds:todo.map(r=>r.id),budget:phaseBudget(10000)}),
       loadVenueProfiles(sr,{venueCodes:[...new Set(todo.map(r=>String(r.venue_code).padStart(2,'0')))],budget:phaseBudget(10000)}),
       Promise.all([...new Set(todo.map(r=>r.race_date))].map(async raceDate=>[raceDate,
         await loadVenueSujiProfiles(sr,{venueCodes:[...new Set(todo.filter(r=>r.race_date===raceDate).map(r=>String(r.venue_code).padStart(2,'0')))],
+          raceDate,budget:phaseBudget(5000)}).catch(()=>({status:'READ_FAILED',byVenueCode:new Map(),rows:[]}))])),
+      Promise.all([...new Set(todo.map(r=>r.race_date))].map(async raceDate=>[raceDate,
+        await loadVenueWeatherProfiles(sr,{venueCodes:[...new Set(todo.filter(r=>r.race_date===raceDate).map(r=>String(r.venue_code).padStart(2,'0')))],
           raceDate,budget:phaseBudget(5000)}).catch(()=>({status:'READ_FAILED',byVenueCode:new Map(),rows:[]}))]))
-    ]):[[],{status:'READY',byRaceId:new Map()},{status:'READY',byVenueCode:new Map()},[]];
+    ]):[[],{status:'READY',byRaceId:new Map()},{status:'READY',byVenueCode:new Map()},[],[]];
     summary.recent_lane={read_status:recentLaneRead.status,ready:0,unavailable:0};
     summary.venue_profiles={read_status:venueRead.status,ready:0,unavailable:0};
     const venueResults=new Map(),sujiResults=new Map(),sujiByDate=new Map(sujiReads);
     const sujiWork={builds:0,spent_ms:0};
+    const weatherResults=new Map(),weatherByDate=new Map(weatherReads),weatherWork={builds:0,spent_ms:0};
+    summary.venue_weather={ready:0,unavailable:0,build_attempts:0};
     summary.venue_suji={ready:0,unavailable:0,cold_build_attempts:0};
     const entriesByRace=groupBy(entryRows,'race_id');
     trace('CAPTURE_RACES');
@@ -253,6 +261,32 @@ export async function runV8LiveCapture(client,options={}){
       const venueSujiProfile=sujiResult.profile?{profile:sujiResult.profile,snapshot_id:sujiSnapshotId,
         snapshot_available_at:sujiResult.snapshot?.created_date||null}:null;
       summary.venue_suji[sujiResult.profile?'ready':'unavailable']++;
+      // Historical work is optional and never starts on FINAL's critical path.
+      // Both cold builds and due refreshes share this run's six-second allowance.
+      const weatherKey=race.race_date+':'+venueCode;
+      const weatherLoaded=weatherByDate.get(race.race_date)||{status:'READ_FAILED',rows:[],byVenueCode:new Map()};
+      const canBuildWeather=stage!=='FINAL'&&utcMs(race.deadline)>Date.now()+900000&&weatherWork.builds<2&&weatherWork.spent_ms<6000;
+      if(!weatherResults.has(weatherKey)||weatherResults.get(weatherKey)?.reason==='BUILD_DEFERRED'&&canBuildWeather){
+        const cached=(weatherLoaded.byVenueCode?.get(venueCode)||[]).filter(row=>row.record_type==='PROFILE')
+          .sort((a,b)=>(utcMs(b.as_of)||0)-(utcMs(a.as_of)||0));
+        const due=!cached[0]||(utcMs(cached[0].next_retry_at)||0)<=Date.now();
+        const began=Date.now();
+        if(due&&canBuildWeather){weatherWork.builds++;summary.venue_weather.build_attempts++;}
+        let result=await ensureVenueWeatherProfile(sr,{venueCode,raceDate:race.race_date,now:new Date().toISOString(),
+          loaded:weatherLoaded,budget:phaseBudget(Math.max(1,Math.min(3000,6000-weatherWork.spent_ms))),allowBuild:canBuildWeather})
+          .catch(()=>({status:'READ_FAILED',profile:null,snapshot:null,reason:'OPTIONAL_SOURCE_UNAVAILABLE'}));
+        if(due)weatherWork.spent_ms+=Date.now()-began;
+        // A freshly committed profile was unavailable at the read's earlier
+        // asOf; it is now eligible for a forecast generated after that commit.
+        if(result.reason==='VENUE_WEATHER_SAVED_AFTER_AS_OF'&&result.snapshot){
+          result=validateStoredVenueWeatherProfile(result.snapshot,{venueCode,raceDate:race.race_date,asOf:new Date().toISOString()})||result;
+        }
+        weatherResults.set(weatherKey,result);
+      }
+      const weatherResult=weatherResults.get(weatherKey),weatherSnapshotId=weatherResult.profile?weatherResult.snapshot?.id||null:null;
+      const venueWeatherProfile=weatherResult.profile?{profile:weatherResult.profile,snapshot_id:weatherSnapshotId,
+        snapshot_available_at:weatherResult.snapshot?.created_date||null}:null;
+      summary.venue_weather[weatherResult.profile?'ready':'unavailable']++;
       if(expired()){stopForBudget();break;}
       const sameRecentSource=record=>!!record?.provenance&&Object.hasOwn(record.provenance,'recent_lane_snapshot_id')
         &&record.provenance.recent_lane_snapshot_id===recentSnapshotId;
@@ -261,12 +295,15 @@ export async function runV8LiveCapture(client,options={}){
         &&record.provenance.venue_read_snapshot_id===venueSnapshotId;
       const sameSujiSource=record=>!!record?.provenance&&Object.hasOwn(record.provenance,'venue_suji_read_snapshot_id')
         &&record.provenance.venue_suji_read_snapshot_id===sujiSnapshotId;
+      const sameWeatherSource=record=>!!record?.provenance&&Object.hasOwn(record.provenance,'venue_weather_read_snapshot_id')
+        &&record.provenance.venue_weather_read_snapshot_id===weatherSnapshotId;
       // Append a separately saved PRE when a missing source arrives; never replace
       // a rich PRE with a poorer one during a temporary source outage.
       const sourceLost=!!priorStage&&(!recentSnapshotId&&!!priorStage.provenance?.recent_lane_snapshot_id
         ||!venueSnapshotId&&!!priorStage.provenance?.venue_snapshot_id
-        ||!sujiSnapshotId&&!!priorStage.provenance?.venue_suji_snapshot_id);
-      if(stage!=='FINAL'&&(sameRecentSource(priorStage)&&sameVenueSource(priorStage)&&sameSujiSource(priorStage)||sourceLost)){
+        ||!sujiSnapshotId&&!!priorStage.provenance?.venue_suji_snapshot_id
+        ||!weatherSnapshotId&&!!priorStage.provenance?.venue_weather_snapshot_id);
+      if(stage!=='FINAL'&&(sameRecentSource(priorStage)&&sameVenueSource(priorStage)&&sameSujiSource(priorStage)&&sameWeatherSource(priorStage)||sourceLost)){
         summary.existing++;pending.delete(race.id);continue;
       }
       const lastFinal=records.filter(r=>r.stage==='FINAL').sort(chronological).at(-1);
@@ -279,7 +316,7 @@ export async function runV8LiveCapture(client,options={}){
       });
       // Throttle only complete, unchanged forecasts. Exhibition corrections and
       // newly completed inputs must reach the existing source-time/cutoff checks now.
-      if(stage==='FINAL'&&lastFinalComplete&&unchangedInputs&&sameRecentSource(lastFinal)&&sameVenueSource(lastFinal)&&sameSujiSource(lastFinal)&&Date.now()-lastFinalAt<180000){summary.existing++;pending.delete(race.id);continue;}
+      if(stage==='FINAL'&&lastFinalComplete&&unchangedInputs&&sameRecentSource(lastFinal)&&sameVenueSource(lastFinal)&&sameSujiSource(lastFinal)&&sameWeatherSource(lastFinal)&&Date.now()-lastFinalAt<180000){summary.existing++;pending.delete(race.id);continue;}
       try{
         racePhase='READ_RACE';
         const fresh=await sr.Race.get(race.id);
@@ -295,6 +332,7 @@ export async function runV8LiveCapture(client,options={}){
           const [quotes,weathers]=await Promise.all([
             readV8Rows(sr.OddsSnapshot,{race_id:race.id},{budget:readBudget,maxPages:3,sort:'-captured_at'}),
             readV8Rows(sr.V7WeatherObservation,{race_id:race.id,kind:'PRE_REFERENCE'},{budget:readBudget,maxPages:2})
+              .catch(error=>{console.warn('[V8_WEATHER] optional observation unavailable',String(error?.message||error).slice(0,120));return [];})
           ]);
           const eligibleQuotes=quotes.filter(q=>utcMs(q.captured_at)!=null&&utcMs(q.created_date)!=null&&utcMs(q.captured_at)<=Date.now()&&utcMs(q.created_date)<=Date.now()).sort((a,b)=>utcMs(b.captured_at)-utcMs(a.captured_at));
           odds=eligibleQuotes[0]||null;
@@ -324,7 +362,7 @@ export async function runV8LiveCapture(client,options={}){
         }
         racerEvidence.provenance.dataset_read_status=racerDatasetRead.status;
         const output=buildRaceForecast({race:fresh,entries:racerEvidence.entries,stage,now:generatedAt,baseline,odds,weather,
-          originalExhibition:stage==='FINAL'?fresh.original_exhibition:null,venueProfile,venueSujiProfile});
+          originalExhibition:stage==='FINAL'?fresh.original_exhibition:null,venueProfile,venueSujiProfile,venueWeatherProfile});
         if(!output.ok){hold(output.reason||'BUILD_HELD');continue;}
         if(stage==='FINAL'&&output.record.exhibition_complete===true){
           racePhase='CHECK_EXHIBITION_COMMIT';
@@ -347,6 +385,8 @@ export async function runV8LiveCapture(client,options={}){
         output.record.provenance.venue_read_status=venueResult.status;
         output.record.provenance.venue_suji_read_snapshot_id=sujiSnapshotId;
         output.record.provenance.venue_suji_read_status=sujiResult.status;
+        output.record.provenance.venue_weather_read_snapshot_id=weatherSnapshotId;
+        output.record.provenance.venue_weather_read_status=weatherResult.status;
         if(racerEvidence.provenance.applied_boats>0){
           output.record.input_as_of=new Date(Math.max(utcMs(output.record.input_as_of),utcMs(racerEvidence.provenance.source.available_at))).toISOString();
         }

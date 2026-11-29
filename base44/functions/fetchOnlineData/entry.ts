@@ -7,6 +7,7 @@ import { readV8Rows } from '../../shared/v8Repository.js';
 import { buildCommittedExhibitionKey } from '../../shared/exhibitionInputKey.js';
 import { fetchOriginalExhibition } from '../../shared/originalExhibition.js';
 import { fetchExhibitionSource } from '../../shared/exhibitionSource.js';
+import { saveV8WeatherObservation } from '../../shared/v8WeatherEvidenceStore.js';
 import { fetchHtml, parseResult, parseOdds3t, parseRaceCard, buildUrl, VENUE_MAP } from '../../shared/boatraceOfficialParser.js';
 
 const num = (v: any) => {
@@ -90,7 +91,7 @@ async function processSection(base44: any, race: any, parsed: any) {
 
 // === 展示データ処理(決定論的パーサー出力 → RaceEntry更新) ===
 // A complete confirmed collection is committed before the V8 worker reads it.
-async function processExhibition(base44: any, race: any, parsed: any, source: any) {
+async function processExhibition(base44: any, race: any, parsed: any, source: any, weatherEvidence: any = null) {
   const sr = base44.asServiceRole.entities;
   const parsedEntries = parsed.entries || [];
   const existingEntries = await readV8Rows(sr.RaceEntry, {race_key:race.race_key},
@@ -182,6 +183,15 @@ async function processExhibition(base44: any, race: any, parsed: any, source: an
   if (savedRace?.id!==race.id) throw new Error('EXHIBITION_RACE_SAVE_UNCONFIRMED');
   Object.assign(race,raceUpdate);
 
+  let weatherStatus: any = {ok:false,reason:'WEATHER_NOT_IN_SOURCE'};
+  if (weatherEvidence) {
+    try {
+      const saved=await saveV8WeatherObservation(sr,{race,kind:'PRE_REFERENCE',parsed:weatherEvidence.parsed,
+        observedAt:weatherEvidence.observed_at,sourceUrl:weatherEvidence.source_url,budget:Date.now()+2500});
+      weatherStatus={ok:saved.ok,reason:saved.reason||null,source_id:saved.record?.id||null};
+    } catch (error: any) {weatherStatus={ok:false,reason:'WEATHER_SAVE_RETRY',detail:String(error.message).slice(0,120)};}
+  }
+
   // Save V8's own forecast immediately after this race's exhibition is saved.
   const forecasts = sourceCommitted
     ? await runV8LiveGeneration(base44, { race_keys: [race.race_key], timeBudgetMs: 30000 })
@@ -196,6 +206,7 @@ async function processExhibition(base44: any, race: any, parsed: any, source: an
     original_exhibition_status: original.snapshot.status,
     original_exhibition_reasons: original.snapshot.reasons,
     forecasts,
+    weather_observation:weatherStatus,
   };
 }
 
@@ -343,6 +354,7 @@ export default async function(req: Request) {
     let parsed: any;
     let sourceCapturedAt: string;
     let exhibitionSource: any = null;
+    let weatherEvidence: any = null;
     if (fetch_type === 'exhibition') {
       const sourceBudget = Date.now()+12000;
       const entries = await readV8Rows(sr.RaceEntry,{race_key:race.race_key},
@@ -356,6 +368,7 @@ export default async function(req: Request) {
       }
       parsed=acquired.data;sourceCapturedAt=acquired.source.captured_at;
       exhibitionSource={...acquired.source,primary_http_status:acquired.primary_http_status};
+      weatherEvidence=acquired.weather_evidence||null;
     } else {
     // HTML取得(決定論的パーサー使用、InvokeLLM不使用)
     const fetchRes = await fetchHtml(url);
@@ -404,7 +417,7 @@ export default async function(req: Request) {
           resultData = await processSection(base44, race, parsed);
           break;
         case 'exhibition':
-          resultData = await processExhibition(base44, race, parsed, exhibitionSource || { url, captured_at: sourceCapturedAt });
+          resultData = await processExhibition(base44, race, parsed, exhibitionSource || { url, captured_at: sourceCapturedAt }, weatherEvidence);
           break;
         case 'odds':
           resultData = await processOdds(base44, race, parsed);
@@ -456,3 +469,4 @@ export default async function(req: Request) {
     return Response.json({ error: error.message }, { status: 500 });
   }
 }
+

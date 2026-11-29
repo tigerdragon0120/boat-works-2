@@ -10,14 +10,15 @@ export function parseWeatherEvidence(html,kind,raceDate){
   const raw=textFromHtml(html);
   // Official page uses icon CSS classes instead of written compass directions.
   // Keep the raw code; do not assign an unverified compass bearing.
-  const weatherBlock=String(html||'').match(/<div\s+class=["']weather1["'][\s\S]{0,3500}/i)?.[0]||'';
+  const blockStart=String(html||'').search(/<div\b[^>]*class=["'][^"']*\bweather1\b[^"']*["']/i);
+  const weatherBlock=blockStart>=0?String(html).slice(blockStart,blockStart+7000):'';
   const iconRaw=weatherBlock.match(/is-windDirection[\s\S]{0,220}?is-wind(\d{1,2})\b/i)?.[1]||null;
   const iconValue=iconRaw!=null?Number(iconRaw):null;
   const windIconCode=Number.isInteger(iconValue)&&iconValue>=1&&iconValue<=16?iconValue:null;
   const refRace=raw.match(/水面気象情報\s*(\d{1,2})\s*R時点/)?.[1]||null;
   // Weather is read only from the explicit weather block, not unrelated weather text in ads.
   const head=raw.indexOf("水面気象情報");
-  let text=head>=0?raw.slice(head,head+750):"";
+  let text=weatherBlock?textFromHtml(weatherBlock).slice(0,900):head>=0?raw.slice(head,head+750):"";
   if(kind==="RESULT_ACTUAL"&&!text){
     const candidates=[raw.indexOf("水面気象"),raw.indexOf("気象状況")].filter(n=>n>=0);
     if(candidates.length)text=raw.slice(Math.min(...candidates),Math.min(...candidates)+650);
@@ -42,7 +43,7 @@ export function parseWeatherEvidence(html,kind,raceDate){
   }
   const missing=[];
   if(speed==null)missing.push("WIND_SPEED_MISSING");
-  if(!windDir)missing.push("WIND_DIRECTION_MISSING");
+  if(speed!==0&&!windDir&&windIconCode==null)missing.push("WIND_DIRECTION_MISSING");
   if(!displayedAt&&kind==="PRE_REFERENCE")missing.push("DISPLAYED_TIME_MISSING");
   if(!weather)missing.push("WEATHER_MISSING");
   return {ok:true,wind_speed:speed,wind_dir:windDir,wind_icon_code:windIconCode,
@@ -62,8 +63,11 @@ export function weatherObservation({race,kind,parsed,observedAt,resultTrifecta=n
   if(!before&&observed<=deadline)return null;
   const display=parsed.source_display_time?Date.parse(parsed.source_display_time):null;
   const age=display!=null?Math.round((observed-display)/60000):null;
-  const stale=before&&(age==null||age<0||age>60);
-  const hasWind=parsed.wind_speed!=null&&(parsed.wind_dir!=null||parsed.wind_icon_code!=null);
+  const reference=Number(parsed.reference_race_number);
+  const hasReference=Number.isInteger(reference)&&reference>=1&&reference<=Number(race.race_number);
+  const stale=before&&(age!=null?(age<0||age>60):!hasReference);
+  const speed=num(parsed.wind_speed);
+  const hasWind=speed!=null&&speed>=0&&speed<=50&&(speed===0||!!parsed.wind_dir||parsed.wind_icon_code!=null);
   const quality=hasWind&&!stale?"COMPLETE":"PARTIAL";
   const result= !before&&/^[1-6]-[1-6]-[1-6]$/.test(String(resultTrifecta||""))?resultTrifecta:null;
   return {
@@ -79,10 +83,10 @@ export function weatherObservation({race,kind,parsed,observedAt,resultTrifecta=n
     water_temp:parsed.water_temp??undefined,air_temp:parsed.air_temp??undefined,
     source_scope:before?"LATEST_AVAILABLE_RACE_REFERENCE":"RESULT_PAGE_OWN_RACE",
     ...(age!=null?{source_age_minutes:age}:{}),quality,
-    missing:[...parsed.missing,...(stale?["REFERENCE_TIMESTAMP_UNVERIFIED_OR_STALE"]:[])],
+    missing:[...(parsed.missing||[]),...(stale?["REFERENCE_TIMESTAMP_UNVERIFIED_OR_STALE"]:[])],
     ...(result?{first_boat_win:result.startsWith("1-"),result_trifecta:result}:{}),
     provenance:{read_time:observedAt,official_url:sourceUrl,kind,
       result_attested:!!result,estimates_used:false,wind_class:"NOT_MAPPED",
-      wind_raw_icon:parsed.wind_icon_code??null,reference_race_number:parsed.reference_race_number??null}
+      wind_raw_icon:parsed.wind_icon_code??null,reference_race_number:parsed.reference_race_number??null,reference_time_known:display!=null,parser_revision:"OBSERVED_WEATHER_2"}
   };
 }
