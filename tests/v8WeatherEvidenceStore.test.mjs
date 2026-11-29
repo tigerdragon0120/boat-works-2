@@ -6,7 +6,7 @@ import {saveV8WeatherObservation,weatherFromResultRecord,captureV8PatternEvidenc
 const now='2026-11-30T00:00:00Z';
 const race={id:'r1',race_key:'2026-11-29_06_03',race_date:'2026-11-29',race_number:3,venue_code:'06',deadline:'2026-11-29T08:00:00Z',status:'finished'};
 const entries=Array.from({length:6},(_,i)=>({id:'e'+i,race_id:'r1',boat_number:i+1,registration_number:String(4000+i)}));
-const result={id:'result1',race_id:'r1',result_status:'RESULT_FINAL',is_finished:true,result_trifecta:'1-2-3',payout:1000,winning_method:'逃げ',finished_at:'2026-11-29T08:06:00Z',created_date:'2026-11-29T08:07:00Z',source:'BOATCAST',boats:entries.map((b,i)=>({boat_number:b.boat_number,finish_order:i+1,course:i+1,winning_method:i===0?'逃げ':null})),conditions:{wind_speed:2,wind_dir:'追い風',wave_height:1,weather:'晴 れ'}};
+const result={id:'result1',race_id:'r1',result_status:'RESULT_FINAL',is_finished:true,result_trifecta:'1-2-3',payout:1000,winning_method:'逃げ',finished_at:'2026-11-29T08:06:00Z',created_date:'2026-11-29T08:07:00Z',source:'BOATCAST',boats:entries.map((b,i)=>({boat_number:b.boat_number,finish_order:i+1,course:i+1,result_status:'NORMAL',f_flag:null,winning_method:i===0?'逃げ':null})),conditions:{wind_speed:2,wind_dir:'追い風',wave_height:1,weather:'晴 れ'}};
 const weather=()=>({...weatherFromResultRecord(race,result,now),id:'weather1',created_date:now});
 const build=overrides=>buildV8Evidence({race,resultRows:[result],entries,weatherRows:[weather()],now,...overrides});
 function fixture(overrides={}){
@@ -46,6 +46,28 @@ test('conflicting results, refund and future result observations are never train
  for(const r of [{...result,result_trifecta:'2-1-3'},{...result,payout:2000}])assert.equal(build({resultRows:[result,r]}).ok,false);
  assert.equal(build({resultRows:[{...result,refund_boats:[6]}]}).reason,'REFUND_OR_CANCELLATION');
  assert.equal(build({resultRows:[{...result,details_fetched_at:'2026-12-01T00:00:00Z'}]}).reason,'RESULT_TIME_INVALID');
+});
+test('BOATCAST NORMAL and FINISHED rows preserve valid result weather and courses',()=>{
+ for(const status of ['NORMAL','FINISHED',' normal ','finished','ＮＯＲＭＡＬ']){
+   const r={...result,boats:result.boats.map(b=>({...b,result_status:status,f_flag:false,l_flag:false}))};
+   const actual=build({resultRows:[r]});
+   assert.equal(actual.ok,true,status);assert.equal(actual.record.weather_quality,'COMPLETE',status);
+   assert.equal(actual.record.winner_course,1,status);assert.equal(actual.record.data_quality,'COMPLETE',status);
+ }
+});
+test('explicit refund, cancellation and F/L codes exclude evidence even with numeric finishes',()=>{
+ for(const status of ['F','L','F1','L0','Ｌ１','REFUND','REFUNDED','CANCELLED','CANCELED','VOID','FALSE_START','LATE_START','SCRATCHED','DNS','欠','欠場','返還','取消','取消し','中止','不成立',' refund ']){
+   const r=structuredClone(result);r.boats[5].result_status=status;
+   assert.equal(build({resultRows:[r]}).reason,'REFUND_OR_CANCELLATION',status);
+ }
+ for(const flags of [{f_flag:true},{l_flag:true},{f_flag:'F'},{l_flag:'L1'},{refund:true},{is_refund:true},{cancelled:true}]){
+   const r=structuredClone(result);Object.assign(r.boats[5],flags);
+   assert.equal(build({resultRows:[r]}).reason,'REFUND_OR_CANCELLATION',JSON.stringify(flags));
+ }
+ for(const status of ['REFUND','CANCELLED','CANCELED']){
+   assert.equal(build({resultRows:[{...result,result_status:status}]}).reason,'REFUND_OR_CANCELLATION','result '+status);
+   assert.equal(build({race:{...race,status}}).reason,'REFUND_OR_CANCELLATION','race '+status);
+ }
 });
 const html='<h3>水面気象情報 2R時点</h3><div class="weather1"><div class="is-windDirection"><span class="is-wind7"></span></div><p>気温 12.0℃ 晴れ 風速 2m 水温 14.0℃ 波高 1cm</p></div>';
 test('official icon weather is parsed from weather block despite unrelated earlier heading',()=>{

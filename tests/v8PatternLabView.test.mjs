@@ -107,9 +107,39 @@ test('player actual-course and boat-number views remain distinct after entry cha
  assert.equal(buildPatternLabView([unknown],{...OPTIONS,playerBasis:'BOAT'}).players.length,6);
 });
 
-test('repair reporting distinguishes completed batches, remaining work, and locked collectors',()=>{
- assert.match(patternRepairMessage({ok:true,created:4,weather_saved:3,pending:8,errors:1}),/残り 8件/);
- assert.match(patternRepairMessage({ok:true,status:'locked'}),/進行中/);
+const repairReport=changes=>({ok:true,dates:['2026-11-30','2026-11-29'],attempted:4,created:4,weather_saved:3,
+ skipped:0,pending:0,next_cursor:0,fetches:2,reasons:{},errors:[],duration_ms:1500,...changes});
+
+test('repair reporting accepts the collector errors array and reports saved and pending counts',()=>{
+ const complete=patternRepairMessage(repairReport());
+ assert.match(complete,/新しい実績 4件、気象 3件を保存/);
+ assert.match(complete,/残り 0件/);
+ assert.doesNotMatch(complete,/処理エラー|次の収集処理/);
+ const pending=patternRepairMessage(repairReport({pending:8}));
+ assert.match(pending,/残り 8件/);assert.match(pending,/次の収集処理/);
+});
+
+test('repair reporting recognizes the actual skipped_reason lock response',()=>{
+ const locked=patternRepairMessage(repairReport({attempted:0,created:0,weather_saved:0,fetches:0,skipped_reason:'locked'}));
+ assert.match(locked,/進行中/);assert.doesNotMatch(locked,/件を保存/);
+});
+
+test('partially failed repair reports preserve saved counts and count race and cursor errors',()=>{
+ const partial=patternRepairMessage(repairReport({ok:false,pending:8,errors:[
+  {race_key:'2026-11-30_06_01',reason:'PATTERN_SAVE_NOT_CONFIRMED'},
+  {phase:'CURSOR',reason:'PATTERN_CURSOR_SAVE_NOT_CONFIRMED'}
+ ]}));
+ assert.match(partial,/新しい実績 4件、気象 3件を保存/);
+ assert.match(partial,/残り 8件/);assert.match(partial,/処理エラー 2件/);
+});
+
+test('failed or malformed repair responses never become successful save messages',()=>{
  assert.throws(()=>patternRepairMessage({ok:false,error:'SOURCE_INCOMPLETE'}),/SOURCE_INCOMPLETE/);
+ assert.throws(()=>patternRepairMessage({ok:true,complete:false,status:'PARTIAL',retryable:true,error:'INCOMPLETE_READ:read_budget_exhausted',created:0,weather_saved:0}),/INCOMPLETE_READ/);
  assert.throws(()=>patternRepairMessage({ok:true}),/件数を確認/);
+ assert.throws(()=>patternRepairMessage(repairReport({errors:1})),/件数を確認/);
+ assert.throws(()=>patternRepairMessage(repairReport({errors:[null]})),/件数を確認/);
+ assert.throws(()=>patternRepairMessage(repairReport({pending:-1})),/件数を確認/);
+ assert.throws(()=>patternRepairMessage(repairReport({ok:false})),/結果を確認/);
+ assert.throws(()=>patternRepairMessage(repairReport({errors:[{reason:'ERROR'}]})),/結果を確認/);
 });

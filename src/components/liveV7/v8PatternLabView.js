@@ -98,11 +98,20 @@ export function buildPatternLabView(records,{venue='ALL',model='ALL',periodStart
 }
 
 export function patternRepairMessage(result){
- if(!result||result.ok!==true)throw new Error(result?.error||'欠損の補完結果を確認できませんでした。');
- if(result.status==='locked')return '別の収集処理が進行中です。完了後に「データ更新」で保存状況を確認できます。';
- const fields=['created','weather_saved','pending','errors'];
- if(!fields.every(key=>Number.isInteger(result[key])&&result[key]>=0))throw new Error('欠損の補完件数を確認できませんでした。');
- return `直近7日を補完：新しい実績 ${result.created}件、気象 ${result.weather_saved}件を保存。残り ${result.pending}件。`
-  +(result.errors?` 取得失敗 ${result.errors}件は次回以降に再確認します。`:'')
+ if(!result||typeof result.ok!=='boolean'||result.error)throw new Error(result?.error||'欠損の補完結果を確認できませんでした。');
+ const fields=['created','weather_saved','pending'];
+ if(!fields.every(key=>Number.isInteger(result[key])&&result[key]>=0)||!Array.isArray(result.errors)
+  ||!result.errors.every(error=>error&&typeof error==='object'&&typeof error.reason==='string'&&error.reason.trim()))
+  throw new Error('欠損の補完件数を確認できませんでした。');
+ const errorCount=result.errors.length;
+ // The collector returns saved counts with ok:false for a partially failed batch.
+ // Preserve those confirmed saves and refresh the table, while reporting failures.
+ if(result.ok!==(errorCount===0))throw new Error('欠損の補完結果を確認できませんでした。');
+ if(result.skipped_reason){
+  if(result.skipped_reason==='locked'&&result.ok)return '別の収集処理が進行中です。完了後に「データ更新」で保存状況を確認できます。';
+  throw new Error('欠損の補完結果を確認できませんでした。');
+ }
+ return `直近7日の補完処理：新しい実績 ${result.created}件、気象 ${result.weather_saved}件を保存。残り ${result.pending}件。`
+  +(errorCount?` 処理エラー ${errorCount}件は次回以降に再確認します。`:'')
   +(result.pending?' 残りは次の収集処理で順次補完します。':'');
 }

@@ -10,6 +10,11 @@ const validMethod=new Set(['逃げ','差し','まくり','まくり差し','抜�
 const num=x=>x==null||x===''?null:Number.isFinite(Number(x))?Number(x):null;
 const uniq=xs=>new Set(xs).size===xs.length;
 const normalDir=x=>typeof x==='string'?x.normalize('NFKC').replace(/\s+/g,'').trim():'';
+// Official rows also use NORMAL / FINISHED. Match whole status codes: an
+// unanchored F or L would mistake both of those ordinary finishes for refunds.
+const refundStatuses=new Set(['F','L','REFUND','REFUNDED','CANCEL','CANCELLED','CANCELED','CANCELLATION','VOID','ABANDONED','SCRATCHED','ABSENT','DNS','FALSE_START','LATE_START','欠','欠場','返還','取消','取消し','中止','不成立']);
+const refundStatus=value=>{const code=typeof value==='string'?value.normalize('NFKC').trim().toUpperCase():'';return refundStatuses.has(code)||/^[FL]\d+$/.test(code);};
+const hasRefundOrCancellation=row=>row?.f_flag===true||row?.l_flag===true||row?.refund===true||row?.is_refund===true||row?.cancelled===true||['result_status','status','f_flag','l_flag'].some(key=>refundStatus(row?.[key]));
 const canonicalWeather=w=>JSON.stringify([num(w.wind_speed),num(w.wind_icon_code),normalDir(w.wind_dir),num(w.wave_height),String(w.weather||'').replace(/\s+/g,'')]);
 const sourceTime=row=>Math.max(...['observed_at','created_date','updated_date'].map(k=>utcMs(row?.[k])??0));
 export function evidenceHash(value){let h=2166136261;for(const ch of JSON.stringify(value)){h^=ch.charCodeAt(0);h=Math.imul(h,16777619);}return (h>>>0).toString(16).padStart(8,'0');}
@@ -35,7 +40,7 @@ export function buildV8Evidence({race,resultRows=[],entries=[],histories=[],weat
   const resultAt=utcMs(result.finished_at);
   if(resultAt==null||resultAt<=deadline||resultAt>captured||['created_date','updated_date','details_fetched_at'].some(k=>utcMs(result[k])>captured))return {ok:false,reason:'RESULT_TIME_INVALID'};
   const observedEntries=officialResult?.entries?.length?officialResult.entries:result.boats||[];
-  if((race.scratched_boats||[]).length||(result.refund_boats||[]).length||observedEntries.some(b=>b.f_flag||b.l_flag||/F|L|欠|返還|取消|中止/i.test(String(b.result_status||''))))return {ok:false,reason:'REFUND_OR_CANCELLATION'};
+  if((race.scratched_boats||[]).length||(result.refund_boats||[]).length||hasRefundOrCancellation(race)||hasRefundOrCancellation(result)||observedEntries.some(hasRefundOrCancellation))return {ok:false,reason:'REFUND_OR_CANCELLATION'};
   const officialByBoat=new Map();
   for(const b of observedEntries){const n=num(b.boat_number);if(!rank(n)||officialByBoat.has(n))return {ok:false,reason:'OFFICIAL_ENTRIES_CONFLICT'};officialByBoat.set(n,b);}
   const top=result.result_trifecta.split('-').map(Number),missing=[];
