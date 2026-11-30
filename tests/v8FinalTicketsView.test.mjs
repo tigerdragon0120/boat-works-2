@@ -87,6 +87,7 @@ test('the saved 6–12 ticket order, role and reasons survive without research-t
 test('policy2 shows all three saved heads with counts checked against the actual tickets and keeps original scores/odds',()=>{
   const row=balancedForecast(),before=structuredClone(row),view=finalSelectionView(row);
   assert.equal(view.available,true);assert.equal(view.head_balanced,true);assert.equal(view.rank_label,'選抜内の評価順');
+  assert.equal(view.empirical_rank,false);assert.equal(view.global_top_rank,false);
   assert.equal(view.head_allocation_basis,'SAVED');assert.equal(view.head_allocation_status,'VALID');
   assert.deepEqual(view.head_allocations.map(item=>item.summary),['本線 1号艇頭 8点','対抗 3号艇頭 2点','対抗 4号艇頭 2点']);
   assert.equal(view.head_allocations.reduce((sum,item)=>sum+item.ticket_count,0),12);
@@ -283,6 +284,12 @@ test('empirical policy5 preserves globally ranked tickets through the UI without
   const selection=buildFinalTicketSelection({boats,scenarios,venueEvidence:{status:'UNAVAILABLE'},stage:'FINAL',exhibitionComplete:true});
   const before=structuredClone(selection),view=finalSelectionView({stage:'FINAL',boats,final_selection:selection});
   assert.equal(view.available,true);assert.equal(selection.policy_revision,'V8_RULE_BUY_5_EMPIRICAL');
+  assert.equal(view.empirical_rank,true);assert.equal(view.global_top_rank,true);
+  assert.equal(view.rank_label,'全120通りの評価順');
+  assert.ok(view.ranked.every(row=>row.label==='全120通りの評価順'));
+  assert.deepEqual(view.head_allocations.map(row=>row.summary),['1号艇頭 2点','3号艇頭 2点','4号艇頭 2点']);
+  assert.ok(view.roles.filter(row=>view.head_allocations.some(head=>head.boat_number===row.boat_number))
+    .every(row=>row.label==='選抜した買い目の1着候補'));
   assert.deepEqual(view.tickets,['1-3-4','1-4-3','3-1-4','4-3-1','3-4-1','4-1-3']);
   assert.deepEqual(view.ranked.map(row=>row.global_rank),[1,2,3,4,5,6]);
   assert.equal(view.ranked[0].score,78.404); // .58*80 + .42*(.62*80 + .38*70)
@@ -290,6 +297,23 @@ test('empirical policy5 preserves globally ranked tickets through the UI without
   assert.equal(view.coverage_count,0);assert.equal(view.suji_policy,false);assert.deepEqual(view.suji_families,[]);
   assert.equal(selection.policy.forced_head_slots,false);assert.equal(selection.policy.forced_suji_slots,false);
   assert.deepEqual(selection,before);
+  // The policy revision is insufficient evidence of a full-ranking prefix.
+  // Preserve saved tickets, but never call incomplete or non-prefix ranks the
+  // first N of all 120 combinations.
+  for(const change of [
+    plan=>{delete plan.candidate_count;},
+    plan=>{plan.ranked_tickets.at(-1).global_rank=20;},
+    plan=>{delete plan.ranked_tickets[0].global_rank;},
+    plan=>{plan.ranked_tickets[0].selection_basis='HEAD_COVERAGE';},
+  ]){
+    const incomplete=structuredClone(selection);change(incomplete);
+    const saved=structuredClone(incomplete),fallback=finalSelectionView({stage:'FINAL',boats,final_selection:incomplete});
+    assert.equal(fallback.available,true);assert.equal(fallback.empirical_rank,true);
+    assert.equal(fallback.global_top_rank,false);assert.equal(fallback.rank_label,'保存した評価順');
+    assert.ok(fallback.ranked.every(row=>row.label==='保存した評価順'));
+    assert.deepEqual(fallback.tickets,selection.tickets);
+    assert.deepEqual(incomplete,saved);
+  }
 });
 
 test('invalid counts, duplicate combinations, missing or inconsistent ranks never become a final plan',()=>{

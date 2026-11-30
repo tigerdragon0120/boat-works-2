@@ -11,8 +11,9 @@ const time = value => {
 };
 const boat = value => Number.isInteger(value) && value >= 1 && value <= 6;
 const ROLE_LABELS = {INSIDE_AXIS: '1着の軸', WIN_CANDIDATE: '1着候補', FOLLOWER_FOCUS: '2・3着を中心に評価', SUPPORT_CANDIDATE: '相手候補'};
+const EMPIRICAL_RANK_POLICY = 'V8_RULE_BUY_5_EMPIRICAL';
 const VENUE_SUJI_POLICIES = new Set(['V8_RULE_BUY_3_VENUE_SUJI','V8_RULE_BUY_4_VENUE_WEATHER']);
-const HEAD_BALANCE_POLICIES = new Set(['V8_RULE_BUY_2','V8_RULE_BUY_5_EMPIRICAL',...VENUE_SUJI_POLICIES]);
+const HEAD_BALANCE_POLICIES = new Set(['V8_RULE_BUY_2',EMPIRICAL_RANK_POLICY,...VENUE_SUJI_POLICIES]);
 const HEAD_KINDS = {MAIN: '本線', COUNTER: '対抗'};
 const selectionBasis = (value, policy) => HEAD_BALANCE_POLICIES.has(policy)
   && (['SCORE_RANK', 'HEAD_COVERAGE'].includes(value) || VENUE_SUJI_POLICIES.has(policy) && value === 'SUJI_COVERAGE') ? value : null;
@@ -53,7 +54,7 @@ function headAllocationView(plan, tickets, ranked) {
     boat_number: row.boat_number, course: row.course, kind: row.kind, ticket_count: counts.get(row.boat_number),
     first_score: row.first_score, score_gap: row.score_gap, scenario_key: row.scenario_key,
     best_global_rank: row.best_global_rank, reason: row.reason.trim(), label: HEAD_KINDS[row.kind],
-    summary: `${HEAD_KINDS[row.kind]} ${row.boat_number}号艇頭 ${counts.get(row.boat_number)}点`,
+    summary: `${plan.policy_revision === EMPIRICAL_RANK_POLICY ? '' : `${HEAD_KINDS[row.kind]} `}${row.boat_number}号艇頭 ${counts.get(row.boat_number)}点`,
   }));
   return {head_allocations: normalized, head_allocation_status: 'VALID', head_allocation_basis: 'SAVED'};
 }
@@ -114,9 +115,11 @@ function roleQualificationView(row, policy) {
 export function finalSelectionView(forecast) {
   const plan = forecast?.final_selection;
   const headBalanced = HEAD_BALANCE_POLICIES.has(plan?.policy_revision), sujiPolicy = VENUE_SUJI_POLICIES.has(plan?.policy_revision);
-  const rankLabel = headBalanced ? '選抜内の評価順' : '推定順位';
+  const empiricalRank = plan?.policy_revision === EMPIRICAL_RANK_POLICY;
+  const fallbackRankLabel = empiricalRank ? '保存した評価順' : headBalanced ? '選抜内の評価順' : '推定順位';
   const empty = kind => ({kind, available: false, plan: plan || null, tickets: [], ranked: [], roles: [], count: 0,
-    head_balanced: headBalanced, suji_policy:sujiPolicy, rank_label: rankLabel, head_allocations: [], head_allocation_status: 'MISSING',
+    head_balanced: headBalanced, empirical_rank: empiricalRank, global_top_rank: false,
+    suji_policy:sujiPolicy, rank_label: fallbackRankLabel, head_allocations: [], head_allocation_status: 'MISSING',
     head_allocation_basis: 'TICKETS', coverage_count: null, head_coverage_count:null, suji_coverage_count:null,
     suji_families:[],suji_status:'MISSING'});
   if (!plan) return empty('LEGACY');
@@ -133,6 +136,11 @@ export function finalSelectionView(forecast) {
   const ranks = sorted.map(row => globalRank(row.global_rank));
   const validGlobalRanks = ranks.every(value => value !== null) && new Set(ranks).size === ranks.length
     && ranks.every((value, index) => index === 0 || value > ranks[index - 1]);
+  // A policy label alone cannot prove that the saved tickets are the first N of
+  // all 120 combinations. Legacy or incomplete metadata keeps a neutral label.
+  const globalTopRank = empiricalRank && plan.candidate_count === 120 && validGlobalRanks
+    && sorted.every((row, index) => row.global_rank === index + 1 && row.selection_basis === 'SCORE_RANK');
+  const rankLabel = globalTopRank ? '全120通りの評価順' : fallbackRankLabel;
   const rows = sorted.map(row => ({...row, reasons: strings(row.reasons), reason: strings(row.reasons).slice(0, 2).join('。'),
     global_rank: validGlobalRanks ? row.global_rank : null, selection_basis: selectionBasis(row.selection_basis,plan.policy_revision),
     ...(headBalanced ? {label: rankLabel} : plan.policy_revision && plan.policy_revision !== 'V8_RULE_BUY_1' ? {label:null} : {})}));
@@ -143,14 +151,16 @@ export function finalSelectionView(forecast) {
   const roles = (Array.isArray(plan.role_evidence) ? plan.role_evidence : []).filter(row => boat(row?.boat_number)
     && Object.hasOwn(ROLE_LABELS, row.role)).map(row => {
     const allocation = heads.head_allocation_basis === 'SAVED' ? heads.head_allocations.find(item => item.boat_number === row.boat_number) : null;
-    const label = headBalanced && allocation ? `${allocation.label}の1着候補`
+    const label = empiricalRank && allocation ? '選抜した買い目の1着候補'
+      : headBalanced && allocation ? `${allocation.label}の1着候補`
       : headBalanced && row.role === 'INSIDE_AXIS' ? '内側の1着候補' : ROLE_LABELS[row.role];
     return {...row, label, reasons: strings(row.reasons),...roleQualificationView(row,plan.policy_revision),
       player_name: forecast.boats?.find(item => item.boat_number === row.boat_number)?.player_name || '選手名未取得',
       reverse_support: Array.isArray(row.reverse_support) ? row.reverse_support.filter(item => typeof item?.label === 'string') : []};
   });
   return {kind: 'SAVED', available: true, plan, tickets: [...tickets], ranked: rows, roles, count: tickets.length,
-    head_balanced: headBalanced, suji_policy:sujiPolicy, rank_label: rankLabel, coverage_count: coverageCount,
+    head_balanced: headBalanced, empirical_rank: empiricalRank, global_top_rank: globalTopRank,
+    suji_policy:sujiPolicy, rank_label: rankLabel, coverage_count: coverageCount,
     head_coverage_count:coverageCount===null?null:rows.filter(row=>row.selection_basis==='HEAD_COVERAGE').length,
     suji_coverage_count:coverageCount===null?null:rows.filter(row=>row.selection_basis==='SUJI_COVERAGE').length,...heads,...suji};
 }
