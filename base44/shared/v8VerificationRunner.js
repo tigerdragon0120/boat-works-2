@@ -18,10 +18,12 @@ export async function runV8VerifyForecasts(client    ,options    ={}){
     lock=await acquireLock(client,'V8_FORECAST_VERIFY','v8VerifyForecasts',120000);
     if(!lock)return {...summary,skipped:'locked'};
     const query={race_date:{$in:dates}},readBudget=Math.min(budget,Date.now()+30000);
+    // Read the complete identity index without loading large frozen model inputs.
+    const forecastFields=['id','forecast_key','race_id','race_key','race_date','stage','record_mode','deadline','generated_at','created_date','input_as_of','exhibition_complete','research_tickets','decision.status','comparison.baseline_id','provenance.result_excluded','provenance.reconstruction','provenance.input_fields_whitelisted'];
     const [allForecasts,external,existing]=await Promise.all([
-      readV8Rows(sr.V8RaceForecast,query,{budget:readBudget,maxPages:70}),
+      readV8Rows(sr.V8RaceForecast,query,{budget:readBudget,maxPages:70,fields:forecastFields}),
       readV8Rows(sr.V8ExternalPrediction,query,{budget:readBudget,maxPages:20}),
-      readV8Rows(sr.V8ForecastVerification,query,{budget:readBudget,maxPages:70})
+      readV8Rows(sr.V8ForecastVerification,query,{budget:readBudget,maxPages:70,fields:['id','revision','source_kind','forecast_id','external_id','verification_key']})
     ]);
     const source=canonicalForecasts(allForecasts),replays=canonicalReplayForecasts(allForecasts);
     const liveStages=source.rows.filter(row=>row.stage!=='FINAL'||isCompleteFinalForecast(row));
@@ -32,7 +34,8 @@ export async function runV8VerifyForecasts(client    ,options    ={}){
     for(const item of [...selected.values()]){const row=sourceById.get(item.row.comparison?.baseline_id);if(row&&['DAY_BEFORE','PRE'].includes(row.stage))selected.set(row.id,{kind:row.record_mode==='REPLAY'?'REPLAY':'FORECAST',row});}
     for(const records of groupBy(external,'record_key').values())if(records.length===1&&records[0].verification_eligible===true)selected.set(records[0].id,{kind:'EXTERNAL',row:records[0]});
     const done=new Set(existing.filter(row=>row.revision===SETTLEMENT_REVISION).map(row=>row.source_kind+':'+(row.forecast_id||row.external_id)));
-    const waiting=[...selected.values()].filter(item=>utcMs(item.row.deadline)<Date.now()-60000&&!done.has(item.kind+':'+item.row.id));
+    const firstBuyIds=new Set(firstBuyForecasts(liveStages).map(row=>row.id));
+    const waiting=[...selected.values()].filter(item=>utcMs(item.row.deadline)<Date.now()-60000&&!done.has(item.kind+':'+item.row.id)).sort((a,b)=>Number(firstBuyIds.has(b.row.id))-Number(firstBuyIds.has(a.row.id))||String(b.row.race_date).localeCompare(String(a.row.race_date)));
     const groups=groupBy(waiting,item=>item.row.race_id),raceIds=[...groups.keys()],keys=new Set(existing.map(row=>row.verification_key));
     if(!raceIds.length)return {...summary,remaining_sources:0,completed_at:new Date().toISOString()};
     // Batched reads keep a full day's replay from making three list calls per race.
@@ -43,9 +46,9 @@ export async function runV8VerifyForecasts(client    ,options    ={}){
       readV8Rows(sr.ResultProvenance,{race_id:{$in:raceIds},evidence_type:'LIVE'},{budget:raceBudget,maxPages:40})
     ]);
     const raceById=groupBy(races,'id'),resultsByRace=groupBy(allResults,'race_id'),proofByRace=groupBy(allProof,'race_id');
-    const prepared      =[];
+    const prepared=[], candidates=[];
     for(const [raceId,items] of groups){
-      if(prepared.length>=maxCreated||Date.now()>=budget-1000)break;
+      if(Date.now()>=budget-1000)break;
       const matched=raceById.get(raceId)||[],race=matched[0],results=resultsByRace.get(raceId)||[],proof=proofByRace.get(raceId)||[];
       if(matched.length!==1){hold('RACE_IDENTITY_MISSING_OR_AMBIGUOUS');continue;}
       if(race.status==='cancelled'){hold('CANCELLED');continue;}
@@ -56,11 +59,24 @@ export async function runV8VerifyForecasts(client    ,options    ={}){
       if(eligible.length!==1){hold(eligible.length?'RESULT_EVIDENCE_AMBIGUOUS':'RESULT_EVIDENCE_MISSING');continue;}
       const {result:verifiedResult,evidence}=eligible[0];
       if(!hasCompleteResultDetails(verifiedResult,race)){hold('RESULT_DETAILS_PENDING');continue;}
-      for(const item of items){
+      for(const item of items)candidates.push({item,race,results,proof:evidence[0]});
+    }
+    candidates.sort((a,b)=>Number(firstBuyIds.has(b.item.row.id))-Number(firstBuyIds.has(a.item.row.id))||String(b.item.row.race_date).localeCompare(String(a.item.row.race_date)));
+    // Fetch frozen inputs only for a small group of eligible sources at a time.
+    for(let offset=0;offset<candidates.length&&prepared.length<maxCreated&&Date.now()<budget-5000;offset+=12){
+      const batch=candidates.slice(offset,offset+12);
+      const ids=batch.filter(x=>x.item.kind!=='EXTERNAL').map(x=>x.item.row.id);
+      const full=ids.length?await readV8Rows(sr.V8RaceForecast,{id:{$in:ids}},{budget,maxPages:2}):[];
+      const fullById=groupBy(full,'id');
+      for(const {item:stub,race,results,proof} of batch){
         if(prepared.length>=maxCreated)break;
+        const matches=fullById.get(stub.row.id)||[];
+        const row=stub.kind==='EXTERNAL'?stub.row:matches.length===1?matches[0]:null;
+        if(!row||row.forecast_key!==stub.row.forecast_key||row.race_id!==stub.row.race_id||row.generated_at!==stub.row.generated_at||row.created_date!==stub.row.created_date){hold('SOURCE_CHANGED_OR_MISSING');continue;}
+        const item={kind:stub.kind,row};
         const raceMatch=validateResearchRace(item.row,race,item.kind);
         if(!raceMatch.ok){hold(raceMatch.reason);continue;}
-        const input={forecast:item.row,race,result:results,provenance:evidence[0],now:new Date().toISOString()};
+        const input={forecast:item.row,race,result:results,provenance:proof,now:new Date().toISOString()};
         let output=item.kind==='FORECAST'?settleForecast(input):item.kind==='REPLAY'?settleReplayForecast(input):settleExternal({...input,external:item.row});
         if(!output.ok&&output.reason==='REFUND_OR_CANCELLATION_REQUIRES_REVIEW'&&item.kind!=='EXTERNAL')output=settleExcludedForecast(input);
         if(!output.ok){hold(output.reason||'SETTLEMENT_HELD');continue;}
