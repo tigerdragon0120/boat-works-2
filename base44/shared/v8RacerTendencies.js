@@ -103,7 +103,7 @@ function declaredRepair(group) {
     &&(other.boat_results||[]).every(boat=>{const next=newBoats.get(boat.boat_number);return next
       &&(boat.finish==null||next.finish==null||boat.finish===next.finish)
       &&(!boat.registration_number||!next.registration_number||boat.registration_number===next.registration_number)
-      &&(!(boat.course_verified===true&&next.course_verified===true&&rank(boat.actual_course)&&rank(next.actual_course))||boat.actual_course===next.actual_course);}))); 
+      &&(!(boat.course_verified===true&&next.course_verified===true&&rank(boat.actual_course)&&rank(next.actual_course))||boat.actual_course===next.actual_course);})));
 }
 
 export function buildRacerFrameTendencies({rows = [], asOf, status = 'READY'} = {}) {
