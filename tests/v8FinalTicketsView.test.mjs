@@ -235,7 +235,7 @@ test('optional ranking metadata cannot invent coverage or reuse an invalid globa
   assert.deepEqual(view.tickets,row.final_selection.tickets);
 });
 
-test('the current engine output renders all saved head allocations without rewriting its source scores',()=>{
+test('legacy scenario output renders all saved head allocations without rewriting its source scores',()=>{
   const boats=[75,35,80,70,25,20].map((score,index)=>({boat_number:index+1,score,base_score:score,
     active:true,expected_course:index+1,observed_course:index+1}));
   const scenarios=boats.map((row,index)=>({key:`${row.boat_number}_${index===0?'ESCAPE':'MAKURI'}`,
@@ -253,13 +253,16 @@ test('the current engine output renders all saved head allocations without rewri
   assert.deepEqual(row,before);
 });
 
-test('actual scenario-engine pairs survive the UI boundary while the head-score MAIN stays unchanged',()=>{
+test('policy4 legacy scenario pairs survive the UI boundary while the head-score MAIN stays unchanged',()=>{
   const boats=[75,35,80,70,25,20].map((score,index)=>({boat_number:index+1,score,base_score:score,
     active:true,expected_course:index+1,observed_course:index+1}));
   const scenarios=boats.flatMap((boat,index)=>(index===0?['ESCAPE']:index===2?['MAKURI','MAKURISASHI']
     :index===3?['MAKURI','SASHI']:['MAKURI']).map(method=>({key:boat.boat_number+'_'+method,
       leader:boat.boat_number,method,score:[80,30,78,74,25,20][index],beneficiaries:[]})));
   const selection=buildFinalTicketSelection({boats,scenarios,venueEvidence:{status:'UNAVAILABLE'},stage:'FINAL',exhibitionComplete:true});
+  // These scenarios intentionally omit empirical evidence. Preserve the saved
+  // policy4 presentation; policy5 never creates reserved suji-family slots.
+  selection.policy_revision='V8_RULE_BUY_4_VENUE_WEATHER';
   const before=structuredClone(selection),view=finalSelectionView({stage:'FINAL',boats,final_selection:selection});
   assert.equal(view.available,true);assert.equal(view.suji_status,'VALID');
   assert.deepEqual(view.suji_families.map(family=>family.label),['1⇄3','1⇄4']);
@@ -268,6 +271,24 @@ test('actual scenario-engine pairs survive the UI boundary while the head-score 
   for(const family of view.suji_families){
     assert.ok(view.tickets.includes(family.forward_ticket)&&view.tickets.includes(family.reverse_ticket));
   }
+  assert.deepEqual(selection,before);
+});
+
+test('empirical policy5 preserves globally ranked tickets through the UI without head or suji coverage annotations',()=>{
+  const boats=[75,35,80,70,25,20].map((score,index)=>({boat_number:index+1,score,base_score:score,
+    active:true,expected_course:index+1,observed_course:index+1}));
+  const scenarios=boats.flatMap((boat,index)=>(index===0?['ESCAPE']:index===1?['SASHI','MAKURI']:['SASHI','MAKURI','MAKURISASHI'])
+    .map(method=>({key:boat.boat_number+'_'+method,leader:boat.boat_number,method,
+      score:[80,30,78,74,25,20][index],beneficiaries:[],empirical_evidence:{revision:'V8_EMPIRICAL_SCENARIOS_1'}})));
+  const selection=buildFinalTicketSelection({boats,scenarios,venueEvidence:{status:'UNAVAILABLE'},stage:'FINAL',exhibitionComplete:true});
+  const before=structuredClone(selection),view=finalSelectionView({stage:'FINAL',boats,final_selection:selection});
+  assert.equal(view.available,true);assert.equal(selection.policy_revision,'V8_RULE_BUY_5_EMPIRICAL');
+  assert.deepEqual(view.tickets,['1-3-4','1-4-3','3-1-4','4-3-1','3-4-1','4-1-3']);
+  assert.deepEqual(view.ranked.map(row=>row.global_rank),[1,2,3,4,5,6]);
+  assert.equal(view.ranked[0].score,78.404); // .58*80 + .42*(.62*80 + .38*70)
+  assert.ok(view.ranked.every(row=>row.selection_basis==='SCORE_RANK'));
+  assert.equal(view.coverage_count,0);assert.equal(view.suji_policy,false);assert.deepEqual(view.suji_families,[]);
+  assert.equal(selection.policy.forced_head_slots,false);assert.equal(selection.policy.forced_suji_slots,false);
   assert.deepEqual(selection,before);
 });
 

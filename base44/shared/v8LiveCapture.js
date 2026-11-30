@@ -14,6 +14,18 @@ import {loadVenueWeatherProfiles,ensureVenueWeatherProfile,validateStoredVenueWe
 import {classifyLiveFailure,confirmLiveLockHeld} from './v8LiveStatus.js';
 import {buildCommittedExhibitionKey} from './exhibitionInputKey.js';
 
+// Cache contents are read once per run. Include only the six current racers'
+// immutable records so newly collected pre-race history can append a new PRE.
+function empiricalReadKey(entries,profiles){
+  const rows=[...entries].sort((a,b)=>Number(a.boat_number)-Number(b.boat_number)).map(entry=>{
+    const registration=String(entry.registration_number??entry.register_number??'').trim();
+    const history=profiles.get(registration)?.empirical_history;
+    return [Number(entry.boat_number),registration,history?.revision||null,history?.records||[]];
+  });
+  if(!rows.some(row=>row[3].length))return 'NO_EMPIRICAL_HISTORY';
+  let hash=2166136261;for(const char of JSON.stringify(rows)){hash^=char.charCodeAt(0);hash=Math.imul(hash,16777619);}
+  return 'HISTORY_'+(hash>>>0).toString(16).padStart(8,'0');
+}
 const hasExhibition=(entries)=>entries.some(e=>['exhibition_time','exhibition_st','exhibition_course'].some(k=>e[k]!=null&&e[k]!==''));
 // Leave room in the shared service-token read quota for exhibition and result collectors.
 const MAX_FORECASTS_PER_RUN=24;
@@ -23,7 +35,7 @@ const FORECAST_INDEX_FIELDS=['id','revision','forecast_key','race_id','race_key'
   'stage','record_mode','deadline','generated_at','created_date','updated_date','input_as_of','quality','exhibition_complete','research_tickets',
   'provenance.recent_lane_snapshot_id','provenance.venue_snapshot_id','provenance.venue_read_snapshot_id',
   'provenance.venue_suji_snapshot_id','provenance.venue_suji_read_snapshot_id',
-  'provenance.venue_weather_snapshot_id','provenance.venue_weather_read_snapshot_id',
+  'provenance.venue_weather_snapshot_id','provenance.venue_weather_read_snapshot_id','provenance.empirical_read_key',
   'final_selection.revision','final_selection.policy_revision','final_selection.stage','final_selection.ticket_count',
   'final_selection.tickets','final_selection.head_boats','final_selection.ranked_tickets.rank',
   'final_selection.ranked_tickets.ticket','final_selection.ranked_tickets.score'];
@@ -56,7 +68,7 @@ async function hydrateBaseline(entity,index,race,budget){
 const compatiblePreviousBaseline=row=>{
   const plan=row.final_selection;
   const compatiblePolicy={'V8_FORECAST_6_FINAL_SELECTION':'V8_RULE_BUY_1','V8_FORECAST_7_HEAD_COVERAGE':'V8_RULE_BUY_2',
-    'V8_FORECAST_8_VENUE_SUJI':'V8_RULE_BUY_3_VENUE_SUJI'}[row.revision];
+    'V8_FORECAST_8_VENUE_SUJI':'V8_RULE_BUY_3_VENUE_SUJI','V8_FORECAST_9_VENUE_WEATHER':'V8_RULE_BUY_4_VENUE_WEATHER'}[row.revision];
   if(!compatiblePolicy||row.record_mode==='REPLAY'||!['DAY_BEFORE','PRE'].includes(row.stage)
     ||plan?.revision!=='V8_FINAL_SELECTION_1'||plan.policy_revision!==compatiblePolicy||plan.stage!==row.stage
     ||!Array.isArray(plan.tickets)||plan.tickets.length<6||plan.tickets.length>12||plan.ticket_count!==plan.tickets.length
@@ -288,6 +300,8 @@ export async function runV8LiveCapture(client,options={}){
         snapshot_available_at:weatherResult.snapshot?.created_date||null}:null;
       summary.venue_weather[weatherResult.profile?'ready':'unavailable']++;
       if(expired()){stopForBudget();break;}
+      const historyReadKey=empiricalReadKey(entries,frameTendencies.profiles);
+      const sameHistorySource=record=>record?.provenance?.empirical_read_key===historyReadKey;
       const sameRecentSource=record=>!!record?.provenance&&Object.hasOwn(record.provenance,'recent_lane_snapshot_id')
         &&record.provenance.recent_lane_snapshot_id===recentSnapshotId;
       const priorStage=records.filter(row=>row.revision===FORECAST_REVISION&&row.stage===stage).sort(chronological).at(-1);
@@ -302,8 +316,9 @@ export async function runV8LiveCapture(client,options={}){
       const sourceLost=!!priorStage&&(!recentSnapshotId&&!!priorStage.provenance?.recent_lane_snapshot_id
         ||!venueSnapshotId&&!!priorStage.provenance?.venue_snapshot_id
         ||!sujiSnapshotId&&!!priorStage.provenance?.venue_suji_snapshot_id
-        ||!weatherSnapshotId&&!!priorStage.provenance?.venue_weather_snapshot_id);
-      if(stage!=='FINAL'&&(sameRecentSource(priorStage)&&sameVenueSource(priorStage)&&sameSujiSource(priorStage)&&sameWeatherSource(priorStage)||sourceLost)){
+        ||!weatherSnapshotId&&!!priorStage.provenance?.venue_weather_snapshot_id
+        ||historyReadKey==='NO_EMPIRICAL_HISTORY'&&priorStage.provenance?.empirical_read_key?.startsWith('HISTORY_'));
+      if(stage!=='FINAL'&&(sameRecentSource(priorStage)&&sameVenueSource(priorStage)&&sameSujiSource(priorStage)&&sameWeatherSource(priorStage)&&sameHistorySource(priorStage)||sourceLost)){
         summary.existing++;pending.delete(race.id);continue;
       }
       const lastFinal=records.filter(r=>r.stage==='FINAL').sort(chronological).at(-1);
@@ -316,7 +331,7 @@ export async function runV8LiveCapture(client,options={}){
       });
       // Throttle only complete, unchanged forecasts. Exhibition corrections and
       // newly completed inputs must reach the existing source-time/cutoff checks now.
-      if(stage==='FINAL'&&lastFinalComplete&&unchangedInputs&&sameRecentSource(lastFinal)&&sameVenueSource(lastFinal)&&sameSujiSource(lastFinal)&&sameWeatherSource(lastFinal)&&Date.now()-lastFinalAt<180000){summary.existing++;pending.delete(race.id);continue;}
+      if(stage==='FINAL'&&lastFinalComplete&&unchangedInputs&&sameRecentSource(lastFinal)&&sameVenueSource(lastFinal)&&sameSujiSource(lastFinal)&&sameWeatherSource(lastFinal)&&sameHistorySource(lastFinal)&&Date.now()-lastFinalAt<180000){summary.existing++;pending.delete(race.id);continue;}
       try{
         racePhase='READ_RACE';
         const fresh=await sr.Race.get(race.id);
@@ -377,6 +392,7 @@ export async function runV8LiveCapture(client,options={}){
           output.record.provenance.exhibition_committed_at=new Date(committedAt).toISOString();
           output.record.input_as_of=new Date(Math.max(utcMs(output.record.input_as_of),committedAt)).toISOString();
         }
+        output.record.provenance.empirical_read_key=historyReadKey;
         output.record.provenance.racer_term_evidence=racerEvidence.provenance;
         output.record.provenance.recent_lane_snapshot_id=recentSnapshotId;
         output.record.provenance.recent_lane_read_status=recentLane.status;

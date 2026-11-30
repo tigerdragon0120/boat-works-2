@@ -30,6 +30,7 @@ const quotes=(value=30)=>({id:'odds',race_id:race.id,captured_at:'2026-11-26T04:
 const final=(overrides={})=>buildRaceForecast({race,entries:finalEntries(),stage:'FINAL',now:finalNow,
   venueProfile:profile(),baseline:baseline(),odds:quotes(),...overrides}).record;
 function modelFixture(scores=[70,40,80,30,20,10]){
+  // No empirical_evidence: this fixture intentionally exercises legacy rules.
   const boats=scores.map((score,index)=>({boat_number:index+1,registration_number:String(4501+index),score,base_score:score,
     active:true,expected_course:index+1,observed_course:index+1,exhibition_st:index===0?.12:.18,exhibition_time:index===0?6.7:6.8}));
   const scenarios=boats.map(boat=>({key:boat.boat_number+'_'+(boat.boat_number===1?'ESCAPE':'MAKURI'),leader:boat.boat_number,
@@ -68,7 +69,7 @@ function threeHeadFixture(){
 
 test('official venue evidence is saved in PRE with role comparisons and provisional 6-12 point selection',()=>{
   const source=profile(),before=structuredClone(source),record=pre({venueProfile:source});
-  assert.equal(FORECAST_REVISION,'V8_FORECAST_9_VENUE_WEATHER');assert.deepEqual(source,before);
+  assert.equal(FORECAST_REVISION,'V8_FORECAST_10_EMPIRICAL_ENTRY');assert.deepEqual(source,before);
   assert.equal(record.venue_evidence.status,'READY');assert.equal(record.venue_evidence.source_basis,'CURRENT_SNAPSHOT');
   assert.equal(record.venue_evidence.profile.sample_size,null);assert.equal(record.venue_evidence.profile.published_at,null);
   assert.equal(record.venue_evidence.inside_favored,true);assert.equal(record.venue_evidence.inside_first_rate,59.2);
@@ -82,30 +83,37 @@ test('official venue evidence is saved in PRE with role comparisons and provisio
   assert.ok(record.final_selection.ranked_tickets.every(row=>row.probability===undefined&&row.expected_value===undefined));
 });
 
-test('scenario venue prior combines first-place frequency and method composition once, preserving the original score',()=>{
+test('empirical scenario venue prior applies course first-place frequency once without multiplying method evidence again',()=>{
   const record=pre(),escape=record.scenarios.find(row=>row.key==='1_ESCAPE'),makuri=record.scenarios.find(row=>row.key==='3_MAKURI');
   assert.equal(escape.venue_evidence.first_rate,59.2);assert.equal(escape.venue_evidence.method_rate,95.4);
-  assert.ok(Math.abs(escape.venue_prior_score-59.2*.954)<.001);
+  assert.equal(escape.venue_prior_score,59.2);
   assert.ok(Math.abs(escape.score-(escape.score_without_venue*.85+escape.venue_prior_score*.15))<.001);
   assert.equal(makuri.venue_evidence.first_rate,12.7);assert.equal(makuri.venue_evidence.method_rate,40.2);
   assert.equal(makuri.venue_evidence.method_basis,'AMONG_COURSE_WINNERS');
-  assert.ok(Math.abs(makuri.venue_prior_score-12.7*.402)<.001);
+  assert.equal(makuri.venue_prior_score,12.7);
+  assert.equal(makuri.venue_evidence.method_applied_in_empirical_ranking,true);
+  assert.equal(makuri.empirical_evidence.venue_method_rate,40.2);
   assert.ok(Math.abs(escape.venue_adjustment-(escape.score-escape.score_without_venue))<.001);
   const firstRole=record.final_selection.role_evidence.find(row=>row.boat_number===1);
   assert.ok(Math.abs(firstRole.first_score-(escape.score_without_venue*.85+59.2*.15))<.001);
   assert.equal(firstRole.scenario_score,escape.score);assert.equal(firstRole.head_prior_basis,'COURSE_FIRST_RATE');
 });
 
-test('a clearly stronger inside head remains alone and a distant outside head still contributes as a follower',()=>{
+test('a close outside head gains no reserved slot when its complete tickets rank below the selected followers',()=>{
   const selection=pre().final_selection,outside=selection.role_evidence.find(row=>row.boat_number===3);
   assert.equal(outside.role,'FOLLOWER_FOCUS');assert.equal(outside.win_eligible,false);assert.equal(outside.reverse_support.length,0);
-  assert.ok(outside.head_score_gap>12);assert.equal(outside.head_selected,false);
-  assert.equal(selection.candidate_count,120);assert.equal(selection.eligible_candidate_count,20);
+  assert.ok(outside.head_score_gap>0&&outside.head_score_gap<12);assert.equal(outside.head_selected,false);
+  assert.equal(selection.candidate_count,120);assert.equal(selection.eligible_candidate_count,120);
   assert.equal(selection.ticket_count,6);assert.deepEqual(selection.head_boats,[1]);
+  assert.equal(selection.tickets[0],'1-3-2');
   assert.ok(selection.tickets.every(ticket=>ticket.startsWith('1-')));
   assert.ok(selection.tickets.some(ticket=>ticket.startsWith('1-3-')));
   assert.ok(selection.tickets.some(ticket=>ticket.endsWith('-3')));
   assert.ok(!selection.tickets.some(ticket=>ticket.startsWith('3-1-')));
+  assert.deepEqual(selection.ranked_tickets.map(row=>row.global_rank),[1,2,3,4,5,6]);
+  assert.ok(selection.ranked_tickets.every(row=>row.selection_basis==='SCORE_RANK'));
+  assert.deepEqual(selection.suji_families,[]);
+  assert.equal(selection.policy.forced_head_slots,false);assert.equal(selection.policy.forced_suji_slots,false);
 });
 
 test('exhibition support explains outside heads without deleting candidates, and exhibition F never counts as a fast start',()=>{
@@ -134,7 +142,7 @@ test('venue role selection follows the observed entry course rather than the boa
   assert.equal(scenarios.find(row=>row.key==='3_ESCAPE').venue_evidence.course,1);
 });
 
-test('final point counts expand only within 6-12 and a broad tied pool remains on hold',()=>{
+test('legacy final point counts expand only within 6-12 and a broad tied pool remains on hold',()=>{
   const tight=pre().final_selection,broad=ranked(modelFixture([70,70,70,70,70,70]));
   assert.equal(tight.ticket_count,6);assert.equal(broad.selection.ticket_count,12);
   assert.ok(broad.selection.nearby_candidate_count>12);
@@ -142,6 +150,25 @@ test('final point counts expand only within 6-12 and a broad tied pool remains o
     complete:true,odds:quotes(),meaningful:true,...broad});
   assert.equal(decision.status,'WATCH');assert.equal(broad.selection.gate_checks.find(row=>row.key==='CONCENTRATION').passed,false);
   assert.equal(broad.selection.policy.max_tickets,12);assert.equal(broad.selection.policy.score_window,4);
+});
+
+test('new empirical selection keeps the highest 12 ranks and holds BUY when more combinations remain equally plausible',()=>{
+  const equal=entries().map(row=>({...row,national_win_rate:6,local_win_rate:6,national_2rate:40,
+    motor_2rate:40,avg_st:.16,section_points:6}));
+  const saved={...pre({entries:equal}),id:'equal-pre',created_date:'2026-11-26T01:00:00.100Z'};
+  const observed=equal.map((row,index)=>({...row,updated_date:'2026-11-26T04:35:00Z',
+    exhibition_course:index+1,exhibition_st:.15,exhibition_time:6.8}));
+  const record=final({entries:observed,baseline:saved}),plan=record.final_selection;
+  assert.equal(record.empirical_evidence.revision,'V8_EMPIRICAL_SCENARIOS_1');
+  assert.equal(plan.candidate_count,120);assert.equal(plan.eligible_candidate_count,120);
+  assert.equal(plan.ticket_count,12);assert.ok(plan.nearby_candidate_count>12);
+  assert.deepEqual(plan.ranked_tickets.map(row=>row.global_rank),[1,2,3,4,5,6,7,8,9,10,11,12]);
+  assert.ok(plan.ranked_tickets.every(row=>row.selection_basis==='SCORE_RANK'));
+  assert.deepEqual(plan.suji_families,[]);assert.equal(plan.policy.min_tickets_per_head,0);
+  assert.equal(plan.policy.forced_head_slots,false);assert.equal(plan.policy.forced_suji_slots,false);
+  assert.equal(record.decision.status,'WATCH');
+  assert.equal(plan.gate_checks.find(row=>row.key==='CONCENTRATION').status,'HOLD');
+  assert.equal(record.decision.price_checked,true,'valid prices alone cannot release the concentration hold');
 });
 
 test('BUY is generated only after PRE, exhibition, venue, concentration and valid whole-set prices all pass',()=>{
@@ -153,7 +180,10 @@ test('BUY is generated only after PRE, exhibition, venue, concentration and vali
   assert.ok(record.decision.composite_odds>1);assert.equal(record.decision.price_checked,true);
   assert.equal(record.decision.valid_until,'2026-11-26T04:44:00.000Z');
   assert.equal(record.decision.expected_value_used,false);assert.equal(record.decision.probability_calibrated,false);
-  assert.equal(record.final_selection.policy.max_head_boats,3);assert.equal(record.final_selection.policy.min_tickets_per_head,2);
+  assert.equal(record.final_selection.policy.max_head_boats,3);assert.equal(record.final_selection.policy.min_tickets_per_head,0);
+  assert.equal(record.final_selection.policy.forced_head_slots,false);assert.equal(record.final_selection.policy.forced_suji_slots,false);
+  assert.ok(record.final_selection.nearby_candidate_count<=12);
+  assert.deepEqual(record.final_selection.ranked_tickets.map(row=>row.global_rank),Array.from({length:record.final_selection.ticket_count},(_,i)=>i+1));
   assert.equal(record.final_selection.policy.head_score_window,12);assert.equal(record.final_selection.policy.head_prior_basis,'COURSE_FIRST_RATE');
 });
 
@@ -162,7 +192,7 @@ test('a strong outside PRE head can be selected without impossible exhibition-su
   const priorEntries=entries().map((row,index)=>({...row,national_win_rate:values[index],local_win_rate:values[index],
     national_2rate:values[index]*8,motor_2rate:values[index]*8,avg_st:.16,section_points:values[index]}));
   const saved={...pre({entries:priorEntries}),id:'outside-top-pre',created_date:'2026-11-26T01:00:00.100Z'};
-  assert.equal(saved.top_scenario_key,'3_MAKURISASHI');assert.deepEqual(saved.final_selection.head_boats,[3]);
+  assert.equal(saved.scenarios.find(row=>row.key===saved.top_scenario_key).leader,3);assert.deepEqual(saved.final_selection.head_boats,[3]);
   assert.equal(saved.final_selection.head_allocations[0].kind,'MAIN');
   assert.equal(saved.final_selection.head_allocations[0].boat_number,3);
   assert.equal(saved.final_selection.role_evidence.find(row=>row.boat_number===3).reverse_support.length,0);
@@ -184,7 +214,7 @@ test('PRE candidate head metadata must match saved tickets, while legacy PRE may
   assert.equal(record.decision.status,'BUY');
 });
 
-test('close 3 and 4 heads retain two tickets each, ranked on all 120 original scores, and three heads can pass BUY',()=>{
+test('legacy close 3 and 4 heads retain two tickets each without changing the saved old scoring rules',()=>{
   const input=threeHeadFixture(),before=structuredClone(input),result=judged(input),plan=result.selection;
   assert.deepEqual(input,before);assert.equal(plan.candidate_count,120);assert.equal(plan.ticket_count,12);
   assert.equal(plan.qualified_head_count,3);assert.equal(plan.covered_head_count,3);assert.equal(plan.coverage_complete,true);
@@ -377,7 +407,7 @@ function sujiFixture(){
   return input;
 }
 
-test('supported escape and sashi alternatives preserve both 1=3 and 1=4 inside 6-12 unique saved tickets',()=>{
+test('legacy escape and sashi rules preserve both 1=3 and 1=4 inside 6-12 unique saved tickets',()=>{
   const result=ranked(sujiFixture()),plan=result.selection;
   assert.ok(validFinalTickets(plan.tickets));
   assert.deepEqual(plan.suji_families.map(row=>row.key),['1=3','1=4']);
@@ -391,7 +421,7 @@ test('supported escape and sashi alternatives preserve both 1=3 and 1=4 inside 6
   assert.equal(sweep.suji_families.length,0,'pure outside sweep must not force inside-survivor reversals');
 });
 
-test('a close complete suji ticket can qualify an outside head beyond the old head-only threshold',()=>{
+test('legacy close complete suji tickets can qualify outside heads beyond their head-only threshold',()=>{
   const input=modelFixture([95,20,45,20,10,5]);
   input.scenarios.forEach(row=>row.score=row.leader===1?80:row.leader===3?65:20);
   input.scenarios[0].beneficiaries=[3,2];

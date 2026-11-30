@@ -3,6 +3,9 @@
   "type": "object",
   "description": "前日・展示前・展示後の展開予想を不変保存。締切前のLIVEと欠落補完のREPLAYを区別し、全レースの段階別検証に利用する。",
   "properties": {
+    "entry_evidence": {"type": "object", "additionalProperties": true},
+    "entry_key": {"type": "string"},
+    "empirical_evidence": {"type": "object", "additionalProperties": true},
     "venue_weather_profile": {
       "type": "object",
       "description": "予想以前に保存した場別90日気象・実進入コース・決まり手の履歴集計。元スナップショットIDと取得時点を固定し、事前・展示後で同じ資料を比較する。"

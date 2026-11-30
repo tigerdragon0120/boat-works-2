@@ -8,12 +8,14 @@ import V8RacerEvidencePanel from './V8RacerEvidencePanel';
 import V8RecentLaneEvidencePanel from './V8RecentLaneEvidencePanel';
 import V8VenueEvidencePanel from './V8VenueEvidencePanel';
 import V8FinalTicketPanel from './V8FinalTicketPanel';
+import V8EntryEvidencePanel from '../liveV7/V8EntryEvidencePanel';
+import V8ScenarioEvidencePanel from './V8ScenarioEvidencePanel';
 import V8DecisionSummary from '@/components/liveV8/V8DecisionSummary';
 import {finalSelectionView, finalSelectionDecision, finalSelectionResultView} from './v8FinalTicketsView';
 import {selectJourneyBaseline} from './v8RacerEvidenceView';
 import {originalTimingSummary, savedSumView, SUM_LABELS, sumModelStatus, sumTimeText} from './v8SumView';
 import {isReplay, latestStudyStage, studyStageLabel, studySettlementIndex} from './v8StudyView';
-import {scenarioViews, scenarioSelectionContext, selectedScenarioView} from './v8ScenarioView';
+import {scenarioViews, scenarioChoiceGroups, scenarioSelectionContext, selectedScenarioView} from './v8ScenarioView';
 import {exhibitionForecastEmptyState} from './v8ExhibitionEmptyState';
 import {BUTTON_CLASS, formatTime, latestStage, timeMs, useClock, useV8Dashboard} from './v8Client';
 
@@ -32,7 +34,7 @@ function ConditionsPanel({forecast}) {
     <div className="mt-3 grid grid-cols-2 gap-2 sm:grid-cols-4">
       {[...fields,{label:'潮位・潮流',value:'未接続'},{label:'1周・周り足・直線タイム',value:originalTimingSummary(forecast)},{label:'SUM評価',value:savedSumView(forecast).label},{label:'展示進入・ST・タイム',value:forecast.stage!=='FINAL'?'事前予想には不使用':completeExhibition?'出走艇を確認済み':'一部未取得・要確認'}].map(field=><div key={field.label} className="rounded-lg bg-slate-50 p-3"><p className="text-[10px] leading-5 text-slate-500">{field.label}</p><p className="mt-1 text-xs font-semibold text-slate-800">{field.value}</p></div>)}
     </div>
-    <p className="mt-2 text-[10px] leading-5 text-slate-500">{conditions.observed_at?`気象の取得 ${formatTime(conditions.observed_at,true)}。`:''}気象・潮位による補正は、現在の展開評価には加えていません。未取得を0として扱いません。</p>
+    <p className="mt-2 text-[10px] leading-5 text-slate-500">{conditions.observed_at?`気象の取得 ${formatTime(conditions.observed_at,true)}。`:''}{forecast.weather_evidence?.applied?'同じ場・気象条件の過去実績による補正を加えています。':'この保存予想では気象条件による補正を適用していません。'}潮位・潮流は未取得です。</p>
     <div className="mt-3 overflow-x-auto">
       <table className="w-full min-w-[900px] text-left text-xs">
         <thead className="text-[10px] text-slate-500"><tr>{['艇・選手','想定進入','展示進入','平均ST','展示ST','展示タイム','1周','周り足','直線','モーター2連率','コース1着率'].map(label=><th scope="col" key={label} className="px-2 py-2 font-semibold">{label}</th>)}</tr></thead>
@@ -64,21 +66,26 @@ function ForecastCard({forecast,verification,selectionMode='',title,subtitle,ste
   },[selection,selectionContext,views]);
   const activeView=selectedScenarioView(views,selection,forecast,selectionMode);
   const active=activeView?.scenario;
+  const choices=scenarioChoiceGroups(views);
+  const choiceButton=view=>{
+    const scenario=view.scenario,chosen=active?.key===scenario.key;
+    return <button type="button" key={scenario.key} onClick={()=>setSelection({context:selectionContext,key:scenario.key})} aria-pressed={chosen} className={`min-w-0 rounded-lg border px-2.5 py-2 text-left transition ${chosen?'border-sky-500 bg-sky-50 ring-1 ring-sky-100':'border-slate-200 bg-white hover:border-sky-300'}`}>
+      <span className="block text-xs font-bold text-slate-800">{scenario.label}</span>
+      <span className="mt-1 block text-[10px] text-slate-500">展開評価 {score(scenario.score) ?? '—'} / 100</span>
+      <span className="mt-1 block text-[10px] font-semibold leading-4 text-sky-800">{view.available?`${view.tickets.length}点 · ${view.sourceLabel}`:view.sourceLabel}</span>
+      {view.result&&<span className={`mt-1 block text-[10px] font-bold ${view.settled&&view.result.hit?'text-emerald-700':'text-slate-600'}`}>{view.resultLabel}</span>}
+    </button>;
+  };
   return <article aria-label={title} className="min-w-0 rounded-2xl border border-slate-200 bg-white p-3 sm:p-4">
     <header className="mb-3 flex items-start gap-3"><span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-sky-100 text-sm font-black text-sky-700">{step}</span><div className="min-w-0"><h4 className="font-bold text-slate-900">{title}</h4><p className="mt-0.5 text-[11px] leading-5 text-slate-500">{forecast?`${studyStageLabel(forecast)} · ${formatTime(forecast.generated_at,true)} 保存`:subtitle}</p>{forecast&&<span className={`mt-1 inline-flex rounded-full px-2 py-0.5 text-[10px] font-semibold ${isReplay(forecast)?'bg-violet-50 text-violet-700':'bg-sky-50 text-sky-700'}`}>{isReplay(forecast)?'事後検証・補完した予想':'締切前に保存'}</span>}</div></header>
     {!forecast?<div className="flex min-h-64 flex-col items-center justify-center rounded-xl border border-dashed border-slate-200 bg-slate-50 px-5 text-center"><span className="mb-3 flex h-10 w-10 items-center justify-center rounded-full bg-white text-xl text-slate-400">○</span><p className="text-sm font-semibold text-slate-600">{empty}</p><p className="mt-2 max-w-xs text-xs leading-6 text-slate-500">{emptyDetail}</p></div>:<>
+      {forecast.entry_evidence&&<div className="mb-3"><V8EntryEvidencePanel evidence={forecast.entry_evidence}/></div>}
       <RaceScenarioDiagram scenario={active} boats={forecast.boats} stage={forecast.stage==='FINAL'&&forecast.racer_evidence?.course_basis==='EXPECTED'?'PRE':forecast.stage}/>
       <p className="mt-3 text-[11px] leading-5 text-slate-600">展開を選ぶと、その展開の買い目と合成オッズに切り替わります。</p>
-      <div role="group" aria-label={`${title}の展開選択`} className="mt-2 grid grid-cols-2 gap-2">{views.map(view=>{
-        const scenario=view.scenario, chosen=active?.key===scenario.key;
-        return <button type="button" key={scenario.key} onClick={()=>setSelection({context:selectionContext,key:scenario.key})} aria-pressed={chosen} className={`min-w-0 rounded-lg border px-2.5 py-2 text-left transition ${chosen?'border-sky-500 bg-sky-50 ring-1 ring-sky-100':'border-slate-200 bg-white hover:border-sky-300'}`}>
-          <span className="block text-xs font-bold text-slate-800">{scenario.label}</span>
-          <span className="mt-1 block text-[10px] text-slate-500">展開評価 {score(scenario.score) ?? '—'} / 100</span>
-          <span className="mt-1 block text-[10px] font-semibold leading-4 text-sky-800">{view.available?`${view.tickets.length}点 · ${view.sourceLabel}`:view.sourceLabel}</span>
-          {view.result&&<span className={`mt-1 block text-[10px] font-bold ${view.settled&&view.result.hit?'text-emerald-700':'text-slate-600'}`}>{view.resultLabel}</span>}
-        </button>;
-      })}</div>
+      <div role="group" aria-label={`${title}の展開選択`} className="mt-2 grid grid-cols-2 gap-2">{choices.primary.map(choiceButton)}</div>
+      {choices.additional.length>0&&<details key={selectionContext} className="mt-3 rounded-lg border border-slate-200 p-3"><summary className="cursor-pointer text-xs font-semibold text-sky-800">ほかの展開を見る（{choices.additional.length}通り）</summary><div role="group" aria-label={`${title}の追加展開選択`} className="mt-3 grid grid-cols-2 gap-2">{choices.additional.map(choiceButton)}</div><p className="mt-2 text-[10px] leading-5 text-slate-500">全{views.length}通りを保存した展開評価順で表示しています。評価点は発生確率ではありません。</p></details>}
       {active&&<div className="mt-3 rounded-lg bg-slate-50 p-3"><p className="text-xs font-semibold leading-6 text-slate-800">{active.reason}</p>{!!active.checkpoints?.length&&<><p className="mt-2 text-[11px] font-bold text-sky-700">{forecast.stage==='FINAL'?'判断の確認項目':'展示で確認すること'}</p><ul className="mt-1 space-y-1 text-[11px] leading-5 text-slate-600">{active.checkpoints.map((text,index)=><li key={index}>・{typeof text==='string'?text:text.label || text.description || '確認項目'}</li>)}</ul></>}</div>}
+      <V8ScenarioEvidencePanel forecast={forecast} scenario={active}/>
       <V8VenueEvidencePanel forecast={forecast} race={race}/>
       <V8RecentLaneEvidencePanel forecast={forecast} scenario={active}/>
       <V8RacerEvidencePanel forecast={forecast} scenario={active}/>

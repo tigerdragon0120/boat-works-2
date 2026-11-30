@@ -179,6 +179,9 @@ test('conditional tickets use second and third place evidence, with legacy saved
     scenarios:[{...scenario,tickets,ticket_revision:'V8_SCENARIO_TICKETS_1',ticket_basis:'FORECAST_SNAPSHOT'}]};
   assert.equal(scenarioTicketView(old,scenario.key).status,'SAVED');
   assert.equal(scenarioTicketView(old,scenario.key).revision,'V8_SCENARIO_TICKETS_1');
-  assert.equal(SCENARIO_TICKET_REVISION,'V8_SCENARIO_TICKETS_2_RACER_PARAMETERS');
+  const current={...old,revision:'V8_FORECAST_10_EMPIRICAL_ENTRY',scenarios:[{
+    ...scenario,tickets,ticket_revision:SCENARIO_TICKET_REVISION,ticket_basis:'FORECAST_SNAPSHOT'}]};
+  assert.equal(scenarioTicketView(current,scenario.key).status,'SAVED');
+  assert.equal(scenarioTicketView(current,scenario.key).revision,SCENARIO_TICKET_REVISION);
   assert.equal(scenarioTicketView({...old,revision:'V8_FORECAST_4_RACER_PARAMETERS',scenarios:[scenario]},scenario.key).status,'UNAVAILABLE');
 });

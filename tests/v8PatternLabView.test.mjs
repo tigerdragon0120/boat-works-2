@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {buildPatternLabView,patternRateText,patternRepairMessage} from '../src/components/liveV7/v8PatternLabView.js';
+import {buildPatternLabView,patternCourseRate,patternMetrics,patternRateText,patternRepairMessage} from '../src/components/liveV7/v8PatternLabView.js';
 
 const OPTIONS={periodStart:'2026-11-01',periodEnd:'2026-11-30',asOf:'2026-11-30T20:00:00Z',detail:'WIND_WAVE'};
 function evidence(index,changes={}){
@@ -36,6 +36,34 @@ test('small condition samples show counts and never present unstable percentages
  assert.equal(group.rates.display_rates,false);assert.equal(patternRateText(group.rates.inside,false),'件数のみ');
  assert.equal(group.rates.inside.count,1);assert.equal(group.rates.inside.denominator,1);
  assert.equal(patternRateText(null,true),'—');
+});
+
+test('all actual courses and all six official methods are reachable with unchanged denominators',()=>{
+ const rows=Array.from({length:40},(_,i)=>evidence(i,i<12?{winner_boat:6,winner_course:1}
+  :i<16?{winner_course:1,winning_method:'抜き'}:i<24?{winner_course:2,winning_method:'差し'}
+  :i<28?{winner_course:2,winning_method:'まくり'}:i<36?{winner_course:5,winning_method:'まくり差し'}
+  :{winner_course:6,winning_method:'恵まれ'}));
+ const {rates}=buildPatternLabView(rows,OPTIONS).patterns[0],overview=patternMetrics(rates);
+ assert.deepEqual(overview.map(row=>row.course),[1,2,3,4,5,6]);
+ assert.equal(overview[0].rate.count,16);assert.equal(rates.scenarios['1_ESCAPE'].count,12);
+ assert.equal(overview[5].rate.count,4); // Boat 6 winning from course 1 never becomes course 6.
+ assert.equal(overview.reduce((sum,row)=>sum+row.rate.count,0),40);
+ const methods=[1,2,3,4,5,6].flatMap(course=>patternMetrics(rates,String(course)));
+ assert.equal(methods.length,36);assert.equal(new Set(methods.map(row=>row.key)).size,36);
+ assert.ok(methods.every(row=>row.rate.denominator===40));
+ assert.equal(methods.find(row=>row.key==='2_SASHI').rate.rate,.2);
+ assert.equal(methods.find(row=>row.key==='2_MAKURI').rate.rate,.1);
+ assert.equal(methods.find(row=>row.key==='5_MAKURISASHI').rate.rate,.2);
+ assert.equal(patternRateText(patternCourseRate(rates,2),true),'30.0%');
+});
+
+test('missing methods cannot produce an apparently complete course win frequency',()=>{
+ const {rates}=buildPatternLabView([evidence(1)],OPTIONS).patterns[0];
+ const incomplete=structuredClone(rates);delete incomplete.scenarios['2_SASHI'];
+ assert.equal(patternCourseRate(incomplete,2),null);
+ assert.equal(patternMetrics(incomplete,2).find(row=>row.key==='2_SASHI').rate,null);
+ assert.equal(patternCourseRate(rates,7),null);
+ assert.equal(patternRateText(patternCourseRate(rates,2),rates.display_rates),'件数のみ');
 });
 
 test('calm 0m needs no direction and is not treated as missing weather',()=>{

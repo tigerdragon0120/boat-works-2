@@ -1,6 +1,7 @@
 import {buildVenueWeatherProfile,venueWeatherRates} from '../../../base44/shared/v8VenueWeather.js';
 
 export const VENUE_NAMES={'01':'桐生','02':'戸田','03':'江戸川','04':'平和島','05':'多摩川','06':'浜名湖','07':'蒲郡','08':'常滑','09':'津','10':'三国','11':'びわこ','12':'住之江','13':'尼崎','14':'鳴門','15':'丸亀','16':'児島','17':'宮島','18':'徳山','19':'下関','20':'若松','21':'芦屋','22':'福岡','23':'唐津','24':'大村'};
+export const PATTERN_METHODS=[['ESCAPE','逃げ'],['SASHI','差し'],['MAKURI','まくり'],['MAKURISASHI','まくり差し'],['NUKI','抜き'],['MEGUMARE','恵まれ']];
 const ms=value=>typeof value==='string'?Date.parse(/(?:Z|[+-]\d{2}:?\d{2})$/.test(value)?value:value+'Z'):NaN;
 const lane=value=>Number.isInteger(value)&&value>=1&&value<=6;
 const dateLabel=value=>value?.replaceAll('-','/');
@@ -48,6 +49,26 @@ function playerStats(records,asOf,basis){
 export function patternRateText(rate,displayRates){
  if(!rate||!Number.isFinite(rate.rate)||!Number.isInteger(rate.denominator)||rate.denominator<=0)return '—';
  return displayRates?(100*rate.rate).toFixed(1)+'%':'件数のみ';
+}
+
+// Every method keeps the same all-race denominator. Summing these mutually
+// exclusive outcomes gives a course win frequency, not a boat-number rate.
+export function patternCourseRate(rates,course){
+ const position=Number(course),n=rates?.sample_size;
+ if(!lane(position)||!Number.isInteger(n)||n<=0)return null;
+ const methods=PATTERN_METHODS.map(([key])=>rates.scenarios?.[`${position}_${key}`]);
+ if(methods.some(row=>!row||!Number.isInteger(row.count)||row.count<0||row.denominator!==n))return null;
+ const count=methods.reduce((sum,row)=>sum+row.count,0);
+ return count<=n?{count,denominator:n,rate:count/n}:null;
+}
+
+export function patternMetrics(rates,selectedCourse='ALL'){
+ const course=Number(selectedCourse);
+ if(!lane(course))return [1,2,3,4,5,6].map(position=>({
+  key:`${position}_WIN`,label:`${position}コース1着`,course:position,method:null,rate:patternCourseRate(rates,position)
+ }));
+ return PATTERN_METHODS.map(([method,label])=>({key:`${course}_${method}`,label:`${course}コース${label}`,
+  course,method,rate:rates?.scenarios?.[`${course}_${method}`]||null}));
 }
 
 export function buildPatternLabView(records,{venue='ALL',model='ALL',periodStart,periodEnd,asOf,detail='WIND_WAVE',playerBasis='COURSE'}={}){

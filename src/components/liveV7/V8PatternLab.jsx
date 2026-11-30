@@ -3,9 +3,8 @@ import {base44} from '@/api/base44Client';
 import {useAuth} from '@/lib/AuthContext';
 import {jstDate} from '@/lib/v7Verification';
 import {readResearchRows} from './v8ResearchPagination.js';
-import {buildPatternLabView,patternRateText,patternRepairMessage,VENUE_NAMES} from './v8PatternLabView.js';
+import {buildPatternLabView,patternCourseRate,patternMetrics,patternRateText,patternRepairMessage,VENUE_NAMES} from './v8PatternLabView.js';
 
-const METRICS=[['inside','1コース1着'],['1_ESCAPE','1コース逃げ'],['3_MAKURI','3コースまくり'],['3_MAKURISASHI','3コースまくり差し'],['4_MAKURI','4コースまくり'],['4_MAKURISASHI','4コースまくり差し']];
 const SELECT='min-h-10 max-w-full rounded-lg border bg-white px-2';
 const pct=(wins,n)=>n?(100*wins/n).toFixed(1)+'%':'—';
 export default function V8PatternLab(){
@@ -13,6 +12,7 @@ export default function V8PatternLab(){
  const [records,setRecords]=useState(null),[error,setError]=useState(null),[loading,setLoading]=useState(false);
  const [venue,setVenue]=useState('ALL'),[model,setModel]=useState('ALL'),[view,setView]=useState('weather');
  const [days,setDays]=useState(30),[detail,setDetail]=useState('WIND_WAVE'),[playerBasis,setPlayerBasis]=useState('COURSE');
+ const [selectedCourse,setSelectedCourse]=useState('ALL');
  const [readProgress,setReadProgress]=useState(null),[loadedAt,setLoadedAt]=useState(null),requestId=useRef(0);
  const [repairing,setRepairing]=useState(false),[repairMessage,setRepairMessage]=useState(null);
  const period={start:jstDate(-(days-1)),end:jstDate(0)};
@@ -62,6 +62,7 @@ export default function V8PatternLab(){
    <label className="text-sm">分析 <select className={SELECT} value={view} onChange={e=>setView(e.target.value)}><option value="weather">場×気象×展開</option><option value="racer">選手別</option></select></label>
    {view==='weather'?<label className="text-sm">条件 <select className={SELECT} value={detail} onChange={e=>setDetail(e.target.value)}><option value="WIND_WAVE">風向・風速・波高</option><option value="WIND">風向・風速</option></select></label>
     :<label className="text-sm">区分 <select className={SELECT} value={playerBasis} onChange={e=>setPlayerBasis(e.target.value)}><option value="COURSE">実進入コース</option><option value="BOAT">枠番</option></select></label>}
+   {view==='weather'&&<label className="text-sm">勝ち方 <select className={SELECT} value={selectedCourse} onChange={e=>setSelectedCourse(e.target.value)}><option value="ALL">全コースの1着</option>{[1,2,3,4,5,6].map(course=><option key={course} value={course}>{course}コースの決まり手</option>)}</select></label>}
   </div>
   <p className="text-xs text-slate-500">対象 {period.start.replaceAll('-','/')}〜{period.end.replaceAll('-','/')}。当日分を含む保存済みの確定結果です。予想の履歴集計は対象レースの前日までに限定します。</p>
   {error&&<p role="alert" className="rounded-lg bg-rose-50 p-3 text-sm text-rose-800">{error}</p>}
@@ -79,12 +80,15 @@ export default function V8PatternLab(){
    </div>}
    {view==='weather'?<>
     <p className="text-xs leading-5 text-slate-600">分母は、同じ気象条件で実進入と決まり手まで確認できた全レースです。30走未満は件数のみ表示します。波高が未取得の記録は「風向・風速」で確認できます。</p>
+    <p className="text-xs leading-5 text-slate-600">{selectedCourse==='ALL'?'実進入の1〜6コースを比較します。各カードから、そのコースの差し・まくり・まくり差しなどの内訳を確認できます。1コース1着には、逃げ以外の決まり手も含みます。':'公式の決まり手6種類を、同じ気象条件の全レースに対する割合で表示します。直まくりの細分類は取得していないため、公式記録の「まくり」として集計します。'}</p>
+    {selectedCourse!=='ALL'&&<button type="button" onClick={()=>setSelectedCourse('ALL')} className="min-h-10 rounded-lg border border-sky-200 px-3 text-xs font-semibold text-sky-800">全コースの1着に戻る</button>}
     <div className="space-y-3">{data.patterns.map(group=><article key={group.key} className="rounded-xl border border-slate-200 p-3 sm:p-4">
      <div className="flex flex-wrap items-start justify-between gap-2"><h3 className="text-sm font-bold text-slate-900">{group.label}</h3><span className={`rounded-full px-2 py-1 text-xs font-semibold ${group.rates.display_rates?'bg-sky-50 text-sky-800':'bg-amber-50 text-amber-800'}`}>{group.sampleSize}走{group.rates.display_rates?'':'・標本不足'}</span></div>
      <p className="mt-1 text-[11px] text-slate-500">{group.periodLabel}</p>
-     <div className="mt-3 grid grid-cols-2 gap-2 lg:grid-cols-3">{METRICS.map(([key,label])=>{
-      const rate=key==='inside'?group.rates.inside:group.rates.scenarios[key];
-      return <div key={key} className="rounded-lg bg-slate-50 p-2.5"><p className="text-[11px] text-slate-600">{label}</p><p className="mt-1 text-lg font-black text-slate-900">{patternRateText(rate,group.rates.display_rates)}</p><p className="text-[11px] text-slate-500">{rate?.count??0} / {rate?.denominator??group.sampleSize}走</p></div>;
+     {selectedCourse!=='ALL'&&<p className="mt-2 text-xs font-semibold text-sky-900">{selectedCourse}コースの1着合計：{patternRateText(patternCourseRate(group.rates,selectedCourse),group.rates.display_rates)}（{patternCourseRate(group.rates,selectedCourse)?.count??'—'} / {group.sampleSize}走）</p>}
+     <div className="mt-3 grid grid-cols-2 gap-2 lg:grid-cols-3">{patternMetrics(group.rates,selectedCourse).map(({key,label,rate,course})=>{
+      const content=<><p className="text-[11px] text-slate-600">{label}</p><p className="mt-1 text-lg font-black text-slate-900">{patternRateText(rate,group.rates.display_rates)}</p><p className="text-[11px] text-slate-500">{rate?.count??'—'} / {rate?.denominator??group.sampleSize}走</p></>;
+      return selectedCourse==='ALL'?<button type="button" key={key} onClick={()=>setSelectedCourse(String(course))} className="min-h-24 rounded-lg border border-transparent bg-slate-50 p-2.5 text-left hover:border-sky-300 focus-visible:outline-sky-500">{content}<p className="mt-1 text-[11px] font-semibold text-sky-700">勝ち方を見る</p></button>:<div key={key} className="rounded-lg bg-slate-50 p-2.5">{content}</div>;
      })}</div>
      {group.directionNote&&<p className="mt-2 text-[11px] leading-5 text-slate-500">{group.directionNote}</p>}
     </article>)}</div>

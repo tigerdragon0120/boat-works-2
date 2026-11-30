@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {scenarioViews,scenarioSelectionContext,selectedScenarioView} from '../src/components/liveV8/v8ScenarioView.js';
+import {scenarioViews,scenarioChoiceGroups,scenarioSelectionContext,selectedScenarioView} from '../src/components/liveV8/v8ScenarioView.js';
 import {buildTicketOdds} from '../src/components/liveV8/v8TicketOdds.js';
 import {buildScenarioTickets,SCENARIO_TICKET_REVISION,SCENARIO_TICKET_BASIS} from '../base44/shared/v8ScenarioTickets.js';
 
@@ -35,6 +35,23 @@ test('six scenario choices expose their own ticket sets and distinguish saved fr
     }
     assert.equal(JSON.stringify(row),before);
   }
+});
+
+test('new empirical forecasts expose every saved scenario while legacy records retain six choices',()=>{
+ const row=forecast();
+ const extra=[[2,'SASHI'],[2,'MAKURI'],[4,'SASHI'],[4,'MAKURI'],[4,'MAKURISASHI'],[5,'SASHI'],[6,'SASHI'],[6,'MAKURI'],[6,'MAKURISASHI']]
+  .map(([leader,method])=>({key:`${leader}_${method}`,leader,method,label:`${leader}号艇 ${method}`,beneficiaries:[1,3,4]}));
+ for(const scenario of extra)Object.assign(scenario,{tickets:buildScenarioTickets({scenario,boats:row.boats,stage:row.stage,exhibitionComplete:true}),ticket_revision:SCENARIO_TICKET_REVISION,ticket_basis:SCENARIO_TICKET_BASIS});
+ row.scenarios.push(...extra);
+ assert.equal(scenarioViews(row).length,6);
+ row.empirical_evidence={revision:'V8_EMPIRICAL_SCENARIOS_1'};
+ const before=structuredClone(row),views=scenarioViews(row),groups=scenarioChoiceGroups(views);
+ assert.equal(views.length,15);assert.equal(groups.primary.length,6);assert.equal(groups.additional.length,9);
+ assert.equal(selectedScenarioView(views,{context:scenarioSelectionContext(row),key:'2_SASHI'},row).scenario.key,'2_SASHI');
+ assert.equal(selectedScenarioView(views,{context:scenarioSelectionContext(row),key:'6_MAKURISASHI'},row).tickets.length,8);
+ assert.deepEqual(row,before);
+ row.scenarios.push({...row.scenarios[0]});
+ assert.equal(scenarioViews(row).length,15);
 });
 
 test('selecting a different leader or attack method changes the displayed tickets and prices from the same quote snapshot',()=>{

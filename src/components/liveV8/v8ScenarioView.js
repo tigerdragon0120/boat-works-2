@@ -4,14 +4,16 @@ import {deriveScenarioVerification} from '../../../base44/shared/v8ScenarioSettl
 const finite = value => typeof value === 'number' && Number.isFinite(value);
 const sameTickets = (a, b) => Array.isArray(a) && Array.isArray(b) && a.length === b.length
   && new Set(a).size === a.length && new Set(b).size === b.length && a.every(ticket => b.includes(ticket));
+export const hasEmpiricalScenarios = forecast => forecast?.empirical_evidence?.revision === 'V8_EMPIRICAL_SCENARIOS_1';
 
 // Only the selected forecast's frozen scenarios and its matching verification
 // are used. Switching a card never fetches inputs or changes the saved forecast.
 export function scenarioViews(forecast, verification) {
   if (!forecast) return [];
   const scenarios = Array.isArray(forecast.scenarios) ? forecast.scenarios : [];
-  const unique = scenarios.filter((scenario, index) => typeof scenario?.key === 'string'
-    && scenarios.findIndex(row => row?.key === scenario.key) === index).slice(0, 6);
+  const savedUnique = scenarios.filter((scenario, index) => typeof scenario?.key === 'string'
+    && scenarios.findIndex(row => row?.key === scenario.key) === index);
+  const unique = hasEmpiricalScenarios(forecast) ? savedUnique : savedUnique.slice(0, 6);
   const results = verification?.forecast_id === forecast.id
     ? deriveScenarioVerification(forecast, verification) : [];
   return unique.map(scenario => {
@@ -35,6 +37,11 @@ export function scenarioViews(forecast, verification) {
     return {scenario, tickets, ticketView, sourceLabel, available, saved, reconstructed,
       reference, result: settled || excluded ? result : null, settled, excluded, resultLabel};
   });
+}
+
+export function scenarioChoiceGroups(views) {
+  const choices = Array.isArray(views) ? views : [];
+  return {primary: choices.slice(0, 6), additional: choices.slice(6)};
 }
 
 export const scenarioSelectionContext = (forecast, mode = '') => forecast

@@ -3,16 +3,17 @@
 // This module is pure and portable between Node and Deno.
 import {buildSumEvidence, selectedSumModel} from './v8SumTheory.js';
 import {rankScenarioTicketCandidates, SCENARIO_TICKET_REVISION, SCENARIO_TICKET_BASIS} from './v8ScenarioTickets.js';
-import {buildRacerParameters, parameterBoatFields, racerScenarioEvidence} from './v8RacerParameters.js';
+import {buildRacerParameters, parameterBoatFields} from './v8RacerParameters.js';
+import {buildEntryModel,applyEntryHypothesis} from './v8EntryModel.js';
+import {buildEmpiricalEvidence,attachEmpiricalBoatEvidence,buildEmpiricalScenarios} from './v8EmpiricalScenarios.js';
 import {buildRecentLaneEvidence,recentLaneEvidenceKey,RECENT_LANE_PRIOR_STRENGTH} from './v8RecentLaneEvidence.js';
 import {buildVenueEvidence,venueEvidenceKey,applyVenueToScenarios,buildFinalTicketSelection,decideFinalSelection,
   FINAL_SELECTION_REVISION,FINAL_BUY_POLICY_REVISION} from './v8FinalTickets.js';
 import {validateVenueWeatherProfile,compactVenueWeatherProfile,matchVenueWeather,applyVenueWeatherToScenarios} from './v8VenueWeather.js';
-export const FORECAST_REVISION = 'V8_FORECAST_9_VENUE_WEATHER';
+export const FORECAST_REVISION = 'V8_FORECAST_10_EMPIRICAL_ENTRY';
 export const FINAL_ODDS_MAX_AGE_MS = 5 * 60 * 1000;
 const CUTOFF_MS = 60000;
 const STAGES = ['DAY_BEFORE', 'PRE', 'FINAL'];
-const METHODS = { ESCAPE: '逃げ', SASHI: '差し', MAKURI: 'まくり', MAKURISASHI: 'まくり差し' };
 const clamp = (value, low = 0, high = 100) => Math.max(low, Math.min(high, value));
 const round = value => value == null ? null : Math.round(value * 1000) / 1000;
 const finite = value => typeof value === 'number' && Number.isFinite(value);
@@ -95,7 +96,7 @@ function normalizeBoat(entry, race, stage) {
     player_class: first(entry.player_class, entry.grade_class),
     active: !absent,
     expected_course: expected,
-    expected_course_basis: validCourse(first(entry.expected_entry_course, entry.entry_course)) ? 'SOURCE_EXPECTATION' : 'FRAME_ORDER_ASSUMPTION',
+    expected_course_basis: entry.expected_entry_course_basis || (validCourse(first(entry.expected_entry_course, entry.entry_course)) ? 'SOURCE_EXPECTATION' : 'FRAME_ORDER_ASSUMPTION'),
     observed_course: observed,
     national_win_rate: bounded(entry.national_win_rate, 0, 10),
     local_win_rate: bounded(entry.local_win_rate, 0, 10),
@@ -246,66 +247,6 @@ function scoreBoats(boats, stage, sumEvidence, recentEvidence) {
     }),
   };
 }
-function buildScenarios(boats, complete) {
-  const ordered = [...boats].sort((a, b) => {
-    const courseA = complete ? a.observed_course : a.expected_course;
-    const courseB = complete ? b.observed_course : b.expected_course;
-    return courseA - courseB;
-  });
-  const inside = ordered[0];
-  const startOf = boat => {
-    if (complete && finite(boat.exhibition_st)) return boat.exhibition_flying ? null : boat.exhibition_st;
-    return finite(boat.racer_parameters?.effective_avg_st)
-      ? boat.racer_parameters.effective_avg_st : boat.avg_st;
-  };
-  const startEdge = (boat, target) => {
-    const mine = startOf(boat), theirs = startOf(target);
-    return mine == null || theirs == null ? 0 : clamp((theirs - mine) * 120, -12, 12);
-  };
-  const followers = (leader, method) => {
-    const leadIndex = ordered.findIndex(boat => boat.boat_number === leader.boat_number);
-    const preferred = method === 'MAKURI' ? ordered.slice(leadIndex + 1)
-      : method === 'MAKURISASHI' ? [inside, ...ordered.slice(leadIndex + 1)] : [];
-    return [...new Set([...preferred, ...[...ordered].sort((a, b) => b.score - a.score)]
-      .map(boat => boat.boat_number).filter(boat => boat !== leader.boat_number))].slice(0, 3);
-  };
-  const out = [];
-  const push = (boat, method, score, explanation) => {
-    out.push({
-      key: boat.boat_number + '_' + method, label: boat.boat_number + '号艇 ' + METHODS[method],
-      leader: boat.boat_number, method, score: round(clamp(score)),
-      score_type: 'UNCALIBRATED_SCENARIO_SCORE',
-      reason: explanation,
-      racer_evidence: racerScenarioEvidence(boat),
-      checkpoints: [
-        '想定進入を展示進入と照合する',
-        boat.boat_number + '号艇の展示タイムと周辺艇との差を確認する',
-        boat.boat_number + '号艇の展示ST・F/Lを確認し、本番STとは区別する',
-      ],
-      beneficiaries: followers(boat, method),
-    });
-  };
-  const nearest = ordered[1];
-  push(inside, 'ESCAPE', inside.score + 10 - Math.max(0, startEdge(nearest, inside)) * .7,
-    inside.boat_number + '号艇が内側から先行する仮説。選手・モーター・節間評価と内側のスタート差を参考にする');
-  ordered.slice(1).forEach((boat, index) => {
-    const course = complete ? boat.observed_course : boat.expected_course;
-    const weakness = (100 - inside.score) * .08;
-    const edge = startEdge(boat, ordered[index]);
-    if ([2, 3, 4, 6].includes(course)) {
-      push(boat, 'SASHI', boat.score + weakness - 7 - (course - 2) * 3,
-        boat.boat_number + (course >= 4 ? '号艇が攻めの内側を差す仮説（二番差しを含む）。先行艇の残りと進路を比較する'
-          : '号艇が先行艇の内を狙う仮説。先行艇が残る組み合わせも比較する'));
-    }
-    push(boat, 'MAKURI', boat.score + weakness + edge - 7 - (course - 2) * 4,
-      boat.boat_number + '号艇が外から攻める仮説。内側とのスタート差と伸びの裏付けを確認する');
-    if (course >= 3) {
-      push(boat, 'MAKURISASHI', boat.score + weakness + Math.max(0, edge) * .4 - 5 - (course - 2) * 3,
-        boat.boat_number + '号艇が攻めの間隙を狙う仮説。内艇の残りと外側の追走を比較する');
-    }
-  });
-  return out.sort((a, b) => b.score - a.score || a.key.localeCompare(b.key));
-}
 function candidateTicketRankings({boats, scenarios, stage, exhibitionComplete, venueSujiProfile = null, venueProfile = null}) {
   if (!scenarios.length) return [];
   const byTicket = new Map();
@@ -327,7 +268,7 @@ function useBaseline(baseline, race, now, replay = false) {
   if (!baseline?.id || !['DAY_BEFORE', 'PRE'].includes(baseline.stage) || baseline.race_key !== race.race_key
     || baseline.race_id !== race.id || baseline.race_date !== race.race_date) return null;
   const generated = forecastTime(baseline.generated_at), created = forecastTime(baseline.created_date);
-  if (generated == null || created == null || generated > now || created > now) return null;
+  if (generated == null || created == null || created < generated || generated > now || created > now) return null;
   if (replay && baseline.record_mode === 'REPLAY') {
     return baseline.stage === 'PRE' && baseline.provenance?.reconstruction === true
       && baseline.provenance?.result_excluded === true && Array.isArray(baseline.boats)
@@ -470,7 +411,6 @@ function buildForecast({ race, entries = [], stage, now: nowText, baseline = nul
   if (sorted.some(entry => sourceTime(entry) == null || sourceTime(entry) > now)) return { ok: false, reason: 'ENTRY_SOURCE_TIME_INVALID' };
   if (stage === 'PRE' && (race.exhibition_ready === true || sorted.some(hasExhibition))) return { ok: false, reason: 'EXHIBITION_ALREADY_AVAILABLE' };
   let rawBoats = sorted.map(entry => normalizeBoat(entry, race, stage));
-  if (new Set(rawBoats.map(boat => boat.expected_course)).size !== 6) return { ok: false, reason: 'EXPECTED_COURSE_CONFLICT' };
   const missing = [];
   const active = rawBoats.filter(boat => boat.active);
   const participating = replay ? active : rawBoats;
@@ -480,9 +420,17 @@ function buildForecast({ race, entries = [], stage, now: nowText, baseline = nul
       && boat.observed_course != null && (replay || !boat.exhibition_late))
     && new Set(participating.map(boat => boat.observed_course)).size === participating.length;
   const savedBaseline = useBaseline(baseline, race, now, replay);
-  const racerEvidence = buildRacerParameters({race,entries:sorted,stage,now:nowText,baseline:savedBaseline,
+  const entryEvidence=buildEntryModel({race,entries:sorted,stage,now:nowText,baseline:savedBaseline,exhibitionComplete:complete,replay});
+  const expectedEntries=applyEntryHypothesis(sorted,{...entryEvidence,
+    selected_order:complete?(entryEvidence.prior_order||entryEvidence.selected_order):entryEvidence.selected_order});
+  rawBoats=expectedEntries.map(entry=>normalizeBoat(entry,race,stage));
+  if (new Set(rawBoats.map(boat => boat.expected_course)).size !== 6) return { ok: false, reason: 'EXPECTED_COURSE_CONFLICT' };
+  const entryKey=entryEvidence.boats?.some(row=>row.sample_size>0)||entryEvidence.selected_order?.some((number,index)=>number!==index+1)
+    ?fingerprint({revision:entryEvidence.revision,basis:entryEvidence.basis,order:entryEvidence.prior_order||entryEvidence.selected_order,
+      boats:entryEvidence.boats,hypotheses:entryEvidence.hypotheses}):null;
+  const racerEvidence = buildRacerParameters({race,entries:expectedEntries,stage,now:nowText,baseline:savedBaseline,
     exhibitionComplete:complete,replay});
-  const recentEvidence=buildRecentLaneEvidence({race,entries:sorted,stage,now:nowText,baseline:savedBaseline,
+  const recentEvidence=buildRecentLaneEvidence({race,entries:expectedEntries,stage,now:nowText,baseline:savedBaseline,
     exhibitionComplete:complete,replay});
   const venueEvidence=buildVenueEvidence({race,venueProfile,venueSujiProfile,stage,now:nowText,baseline:savedBaseline,exhibitionComplete:complete,replay});
   const weatherProfile=weatherProfileEvidence(venueWeatherProfile,savedBaseline,race,stage,nowText,replay);
@@ -496,7 +444,7 @@ function buildForecast({ race, entries = [], stage, now: nowText, baseline = nul
     ...(replay?{status:'REPLAY_EXCLUDED',applied:false}:{})};
   rawBoats=rawBoats.map((boat,index)=>{
     const parameters=racerEvidence.boats[index],selected=complete?boat.observed_course:boat.expected_course;
-    const legacyCourse=courseRecord(sorted[index],selected);
+    const legacyCourse=courseRecord(expectedEntries[index],selected);
     const profileCourse=parameters.profile_valid?parameters.raw:null;
     const startScore=parameters.scoring.start_score??(finite(boat.avg_st)?clamp((.3-boat.avg_st)/.3*100):null);
     return {...boat,...parameterBoatFields(parameters),
@@ -511,13 +459,16 @@ function buildForecast({ race, entries = [], stage, now: nowText, baseline = nul
   }
   const sum = buildSumEvidence({race, boats: rawBoats, originalExhibition, stage, now: nowText, replay});
   const evaluated = scoreBoats(replay ? rawBoats.filter(boat=>boat.active) : rawBoats, stage, sum.evidence,recentEvidence);
-  const allEvaluated = replay ? rawBoats.map(boat => evaluated.boats.find(row => row.boat_number === boat.boat_number)
+  let allEvaluated = replay ? rawBoats.map(boat => evaluated.boats.find(row => row.boat_number === boat.boat_number)
     || { ...boat, base_score: null, score: null, exhibition_speed_score: null, exhibition_start_score: null }) : evaluated.boats;
   if (!evaluated.meaningful) missing.push('SCORING_INPUTS_INSUFFICIENT');
   const enoughBoats = replay ? active.length >= 3 : active.length === 6;
+  const empiricalEvidence=buildEmpiricalEvidence({race,entries:expectedEntries,boats:allEvaluated,stage,now:nowText,
+    baseline:savedBaseline,replay,complete});
+  allEvaluated=attachEmpiricalBoatEvidence(allEvaluated,empiricalEvidence);
   sum.evidence.used_for_scoring = stage === 'FINAL' && sum.evidence.status === 'READY' && evaluated.meaningful && enoughBoats;
   if (stage === 'FINAL' && sum.evidence.status !== 'READY') missing.push('SUM_NOT_APPLIED');
-  const venueScenarios=evaluated.meaningful&&enoughBoats?applyVenueToScenarios({scenarios:buildScenarios(evaluated.boats,complete),
+  const venueScenarios=evaluated.meaningful&&enoughBoats?applyVenueToScenarios({scenarios:buildEmpiricalScenarios({boats:allEvaluated,evidence:empiricalEvidence,venueProfile:venueEvidence.profile,complete}),
     boats:allEvaluated,venueEvidence,stage,exhibitionComplete:complete}):[];
   const scenarios = applyVenueWeatherToScenarios({scenarios:venueScenarios,boats:allEvaluated,
     evidence:weatherEvidence,stage,exhibitionComplete:complete}).map(scenario => {
@@ -537,6 +488,12 @@ function buildForecast({ race, entries = [], stage, now: nowText, baseline = nul
   });
   weatherEvidence.applied=scenarios.some(row=>row.weather_evidence?.applied===true);
   const comparison = compare(savedBaseline, allEvaluated, scenarios, complete, stage);
+  comparison.entry_model_changed=!!savedBaseline&&savedBaseline.entry_evidence?.revision!==entryEvidence.revision;
+  comparison.empirical_history_changed=empiricalEvidence.history_changed;
+  if(savedBaseline&&empiricalEvidence.history_changed){
+    comparison.non_exhibition_inputs_changed=true;
+    comparison.changes.push('選手の進入・決まり手履歴を追加しています。履歴の追加と展示による変化を分けて記録します');
+  }
   comparison.weather_history_changed=weatherProfile.history_changed;
   comparison.weather_changes=scenarios.map(row=>({scenario_id:row.key,label:row.label,
     baseline_score:savedBaseline?.scenarios?.find(old=>old.key===row.key)?.score??null,
@@ -554,7 +511,7 @@ function buildForecast({ race, entries = [], stage, now: nowText, baseline = nul
   comparison.venue_suji_inputs_changed=sujiChanged;
   comparison.model_revision_changed=modelChanged;
   comparison.non_exhibition_global_changes=[...(venueChanged?['venue_profile']:[]),...(sujiChanged?['venue_suji_profile']:[]),
-    ...(weatherProfile.history_changed?['venue_weather_profile']:[]),...(modelChanged?['model_revision']:[])];
+    ...(weatherProfile.history_changed?['venue_weather_profile']:[]),...(modelChanged?['model_revision']:[]),...(empiricalEvidence.history_changed?['empirical_history']:[])];
   if(savedBaseline){
     if(weatherProfile.history_changed){
       comparison.non_exhibition_inputs_changed=true;
@@ -612,7 +569,7 @@ function buildForecast({ race, entries = [], stage, now: nowText, baseline = nul
   const researchTickets = researchTicketRankings.map(row=>row.ticket);
   const finalSelection=buildFinalTicketSelection({boats:allEvaluated,scenarios,venueEvidence,stage,exhibitionComplete:complete,replay});
   const decision=decideFinalSelection({race,stage,now,baseline:savedBaseline,comparison,complete,odds,
-    meaningful:evaluated.meaningful,boats:allEvaluated,selection:finalSelection,replay});
+    meaningful:evaluated.meaningful,boats:allEvaluated,selection:finalSelection,replay,entryEvidence});
   const conditions = conditionsSnapshot(race, weatherEvidence.current_weather&&!replay?weather:null, stage, now, missing);
   conditions.used_for_scoring=weatherEvidence.applied;
   if(stage==='FINAL'&&weatherEvidence.status!=='READY')missing.push('VENUE_WEATHER_'+weatherEvidence.status);
@@ -624,6 +581,8 @@ function buildForecast({ race, entries = [], stage, now: nowText, baseline = nul
     forecastTime(venueEvidence.suji.profile?.available_at)||0,forecastTime(venueEvidence.suji.snapshot_available_at)||0,
     forecastTime(weatherProfile.value?.profile?.available_at)||0,forecastTime(weatherProfile.value?.snapshot_available_at)||0,
     ...recentEvidence.boats.map(row=>forecastTime(row.available_at)||0),
+    ...entryEvidence.boats.map(row=>forecastTime(row.source_available_at)||0),
+    ...empiricalEvidence.boats.map(row=>forecastTime(row.latest_source_at)||0),
     ...racerEvidence.boats.flatMap(row=>[forecastTime(row.profile?.source?.available_at)||0,
       forecastTime(row.frame_tendencies?.latest_source_at||row.frame_tendencies?.as_of)||0]));
   const priorIdentity = stage === 'FINAL' ? savedBaseline?.id || null : null;
@@ -636,7 +595,7 @@ function buildForecast({ race, entries = [], stage, now: nowText, baseline = nul
   const contentHash = fingerprint({ boats: allEvaluated, baseline_id: priorIdentity,
     odds_id: stage === 'FINAL' ? decision.odds_snapshot_id || null : null,
     odds: decision.odds, decision, conditions, sum_evidence: sum.evidence, original_exhibition: sum.original_exhibition,
-    racer_evidence:racerHashEvidence,
+    racer_evidence:racerHashEvidence,entry_key:entryKey,empirical_key:empiricalEvidence.source_key,
     venue_evidence:venueEvidence,venue_weather_profile:weatherProfile.value,weather_evidence:weatherEvidence,final_selection:finalSelection,
     recent_lane_evidence:Object.fromEntries(Object.entries(recentEvidence).filter(([key])=>key!=='as_of')),
     scenario_tickets:scenarios.map(scenario => ({key:scenario.key,tickets:scenario.tickets,
@@ -646,7 +605,7 @@ function buildForecast({ race, entries = [], stage, now: nowText, baseline = nul
   const venueKey=venueEvidenceKey(venueEvidence);
   const weatherKey=weatherProfile.value?.profile?.source_content_hash||weatherProfile.value?.profile?.content_hash||null;
   return { ok: true, record: {
-    forecast_key: FORECAST_REVISION + ':' + race.race_key + ':' + stage + ':' + (stage === 'FINAL' ? contentHash : recentKey+':'+venueKey+(weatherKey?':WEATHER_'+weatherKey:'')),
+    forecast_key: FORECAST_REVISION + ':' + race.race_key + ':' + stage + ':' + (stage === 'FINAL' ? contentHash : recentKey+':'+venueKey+(weatherKey?':WEATHER_'+weatherKey:'')+(entryKey?':ENTRY_'+entryKey:'')+(empiricalEvidence.status!=='UNAVAILABLE'?':HISTORY_'+empiricalEvidence.source_key:'')),
     revision: FORECAST_REVISION, race_id: race.id, race_key: race.race_key, race_date: race.race_date,
     venue_code: String(race.venue_code).padStart(2, '0'), venue_name: race.venue_name || '',
     race_number: Number(race.race_number), deadline: race.deadline, stage, generated_at: new Date(now).toISOString(),
@@ -657,7 +616,7 @@ function buildForecast({ race, entries = [], stage, now: nowText, baseline = nul
     quality: !evaluated.meaningful || (stage === 'FINAL' && !complete) || !enoughBoats ? 'PARTIAL' : 'CAPTURED',
     missing: [...new Set(missing)], conditions, exhibition_complete: complete,
     sum_evidence: sum.evidence, original_exhibition: sum.original_exhibition,
-    racer_evidence:racerEvidence,
+    racer_evidence:racerEvidence,entry_evidence:entryEvidence,entry_key:entryKey||'FRAME_ORDER',empirical_evidence:empiricalEvidence,
     recent_lane_evidence:recentEvidence,recent_lane_key:recentKey,
     venue_evidence:venueEvidence,venue_key:venueKey,final_selection:finalSelection,
     venue_weather_profile:weatherProfile.value,weather_evidence:weatherEvidence,
@@ -676,6 +635,9 @@ function buildForecast({ race, entries = [], stage, now: nowText, baseline = nul
       sum_model: sum.evidence.selected_model, sum_speed_weight: sum.evidence.used_for_scoring ? .15 : 0,
       sum_replaces_exhibition_speed: sum.evidence.used_for_scoring,
       scenario_ticket_revision:SCENARIO_TICKET_REVISION,
+      entry_model_revision:entryEvidence.revision,entry_prediction_basis:entryEvidence.basis,
+      empirical_revision:empiricalEvidence.revision,empirical_source_key:empiricalEvidence.source_key,
+      empirical_racer_history_used:empiricalEvidence.status!=='UNAVAILABLE',
       racer_parameters_revision:racerEvidence.revision,racer_parameters_used:evaluated.racer_parameters_used,
       recent_lane_revision:recentEvidence.revision,recent_lane_used:recentEvidence.boats.some(row=>row.scoring.used),
       venue_revision:venueEvidence.revision,venue_snapshot_id:venueEvidence.profile?.snapshot_id||null,venue_used:venueEvidence.used,

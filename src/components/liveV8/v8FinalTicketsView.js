@@ -12,7 +12,7 @@ const time = value => {
 const boat = value => Number.isInteger(value) && value >= 1 && value <= 6;
 const ROLE_LABELS = {INSIDE_AXIS: '1着の軸', WIN_CANDIDATE: '1着候補', FOLLOWER_FOCUS: '2・3着を中心に評価', SUPPORT_CANDIDATE: '相手候補'};
 const VENUE_SUJI_POLICIES = new Set(['V8_RULE_BUY_3_VENUE_SUJI','V8_RULE_BUY_4_VENUE_WEATHER']);
-const HEAD_BALANCE_POLICIES = new Set(['V8_RULE_BUY_2',...VENUE_SUJI_POLICIES]);
+const HEAD_BALANCE_POLICIES = new Set(['V8_RULE_BUY_2','V8_RULE_BUY_5_EMPIRICAL',...VENUE_SUJI_POLICIES]);
 const HEAD_KINDS = {MAIN: '本線', COUNTER: '対抗'};
 const selectionBasis = (value, policy) => HEAD_BALANCE_POLICIES.has(policy)
   && (['SCORE_RANK', 'HEAD_COVERAGE'].includes(value) || VENUE_SUJI_POLICIES.has(policy) && value === 'SUJI_COVERAGE') ? value : null;
