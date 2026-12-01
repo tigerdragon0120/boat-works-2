@@ -74,9 +74,13 @@ export function rankScenarioTicketCandidates({scenario, boats, stage, exhibition
       &&boat.empirical_parameters.course===boat.course?boat.empirical_parameters.role_adjustments?.[finish]:0;
     const raw = Math.max(0,Math.min(100,roleAdjustedBoatScore(boat, finish)+(finite(recent)?recent:0)));
     const rate = venueProfile?.courses?.[String(boat.course)]?.[finish === 2 ? 'second_rate' : 'third_rate'];
-    const usable = finite(rate) && rate >= 0 && rate <= 100;
+    // The venue's own course rate is already the prior of this role score, so it
+    // is not blended in a second time.
+    const venueInPrior = boat.racer_parameters?.course_prior_source === 'VENUE_COURSE';
+    const usable = !venueInPrior && finite(rate) && rate >= 0 && rate <= 100;
     return {raw, score:usable ? raw * (1 - VENUE_ROLE_RATE_WEIGHT) + rate * VENUE_ROLE_RATE_WEIGHT : raw,
-      venue_rate:usable ? rate : null, venue_rate_weight:usable ? VENUE_ROLE_RATE_WEIGHT : 0};
+      venue_rate:usable ? rate : null, venue_rate_weight:usable ? VENUE_ROLE_RATE_WEIGHT : 0,
+      venue_rate_basis: venueInPrior ? 'IN_COURSE_PRIOR' : usable ? 'APPLIED_HERE' : 'UNAVAILABLE'};
   };
   const methodReason = {
     ESCAPE:'逃げの相手として内寄りの追走を比較',

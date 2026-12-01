@@ -31,7 +31,11 @@ test('course evidence retains observed rates, shrinks small samples and exposes 
   const record=buildRaceForecast({race,entries:input,stage:'PRE',now:preNow}).record;
   const row=record.racer_evidence.boats[0];
   assert.equal(row.raw.first_rate,20);assert.equal(row.sample_size,40);
-  assert.equal(row.adjusted.first_rate,16.667);assert.equal(row.adjusted.avg_st,.17);
+  // Course finish rates use the light correction (n/(n+5)); ST keeps n/(n+20).
+  assert.equal(row.adjusted.first_rate,18.889);assert.equal(row.adjusted.avg_st,.17);
+  assert.equal(row.adjusted_previous.first_rate,16.667);
+  assert.equal(row.adjusted_previous.avg_st,.17);
+  assert.equal(row.course_prior_source,'NATIONAL_COURSE');
   assert.deepEqual(record.racer_evidence.scoring.feature_keys,
     ['national_win_rate','local_win_rate','national_2rate','motor_2rate','start_parameter_score','section_points','course_finish_score']);
   assert.equal(record.racer_evidence.scoring.feature_weights.course_finish_score,.16);

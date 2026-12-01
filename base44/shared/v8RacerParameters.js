@@ -2,7 +2,10 @@
 // Rates are observed frequencies, while scoring transforms remain uncalibrated.
 export const RACER_PARAMETERS_REVISION = 'V8_RACER_PARAMETERS_1';
 export const RACER_PROFILE_REVISION = 'V8_RACER_PROFILE_1';
-export const COURSE_PRIOR_STRENGTH = 20;
+// Course finish rates use a light correction. The previous strength is kept
+// separately so the comparison record can still reproduce the earlier model.
+export const COURSE_PRIOR_STRENGTH = 5;
+export const COURSE_PRIOR_STRENGTH_PREVIOUS = 20;
 const clone = value => value == null ? null : JSON.parse(JSON.stringify(value));
 const finite = value => typeof value === 'number' && Number.isFinite(value);
 const bounded = (value,min,max) => finite(value) && value >= min && value <= max ? value : null;
@@ -45,6 +48,17 @@ function cleanPrior(raw) {
   return out;
 }
 
+/** The venue's published course rates, or null when the row is incomplete. */
+function venueCoursePrior(row) {
+  if (!row) return null;
+  const first=bounded(row.first_rate,0,100),second=bounded(row.second_rate,0,100),third=bounded(row.third_rate,0,100);
+  if (first===null||second===null||third===null) return null;
+  const top2=bounded(row.top2_rate,0,100)??(first+second<=100?round(first+second):null);
+  const top3=bounded(row.top3_rate,0,100)??(first+second+third<=100?round(first+second+third):null);
+  if (top2===null||top3===null) return null;
+  return {first_rate:first,second_rate:second,third_rate:third,top2_rate:top2,top3_rate:top3};
+}
+
 /** Validate again at the engine boundary, including a reused frozen profile. */
 export function validatedRacerProfile(profile,{registrationNumber,raceDate,asOf}={}) {
   const source=profile?.source,at=time(asOf),available=time(source?.available_at);
@@ -82,7 +96,7 @@ function frozenFrameTendencies(value,now,replay,registrationNumber) {
 }
 
 /** Build only from sources already available when this forecast is created. */
-export function buildRacerParameters({race,entries=[],stage,now,baseline=null,exhibitionComplete=false,replay=false}={}) {
+export function buildRacerParameters({race,entries=[],stage,now,baseline=null,exhibitionComplete=false,replay=false,venueCourses=null}={}) {
   const at=time(now),useObserved=stage==='FINAL'&&exhibitionComplete===true;
   const reuseAllowed=!replay&&stage==='FINAL'&&validBaseline(baseline,race,at);
   let reused=0,current=0,datasetChanged=false;
@@ -98,14 +112,26 @@ export function buildRacerParameters({race,entries=[],stage,now,baseline=null,ex
     if(previous)reused++;else if(currentProfile)current++;
     if(previous&&currentProfile&&previous.source.dataset_key!==currentProfile.source.dataset_key)datasetChanged=true;
     const raw=profile?.courses?.[String(selected)]||null,prior=profile?.course_priors?.[String(selected)]||null;
-    const n=raw?.sample_size||0,reliability=n/(n+COURSE_PRIOR_STRENGTH);
-    const adjusted=n?Object.fromEntries([...RATES,'avg_st','avg_st_rank'].map(key=>[key,
-      finite(raw?.[key])&&finite(prior?.[key])?round(raw[key]*reliability+prior[key]*(1-reliability)):null])):null;
+    // The venue's own course rates are the preferred prior. The national course
+    // average is only the fallback when the venue row is missing or incomplete.
+    const venuePrior=venueCoursePrior(venueCourses?.[String(selected)]);
+    const usedPrior=venuePrior||prior;
+    const n=raw?.sample_size||0,reliability=n/(n+COURSE_PRIOR_STRENGTH),previousReliability=n/(n+COURSE_PRIOR_STRENGTH_PREVIOUS);
+    const blend=(source,strength)=>Object.fromEntries(RATES.map(key=>[key,
+      n&&finite(raw?.[key])&&finite(source?.[key])?round(raw[key]*(n/(n+strength))+source[key]*(1-n/(n+strength))):null]));
+    // ST and ST rank keep the previous strength and the national prior.
+    const startAdjusted={avg_st:n&&finite(raw?.avg_st)&&finite(prior?.avg_st)?round(raw.avg_st*previousReliability+prior.avg_st*(1-previousReliability)):null,
+      avg_st_rank:n&&finite(raw?.avg_st_rank)&&finite(prior?.avg_st_rank)?round(raw.avg_st_rank*previousReliability+prior.avg_st_rank*(1-previousReliability)):null};
+    const adjusted=n?{...blend(usedPrior,COURSE_PRIOR_STRENGTH),...startAdjusted}:null;
+    // The comparison record's previous model keeps the earlier correction.
+    const adjustedPrevious=n?{...blend(prior,COURSE_PRIOR_STRENGTH_PREVIOUS),...startAdjusted}:null;
     const effectiveStart=finite(adjusted?.avg_st)?adjusted.avg_st:null;
     const startScore=effectiveStart===null?null:round(mean([[clamp((.3-effectiveStart)/.3*100),.8],
       [finite(adjusted?.avg_st_rank)?clamp((6-adjusted.avg_st_rank)/5*100):null,.2]]));
     const finishScore=n&&['first_rate','top2_rate','top3_rate'].every(key=>finite(adjusted?.[key]))
       ?round(adjusted.first_rate*.5+adjusted.top2_rate*.3+adjusted.top3_rate*.2):null;
+    const finishScorePrevious=n&&['first_rate','top2_rate','top3_rate'].every(key=>finite(adjustedPrevious?.[key]))
+      ?round(adjustedPrevious.first_rate*.5+adjustedPrevious.top2_rate*.3+adjustedPrevious.top3_rate*.2):null;
     // Role-specific scores replace a small share of the ordinary follower score.
     // They are not added again as independent first/top2/top3 features.
     const secondScore=finite(adjusted?.second_rate)?round(adjusted.second_rate):null;
@@ -113,9 +139,15 @@ export function buildRacerParameters({race,entries=[],stage,now,baseline=null,ex
     return {boat_number:number,registration_number:registrationNumber,status:!profile?'MISSING':n?'READY':'MISSING',
       profile_valid:!!profile,profile_basis:basis,selected_course:selected,
       selected_course_basis:useObserved?'EXHIBITION_CONFIRMED':'EXPECTED',sample_size:n,reliability:round(reliability),
-      prior_strength:COURSE_PRIOR_STRENGTH,raw,adjusted,prior,profile,
+      reliability_previous:round(previousReliability),
+      prior_strength:COURSE_PRIOR_STRENGTH,previous_prior_strength:COURSE_PRIOR_STRENGTH_PREVIOUS,
+      // Only a correction that was actually blended counts as used evidence;
+      // without a racer sample the venue rate stays for the comparison step.
+      course_prior_source:!n?'UNAVAILABLE':venuePrior?'VENUE_COURSE':prior?'NATIONAL_COURSE':'UNAVAILABLE',
+      national_prior:prior,venue_prior:venuePrior,raw,adjusted,adjusted_previous:adjustedPrevious,prior:usedPrior,profile,
       frame_tendencies:frozenFrameTendencies(entry.v8_frame_tendencies,at,replay,registrationNumber),
-      scoring:{course_finish_score:finishScore,start_score:startScore,start_basis:startScore===null?'OVERALL_AVG_ST':'COURSE_AVG_ST_AND_RANK',
+      scoring:{course_finish_score:finishScore,course_finish_score_previous:finishScorePrevious,
+        start_score:startScore,start_basis:startScore===null?'OVERALL_AVG_ST':'COURSE_AVG_ST_AND_RANK',
         effective_avg_st:effectiveStart,second_finish_score:secondScore,third_finish_score:thirdScore,used_for_scoring:false}};
   });
   // A missing individual course does not remove the other five racers' records.
@@ -143,7 +175,10 @@ export function buildRacerParameters({race,entries=[],stage,now,baseline=null,ex
 export function parameterBoatFields(row) {
   return {racer_parameters:{profile_valid:row?.profile_valid===true,selected_course:row?.selected_course??null,
     selected_course_basis:row?.selected_course_basis||'EXPECTED',sample_size:row?.sample_size||0,
-    reliability:row?.reliability||0,raw:clone(row?.raw),adjusted:clone(row?.adjusted),prior:clone(row?.prior),
+    reliability:row?.reliability||0,reliability_previous:row?.reliability_previous??null,
+    course_prior_source:row?.course_prior_source||'UNAVAILABLE',prior_strength:row?.prior_strength??COURSE_PRIOR_STRENGTH,
+    raw:clone(row?.raw),adjusted:clone(row?.adjusted),adjusted_previous:clone(row?.adjusted_previous),
+    national_prior:clone(row?.national_prior),prior:clone(row?.prior),
     ...clone(row?.scoring)},
     course_first_percent:row?.raw?.first_rate??null,course_second_percent:row?.raw?.second_rate??null,
     course_third_percent:row?.raw?.third_rate??null,course_top2_percent:row?.raw?.top2_rate??null,

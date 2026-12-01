@@ -97,20 +97,27 @@ export function applyVenueToScenarios({scenarios=[],boats=[],venueEvidence,stage
     const boat=boats.find(row=>row.boat_number===scenario.leader),course=boat?courseOf(boat,stage,exhibitionComplete):null;
     const row=venueEvidence?.profile?.courses?.[String(course)],first=row?.first_rate,methodRate=row?.winning_methods?.[METHODS[scenario.method]];
     const empirical=scenario.empirical_evidence?.revision==='V8_EMPIRICAL_SCENARIOS_1';
+    // When this boat's course correction already used the venue's course rate as
+    // its prior, the same venue evidence is not blended in again here.
+    const venueInPrior=empirical&&scenario.empirical_evidence?.course_prior_source==='VENUE_COURSE';
     const prior=empirical?(finite(first)?first:null):finite(first)&&finite(methodRate)?first*methodRate/100:null;
-    const updated=mix(scenario.score,prior),used=finite(prior);
+    const appliedPrior=venueInPrior?null:prior;
+    const updated=mix(scenario.score,appliedPrior),used=finite(appliedPrior);
     // The previous rule's score is carried through the same venue step so the
     // two models stay comparable after every adjustment.
     const currentBefore=finite(scenario.current_model_score)?scenario.current_model_score:null;
     const currentAfter=currentBefore===null?null:round(clamp(mix(currentBefore,prior)));
-    if(used)venueEvidence.used=true;
+    // The venue rate counts as used evidence even when it already sits in the
+    // course prior instead of being blended here.
+    if(used||venueInPrior)venueEvidence.used=true;
     return {...scenario,score:round(clamp(updated)),score_without_venue:scenario.score,
       current_model_score:currentAfter??scenario.current_model_score,
       current_model_score_without_venue:currentBefore,
       venue_adjustment:round(updated-scenario.score),venue_prior_score:round(prior),
       venue_evidence:{used,snapshot_id:used?venueEvidence.profile.snapshot_id:null,course,first_rate:finite(first)?first:null,
         method:METHODS[scenario.method]||null,method_rate:finite(methodRate)?methodRate:null,method_basis:'AMONG_COURSE_WINNERS',method_applied_in_empirical_ranking:empirical,
-        prior_score:round(prior),weight:used?VENUE_COMPARISON_WEIGHT:0}};
+        prior_score:round(prior),weight:used?VENUE_COMPARISON_WEIGHT:0,
+        deduped:venueInPrior,dedupe_reason:venueInPrior?'VENUE_COURSE_RATE_IN_PRIOR':null}};
   }).sort((a,b)=>b.score-a.score||a.key.localeCompare(b.key));
 }
 
@@ -165,8 +172,11 @@ function scoredHeadScenarios({boats,scenarios,profile,stage,complete=false}){
       &&Math.abs(observed.score_after-scenario.score)<.002
       &&Math.abs(observed.score_after-observed.score_before-observed.score_adjustment)<.002
       ?observed.score_adjustment:0;
-    const beforeWeather=mix(raw,first);
+    // The venue course rate already sits in the course prior of this scenario.
+    const venueInPrior=scenario.empirical_evidence?.course_prior_source==='VENUE_COURSE'||scenario.venue_evidence?.deduped===true;
+    const beforeWeather=venueInPrior?raw:mix(raw,first);
     all.push({boat_number:boat.boat_number,course,scenario,first_score:round(clamp(beforeWeather+weatherDelta)),
+      venue_first_in_prior:venueInPrior,
       weather_adjustment:weatherDelta,first_score_before_weather:round(beforeWeather),
       head_base_score:raw,head_score_source:hasRaw?'SCENARIO_WITHOUT_VENUE':'SCENARIO_SCORE',
       scenario_score:scenario.score,venue_first_used:finite(first),venue_first_rate:first});

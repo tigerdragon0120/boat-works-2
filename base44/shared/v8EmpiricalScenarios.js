@@ -55,6 +55,12 @@ export function buildEmpiricalEvidence({race,entries=[],boats=[],stage,now,basel
     // totals. No individual rate is invented from a generic quality score.
     const first=reference!==null&&observed!==null?reference*(1-weight)+observed*weight
       :reference??(!recentAlreadyUsed&&n>=8?observed:null);
+    // The previous model in the comparison record keeps the earlier correction
+    // (national prior, strength 20) on the same inputs.
+    const previousOfficial=rate(p?.adjusted_previous?.first_rate);
+    const previousReference=previousOfficial??rate(p?.national_prior?.first_rate);
+    const firstPrevious=previousReference!==null&&observed!==null?previousReference*(1-weight)+observed*weight
+      :previousReference??(!recentAlreadyUsed&&n>=8?observed:null);
     const firstBasis=reference!==null?(official!==null?'OFFICIAL_RACER_COURSE':'OFFICIAL_COURSE_POPULATION')+(n&&!recentAlreadyUsed?'_AND_RECENT':'')
       :!recentAlreadyUsed&&n>=8?'RECENT_RACER_COURSE':'UNAVAILABLE';
     // Course-specific first-place emphasis, blended with the last-ten form.
@@ -69,7 +75,8 @@ export function buildEmpiricalEvidence({race,entries=[],boats=[],stage,now,basel
     const formWeight=recentAlreadyUsed?0:(recentForm.sample_size?recentForm.sample_size/(recentForm.sample_size+RECENT_FORM_PRIOR):0);
     const courseFirst=courseFirstIndex({adjustedFirstRate:official,rawFirstRate:rate(p?.raw?.first_rate),
       venueCourseFirstRate:rate(venueCourse?.first_rate),recentForm,recentFormWeight:formWeight});
-    const currentHead=finite(boat.score)?round(first===null?boat.score:boat.score*.6+first*.4):null;
+    const previousScore=finite(boat.score_previous)?boat.score_previous:boat.score;
+    const currentHead=finite(previousScore)?round(firstPrevious===null?previousScore:previousScore*.6+firstPrevious*.4):null;
     // The course-finish term is removed from quality first, so the course
     // first-place rate enters the head score exactly once (no inside double count).
     const quality=finite(boat.quality_without_course_finish)?boat.quality_without_course_finish:boat.score;
@@ -91,6 +98,8 @@ export function buildEmpiricalEvidence({race,entries=[],boats=[],stage,now,basel
       source_basis:prior?.status==='READY'?'BASELINE_SNAPSHOT':current.status==='READY'?'CURRENT_SNAPSHOT':'UNAVAILABLE',
       selected_course_stats:clone(stats),course_sample_size:n,course_first_rate:round(first),course_first_rate_basis:firstBasis,
       recent_course_first_rate:observed,official_course_first_rate:rate(p?.raw?.first_rate),official_course_adjusted_first_rate:official,official_course_sample_size:p?.sample_size||0,
+      course_prior_source:p?.course_prior_source??null,course_prior_strength:p?.prior_strength??null,
+      official_course_adjusted_first_rate_previous:previousOfficial,
       recent_weight:round(weight),recent_finish_source:recentAlreadyUsed?'WAKU10':weight>0?'VERIFIED_COURSE_HISTORY':'NONE',role_adjustments:roles,
       head_score:headScore,current_model_head_score:currentHead,
       head_score_components:{quality_weight:courseFirst.score===null?1:QUALITY_WEIGHT,
@@ -173,6 +182,7 @@ export function buildEmpiricalScenarios({boats=[],evidence,venueProfile=null,com
         head_score_before:round(currentHead),head_score_after:data.head_score,
         model_revision:COURSE_FIRST_MODEL_REVISION,
         course_first_used:data.course_first_evidence?.course_first_used===true,
+        course_prior_source:data.course_prior_source??null,course_prior_strength:data.course_prior_strength??null,
         source_ids:[...data.source_ids],probability_calibrated:false};
       const courseText=data.course_sample_size?`直近の同コース${data.course_sample_size}走で1着${stats.first_count}回`
         :data.official_course_sample_size?`公式の同コース${data.official_course_sample_size}走の成績を参照`:'選手の同コース履歴は不足';

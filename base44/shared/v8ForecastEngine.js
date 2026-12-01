@@ -174,13 +174,18 @@ function scoreBoats(boats, stage, sumEvidence, recentEvidence) {
     const qualityCore=finite(coreQuality)?coreQuality:core;
     if(!grouped){
       if(s){s.reason=r.reason;s.base_before=round(core);s.base_after=round(core);}
-      return {...boat,base_score:round(core),quality_without_course_finish:round(qualityCore),
+      return {...boat,base_score:round(core),base_score_previous:round(core),quality_without_course_finish:round(qualityCore),
         racer_parameters:{...p,used_for_scoring:false,used_features:[],role_finish_used:false,
         effective_avg_st:null,start_score:null,start_basis:'OVERALL_AVG_ST'}};
     }
     const individualFinish=finishValue(p.adjusted),populationFinish=finishValue(p.prior);
     const finishReference=individualFinish??populationFinish??core;
     const finishKind=individualFinish!==null?'RACER_COURSE':populationFinish!==null?'COURSE_POPULATION':'CORE_NEUTRAL';
+    // The previous model's inputs, kept so the comparison record still measures
+    // the earlier correction on the identical data.
+    const individualFinishPrevious=finishValue(p.adjusted_previous);
+    const populationFinishPrevious=finishValue(p.national_prior);
+    const finishReferencePrevious=individualFinishPrevious??populationFinishPrevious??populationFinish??core;
     const individualST=finite(p.adjusted?.avg_st)?p.adjusted.avg_st:null;
     const referenceST=individualST??(finite(boat.avg_st)?boat.avg_st:null)??(finite(p.prior?.avg_st)?p.prior.avg_st:null);
     const referenceRank=finite(p.adjusted?.avg_st_rank)?p.adjusted.avg_st_rank
@@ -194,10 +199,12 @@ function scoreBoats(boats, stage, sumEvidence, recentEvidence) {
     const startAlpha=(recentST!==null||recentRank!==null)&&r?.raw?.sample_size>0
       ?r.raw.sample_size/(r.raw.sample_size+RECENT_LANE_PRIOR_STRENGTH):0;
     const finishAfter=mix(finishReference,s?.recent_finish_score,finishAlpha);
+    const finishAfterPrevious=mix(finishReferencePrevious,s?.recent_finish_score,finishAlpha);
     const startAfter=weightedMean([[mix(referenceSTScore,stValue(recentST),startAlpha),.8],
       [mix(referenceRankScore,rankValue(recentRank),startAlpha),.2]]);
     const before=weightedMean([[core,.69],[finishReference,.16],[startReference,.15]]);
     const after=weightedMean([[core,.69],[finishAfter,.16],[startAfter,.15]]);
+    const afterPrevious=weightedMean([[core,.69],[finishAfterPrevious,.16],[startAfter,.15]]);
     const effectiveST=mix(referenceST,recentST,startAlpha);
     const individualStart=individualST!==null||finite(p.adjusted?.avg_st_rank);
     const officialUsed=meaningful&&(individualFinish!==null||individualStart);
@@ -218,7 +225,7 @@ function scoreBoats(boats, stage, sumEvidence, recentEvidence) {
     }
     const startBasis=individualST!==null?(finite(referenceRank)?'COURSE_AVG_ST_AND_RANK':'COURSE_AVG_ST')
       :startKind==='COURSE_POPULATION'?'COURSE_POPULATION':startKind==='CORE_NEUTRAL'?'CORE_NEUTRAL':'OVERALL_AVG_ST';
-    return {...boat,base_score:round(after),start_parameter_score:round(startAfter),course_finish_score:round(finishAfter),
+    return {...boat,base_score:round(after),base_score_previous:round(afterPrevious),start_parameter_score:round(startAfter),course_finish_score:round(finishAfter),
       // Quality with the course-finish and course-win terms removed, so the
       // course first-place rate is not counted twice when the empirical head
       // score adds it.
@@ -251,7 +258,9 @@ function scoreBoats(boats, stage, sumEvidence, recentEvidence) {
       // Replace the existing speed term; adding SUM as a second speed feature
       // would count the shared exhibition measurement twice.
       const score = weightedMean([[boat.base_score, .75], [sumScore ?? speedScore, .15], [exhibitionStartScore, .10]]);
-      return { ...boat,score: round(score), exhibition_speed_score: round(speedScore), exhibition_start_score: round(exhibitionStartScore),
+      const scorePrevious = weightedMean([[boat.base_score_previous ?? boat.base_score, .75], [sumScore ?? speedScore, .15], [exhibitionStartScore, .10]]);
+      return { ...boat,score: round(score), score_previous: round(scorePrevious),
+        exhibition_speed_score: round(speedScore), exhibition_start_score: round(exhibitionStartScore),
         lap_time: originalRow?.lap_time ?? null, turn_time: originalRow?.turn_time ?? null,
         straight_time: originalRow?.straight_time ?? null, sum_total: sumRow?.total ?? null,
         sum_delta: sumRow?.delta ?? null, sum_speed_score: round(sumScore),
@@ -469,11 +478,13 @@ function buildForecast({ race, entries = [], stage, now: nowText, baseline = nul
   const entryKey=entryEvidence.boats?.some(row=>row.sample_size>0)||entryEvidence.selected_order?.some((number,index)=>number!==index+1)
     ?fingerprint({revision:entryEvidence.revision,basis:entryEvidence.basis,order:entryEvidence.prior_order||entryEvidence.selected_order,
       boats:entryEvidence.boats,hypotheses:entryEvidence.hypotheses}):null;
+  // The venue profile is read before the racer parameters so the course
+  // correction can prefer this venue's own course rates as its prior.
+  const venueEvidence=buildVenueEvidence({race,venueProfile,venueSujiProfile,stage,now:nowText,baseline:savedBaseline,exhibitionComplete:complete,replay});
   const racerEvidence = buildRacerParameters({race,entries:expectedEntries,stage,now:nowText,baseline:savedBaseline,
-    exhibitionComplete:complete,replay});
+    exhibitionComplete:complete,replay,venueCourses:venueEvidence.profile?.courses});
   const recentEvidence=buildRecentLaneEvidence({race,entries:expectedEntries,stage,now:nowText,baseline:savedBaseline,
     exhibitionComplete:complete,replay});
-  const venueEvidence=buildVenueEvidence({race,venueProfile,venueSujiProfile,stage,now:nowText,baseline:savedBaseline,exhibitionComplete:complete,replay});
   const weatherProfile=weatherProfileEvidence(venueWeatherProfile,savedBaseline,race,stage,nowText,replay);
   const weatherMatch=matchVenueWeather({profile:weatherProfile.value?.profile,
     weather:stage==='FINAL'&&!replay?weather:null,race,asOf:nowText});
