@@ -166,9 +166,15 @@ function scoreBoats(boats, stage, sumEvidence, recentEvidence) {
   boats=boats.map(boat=>{
     const p=boat.racer_parameters||{},r=recentRows.get(boat.boat_number),s=r?.scoring;
     const core=weightedMean(common.map(([key,weight,convert])=>[convert(boat[key]),weight]));
+    // The empirical head score adds the course first-place rate itself, so the
+    // course win feature is removed from the quality reference. Same evidence,
+    // applied once.
+    const coreQuality=weightedMean(common.filter(([key])=>key!=='course_win_percent')
+      .map(([key,weight,convert])=>[convert(boat[key]),weight]));
+    const qualityCore=finite(coreQuality)?coreQuality:core;
     if(!grouped){
       if(s){s.reason=r.reason;s.base_before=round(core);s.base_after=round(core);}
-      return {...boat,base_score:round(core),quality_without_course_finish:round(core),
+      return {...boat,base_score:round(core),quality_without_course_finish:round(qualityCore),
         racer_parameters:{...p,used_for_scoring:false,used_features:[],role_finish_used:false,
         effective_avg_st:null,start_score:null,start_basis:'OVERALL_AVG_ST'}};
     }
@@ -213,9 +219,10 @@ function scoreBoats(boats, stage, sumEvidence, recentEvidence) {
     const startBasis=individualST!==null?(finite(referenceRank)?'COURSE_AVG_ST_AND_RANK':'COURSE_AVG_ST')
       :startKind==='COURSE_POPULATION'?'COURSE_POPULATION':startKind==='CORE_NEUTRAL'?'CORE_NEUTRAL':'OVERALL_AVG_ST';
     return {...boat,base_score:round(after),start_parameter_score:round(startAfter),course_finish_score:round(finishAfter),
-      // Quality with the course-finish term removed, so the course first-place
-      // rate is not counted twice when the empirical head score adds it.
-      quality_without_course_finish:round(weightedMean([[core,.69],[startAfter,.15]])),
+      // Quality with the course-finish and course-win terms removed, so the
+      // course first-place rate is not counted twice when the empirical head
+      // score adds it.
+      quality_without_course_finish:round(weightedMean([[qualityCore,.69],[startAfter,.15]])),
       recent_lane_scoring:s?JSON.parse(JSON.stringify(s)):null,
       racer_parameters:{...p,used_for_scoring:officialUsed,role_finish_used:roleUsed,
         used_features:meaningful?[...(individualFinish!==null?['course_finish_score']:[]),...(individualStart?['start_parameter_score']:[])]:[],

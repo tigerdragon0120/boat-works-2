@@ -146,10 +146,12 @@ export function buildEmpiricalScenarios({boats=[],evidence,venueProfile=null,com
     const currentHead=finite(data.current_model_head_score)?data.current_model_head_score:data.head_score;
     for(const {method,count,prior,weight} of weights){
       const methodBasis=ownWins?(prior===null?'RACER_HISTORY':'RACER_AND_VENUE_HISTORY'):prior===null?'UNAVAILABLE':'VENUE_HISTORY';
+      // Previous rule, kept only to reproduce the earlier model on the same
+      // inputs: this boat's method weight relative to its strongest method.
       const adjustment=(weight-maximum)*15;
-      // The observed-share adjustment is recorded as the improved method
-      // evaluation; the operative ranking keeps the relative rule so the saved
-      // selection policy stays comparable.
+      // Improved rule: the observed share of this boat's course wins by method,
+      // blended with the venue method mix. This is what ranks the improved
+      // scenarios, so an observed method tendency actually changes the order.
       const shareAdjustment=methodAdjustment(shares[method],methods.length);
       const empirical={revision:EMPIRICAL_SCENARIO_REVISION,course,head_score:data.head_score,
         course_sample_size:data.course_sample_size,course_first_rate:data.course_first_rate,
@@ -158,7 +160,7 @@ export function buildEmpiricalScenarios({boats=[],evidence,venueProfile=null,com
         own_method_wins:count,own_known_method_wins:ownWins,method_sample_size:ownWins,
         method_rate:ownWins?round(count/ownWins*100):null,venue_method_rate:prior,
         joint_method_rate:stats?.method_joint_rates?.[METHODS[method]]??null,joint_method_sample_size:stats?.method_known_races||0,
-        method_basis:methodBasis,method_score_adjustment:round(adjustment),method_prior_strength:EMPIRICAL_METHOD_PRIOR,
+        method_basis:methodBasis,method_score_adjustment:shareAdjustment,method_prior_strength:EMPIRICAL_METHOD_PRIOR,
         method_share:round(shares[method]),method_share_adjustment:shareAdjustment,current_method_score_adjustment:round(adjustment),
         course_first_score:data.course_first_evidence?.course_first_score??null,
         course_first_edge:data.course_first_evidence?.course_first_edge??null,
@@ -176,7 +178,7 @@ export function buildEmpiricalScenarios({boats=[],evidence,venueProfile=null,com
       const followers=boats.filter(row=>row.active!==false&&row.boat_number!==boat.boat_number)
         .sort((a,b)=>roleAdjustedBoatScore(b,2)-roleAdjustedBoatScore(a,2)||a.boat_number-b.boat_number).slice(0,3).map(row=>row.boat_number);
       out.push({key:boat.boat_number+'_'+method,label:boat.boat_number+'号艇 '+METHODS[method],leader:boat.boat_number,method,
-        score:round(clamp(data.head_score+adjustment)),current_model_score:round(clamp(currentHead+adjustment)),
+        score:round(clamp(data.head_score+shareAdjustment)),current_model_score:round(clamp(currentHead+adjustment)),
         score_type:'UNCALIBRATED_SCENARIO_SCORE',
         reason:`${boat.boat_number}号艇・${complete?'展示':'想定'}${course}コース。${courseText}。${methodText}。`,
         racer_evidence:racerScenarioEvidence(boat),empirical_evidence:empirical,beneficiaries:followers,
