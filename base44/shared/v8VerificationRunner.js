@@ -11,20 +11,35 @@ export async function runV8VerifyForecasts(client    ,options    ={}){
   const dates=Array.isArray(options.dates)?[...new Set(options.dates)]:[jstDate(),jstDate(-1),jstDate(-2)];
   if(!dates.length||dates.length>7||dates.some(day=>!dateValid(day)||day>jstDate()))throw new Error('INVALID_DATES');
   const budgetMs=Math.max(1000,Math.min(80000,Number(options.budgetMs)||70000)),budget=started+budgetMs;
-  const maxCreated=Math.max(1,Math.min(120,Math.floor(Number(options.max_created)||100)));
+  const maxCreated=Math.max(1,Math.min(400,Math.floor(Number(options.max_created)||200)));
   const summary    ={ok:true,created:0,live:0,replay:0,excluded:0,held:0,existing:0,errors:0,reasons:{}};let lock    =null;
   const hold=(reason       )=>{summary.held++;summary.reasons[reason]=(summary.reasons[reason]||0)+1;};
   try{
     lock=await acquireLock(client,'V8_FORECAST_VERIFY','v8VerifyForecasts',120000);
     if(!lock)return {...summary,skipped:'locked'};
-    const query={race_date:{$in:dates}},readBudget=Math.min(budget,Date.now()+30000);
+    const readBudget=budget;
     // Read the complete identity index without loading large frozen model inputs.
     const forecastFields=['id','forecast_key','race_id','race_key','race_date','stage','record_mode','deadline','generated_at','created_date','input_as_of','exhibition_complete','research_tickets','decision.status','comparison.baseline_id','provenance.result_excluded','provenance.reconstruction','provenance.input_fields_whitelisted'];
-    const [allForecasts,external,existing]=await Promise.all([
-      readV8Rows(sr.V8RaceForecast,query,{budget:readBudget,maxPages:70,fields:forecastFields}),
-      readV8Rows(sr.V8ExternalPrediction,query,{budget:readBudget,maxPages:20}),
-      readV8Rows(sr.V8ForecastVerification,query,{budget:readBudget,maxPages:70,fields:['id','revision','source_kind','forecast_id','external_id','verification_key']})
+    const readLedgers=days=>Promise.all([
+      readV8Rows(sr.V8RaceForecast,{race_date:{$in:days}},{budget:readBudget,maxPages:140,fields:forecastFields}),
+      readV8Rows(sr.V8ExternalPrediction,{race_date:{$in:days}},{budget:readBudget,maxPages:40}),
+      readV8Rows(sr.V8ForecastVerification,{race_date:{$in:days}},{budget:readBudget,maxPages:140,fields:['id','revision','source_kind','forecast_id','external_id','verification_key']})
     ]);
+    // A single slow page must not zero out the whole run: retry each date alone
+    // and keep the dates that complete, so the previous day still settles.
+    let ledgers,skipped=[];
+    try{ledgers=await readLedgers(dates);}
+    catch{
+      const parts=[[],[],[]];
+      for(const day of dates){
+        if(Date.now()>=budget-15000)break;
+        try{const page=await readLedgers([day]);page.forEach((rows,index)=>parts[index].push(...rows));}
+        catch{skipped.push(day);}
+      }
+      if(!parts[0].length)throw new Error('IDENTITY_READ_INCOMPLETE');
+      ledgers=parts;
+    }
+    const [allForecasts,external,existing]=ledgers;
     const source=canonicalForecasts(allForecasts),replays=canonicalReplayForecasts(allForecasts);
     const liveStages=source.rows.filter(row=>row.stage!=='FINAL'||isCompleteFinalForecast(row));
     const replayStages=replays.rows.filter(row=>row.stage!=='FINAL'||isCompleteFinalForecast(row));
@@ -37,7 +52,7 @@ export async function runV8VerifyForecasts(client    ,options    ={}){
     const firstBuyIds=new Set(firstBuyForecasts(liveStages).map(row=>row.id));
     const waiting=[...selected.values()].filter(item=>utcMs(item.row.deadline)<Date.now()-60000&&!done.has(item.kind+':'+item.row.id)).sort((a,b)=>Number(firstBuyIds.has(b.row.id))-Number(firstBuyIds.has(a.row.id))||String(b.row.race_date).localeCompare(String(a.row.race_date)));
     const groups=groupBy(waiting,item=>item.row.race_id),raceIds=[...groups.keys()],keys=new Set(existing.map(row=>row.verification_key));
-    if(!raceIds.length)return {...summary,remaining_sources:0,completed_at:new Date().toISOString()};
+    if(!raceIds.length)return {...summary,remaining_sources:0,dates_skipped:skipped,completed_at:new Date().toISOString()};
     // Batched reads keep a full day's replay from making three list calls per race.
     const raceBudget=Math.min(budget,Date.now()+30000);
     const [races,allResults,allProof]=await Promise.all([
@@ -77,7 +92,9 @@ export async function runV8VerifyForecasts(client    ,options    ={}){
         const raceMatch=validateResearchRace(item.row,race,item.kind);
         if(!raceMatch.ok){hold(raceMatch.reason);continue;}
         const input={forecast:item.row,race,result:results,provenance:proof,now:new Date().toISOString()};
-        let output=item.kind==='FORECAST'?settleForecast(input):item.kind==='REPLAY'?settleReplayForecast(input):settleExternal({...input,external:item.row});
+        let output;
+        try{output=item.kind==='FORECAST'?settleForecast(input):item.kind==='REPLAY'?settleReplayForecast(input):settleExternal({...input,external:item.row});}
+        catch{hold('SETTLEMENT_EXCEPTION');continue;}
         if(!output.ok&&output.reason==='REFUND_OR_CANCELLATION_REQUIRES_REVIEW'&&item.kind!=='EXTERNAL')output=settleExcludedForecast(input);
         if(!output.ok){hold(output.reason||'SETTLEMENT_HELD');continue;}
         if(keys.has(output.record.verification_key)){summary.existing++;continue;}
@@ -106,7 +123,6 @@ export async function runV8VerifyForecasts(client    ,options    ={}){
         }
       }
     }
-    return {...summary,ok:summary.errors===0,remaining_sources:Math.max(0,waiting.length-summary.created-summary.existing),completed_at:new Date().toISOString(),duration_ms:Date.now()-started};
+    return {...summary,ok:summary.errors===0,remaining_sources:Math.max(0,waiting.length-summary.created-summary.existing),dates_skipped:skipped,completed_at:new Date().toISOString(),duration_ms:Date.now()-started};
   }finally{if(lock)await releaseLock(client,lock).catch(()=>{});}
 }
-
