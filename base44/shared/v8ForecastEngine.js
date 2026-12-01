@@ -6,7 +6,7 @@ import {rankScenarioTicketCandidates, SCENARIO_TICKET_REVISION, SCENARIO_TICKET_
 import {buildRacerParameters, parameterBoatFields} from './v8RacerParameters.js';
 import {buildEntryModel,applyEntryHypothesis} from './v8EntryModel.js';
 import {buildEmpiricalEvidence,attachEmpiricalBoatEvidence,buildEmpiricalScenarios} from './v8EmpiricalScenarios.js';
-import {buildScenarioModelComparison,COURSE_FIRST_MODEL_REVISION,COURSE_FIRST_WEIGHT} from './v8CourseFirstModel.js';
+import {buildScenarioModelComparison,modelTicketEvidence,COURSE_FIRST_MODEL_REVISION,COURSE_FIRST_WEIGHT} from './v8CourseFirstModel.js';
 import {buildRecentLaneEvidence,recentLaneEvidenceKey,RECENT_LANE_PRIOR_STRENGTH} from './v8RecentLaneEvidence.js';
 import {buildVenueEvidence,venueEvidenceKey,applyVenueToScenarios,buildFinalTicketSelection,decideFinalSelection,
   FINAL_SELECTION_REVISION,FINAL_BUY_POLICY_REVISION} from './v8FinalTickets.js';
@@ -259,22 +259,32 @@ function scoreBoats(boats, stage, sumEvidence, recentEvidence) {
     }),
   };
 }
-function candidateTicketRankings({boats, scenarios, stage, exhibitionComplete, venueSujiProfile = null, venueProfile = null}) {
-  if (!scenarios.length) return [];
+const TICKET_SCENARIO_WEIGHT = .58, TICKET_CONDITIONAL_WEIGHT = .42;
+// Both models rank the same conditional tickets; only the scenario score they
+// are combined with differs, so the two candidate lists stay comparable.
+function modelTicketRankings({boats, scenarios, stage, exhibitionComplete, venueSujiProfile = null, venueProfile = null}) {
+  if (!scenarios.length) return {improved: [], current: []};
   const byTicket = new Map();
   for (const scenario of scenarios) {
+    const currentScenario = finite(scenario.current_model_score) ? scenario.current_model_score : scenario.score;
     for (const conditional of rankScenarioTicketCandidates({scenario, boats, stage, exhibitionComplete, venueSujiProfile, venueProfile})) {
-      const row = {...conditional, score:scenario.score * .58 + conditional.score * .42,
+      const row = {...conditional, score:scenario.score * TICKET_SCENARIO_WEIGHT + conditional.score * TICKET_CONDITIONAL_WEIGHT,
+        current_score:round(currentScenario * TICKET_SCENARIO_WEIGHT + conditional.score * TICKET_CONDITIONAL_WEIGHT),
         score_type:'UNCALIBRATED_RESEARCH_TICKET_SCORE',
-        ranking_components:{scenario_score:scenario.score,scenario_weight:.58,
-          conditional_score:conditional.score,conditional_weight:.42}};
+        ranking_components:{scenario_score:scenario.score,current_model_scenario_score:round(currentScenario),
+          scenario_weight:TICKET_SCENARIO_WEIGHT,conditional_score:conditional.score,conditional_weight:TICKET_CONDITIONAL_WEIGHT}};
       const previous = byTicket.get(row.ticket);
       if (!previous || row.score > previous.score || (row.score === previous.score && row.scenario_key.localeCompare(previous.scenario_key) < 0)) {
         byTicket.set(row.ticket, row);
       }
     }
   }
-  return [...byTicket.values()].sort((a, b) => b.score - a.score || a.ticket.localeCompare(b.ticket)).slice(0, 8);
+  const rows = [...byTicket.values()];
+  return {
+    improved: [...rows].sort((a, b) => b.score - a.score || a.ticket.localeCompare(b.ticket)).slice(0, 12),
+    current: [...rows].sort((a, b) => b.current_score - a.current_score || a.ticket.localeCompare(b.ticket)).slice(0, 12)
+      .map(row => ({...row, score: row.current_score, score_model: 'PREVIOUS_RULE'})),
+  };
 }
 function useBaseline(baseline, race, now, replay = false) {
   if (!baseline?.id || !['DAY_BEFORE', 'PRE'].includes(baseline.stage) || baseline.race_key !== race.race_key
@@ -579,9 +589,13 @@ function buildForecast({ race, entries = [], stage, now: nowText, baseline = nul
   }
   racerEvidence.non_exhibition_inputs_changed=comparison.non_exhibition_inputs_changed===true;
   racerEvidence.non_exhibition_changes=comparison.non_exhibition_changes||[];
-  const researchTicketRankings = candidateTicketRankings({boats:allEvaluated,scenarios,stage,exhibitionComplete:complete,
+  const modelTickets = modelTicketRankings({boats:allEvaluated,scenarios,stage,exhibitionComplete:complete,
     venueSujiProfile:venueEvidence.suji.profile,venueProfile:venueEvidence.profile});
+  // The saved research tickets stay the improved model's top eight; the top
+  // twelve of both models are recorded for the later result comparison.
+  const researchTicketRankings = modelTickets.improved.slice(0, 8);
   const researchTickets = researchTicketRankings.map(row=>row.ticket);
+  if (scenarioModelComparison) scenarioModelComparison.model_tickets = modelTicketEvidence(modelTickets);
   const finalSelection=buildFinalTicketSelection({boats:allEvaluated,scenarios,venueEvidence,stage,exhibitionComplete:complete,replay});
   const decision=decideFinalSelection({race,stage,now,baseline:savedBaseline,comparison,complete,odds,
     meaningful:evaluated.meaningful,boats:allEvaluated,selection:finalSelection,replay,entryEvidence});

@@ -3,7 +3,7 @@
 import {validatedEmpiricalRacerHistory} from './v8EmpiricalHistory.js';
 import {racerScenarioEvidence,roleAdjustedBoatScore} from './v8RacerParameters.js';
 import {COURSE_FIRST_MODEL_REVISION,COURSE_FIRST_WEIGHT,QUALITY_WEIGHT,RECENT_FORM_PRIOR,
-  summarizeRecentForm,courseFirstIndex,methodShares,methodAdjustment} from './v8CourseFirstModel.js';
+  summarizeRecentForm,courseFirstIndex,methodShares,methodEdgeAdjustment} from './v8CourseFirstModel.js';
 
 export const EMPIRICAL_SCENARIO_REVISION='V8_EMPIRICAL_SCENARIOS_1';
 export const EMPIRICAL_FINISH_PRIOR=20;
@@ -140,19 +140,22 @@ export function buildEmpiricalScenarios({boats=[],evidence,venueProfile=null,com
       const count=stats?.winning_methods?.[METHODS[method]]||0,prior=rate(venue?.winning_methods?.[METHODS[method]]);
       // A neutral ranking reference is not exposed as an observed frequency.
       const reference=prior===null?1/methods.length:prior/100;
-      return {method,count,prior,weight:(count+EMPIRICAL_METHOD_PRIOR*reference)/(ownWins+EMPIRICAL_METHOD_PRIOR)};
+      return {method,count,prior,reference,weight:(count+EMPIRICAL_METHOD_PRIOR*reference)/(ownWins+EMPIRICAL_METHOD_PRIOR)};
     });
     const maximum=Math.max(...weights.map(row=>row.weight));
     const currentHead=finite(data.current_model_head_score)?data.current_model_head_score:data.head_score;
-    for(const {method,count,prior,weight} of weights){
+    for(const {method,count,prior,reference,weight} of weights){
       const methodBasis=ownWins?(prior===null?'RACER_HISTORY':'RACER_AND_VENUE_HISTORY'):prior===null?'UNAVAILABLE':'VENUE_HISTORY';
       // Previous rule, kept only to reproduce the earlier model on the same
       // inputs: this boat's method weight relative to its strongest method.
       const adjustment=(weight-maximum)*15;
-      // Improved rule: the observed share of this boat's course wins by method,
-      // blended with the venue method mix. This is what ranks the improved
-      // scenarios, so an observed method tendency actually changes the order.
-      const shareAdjustment=methodAdjustment(shares[method],methods.length);
+      // Improved rule: how far this boat's observed winning-method share sits
+      // above the share already expected at this course. It is what ranks the
+      // improved scenarios, so a real method tendency changes the order, while
+      // the venue's own method mix is not counted a second time.
+      // The reference is compared at the same precision as the stored share, so
+      // an even split is exactly neutral instead of a rounding artefact.
+      const shareAdjustment=methodEdgeAdjustment({share:shares[method],reference:round(reference)});
       const empirical={revision:EMPIRICAL_SCENARIO_REVISION,course,head_score:data.head_score,
         course_sample_size:data.course_sample_size,course_first_rate:data.course_first_rate,
         course_first_rate_basis:data.course_first_rate_basis,recent_course_first_rate:data.recent_course_first_rate,

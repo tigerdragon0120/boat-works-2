@@ -179,3 +179,24 @@ test('a corrected timetable settles first BUY and latest FINAL and clears covera
  const repeated=await env.runV8VerifyForecasts(env.client,{dates:[updatedRace.race_date]});
  assert.equal(repeated.created,0);assert.equal(env.data.V8ForecastVerification.length,3);
 });
+test('both models record leader, winning method and top candidate agreement',()=>{
+  const comparison={revision:'V8_COURSE_FIRST_MODEL_1',
+    current:{scenario_key:'escape1',leader:1,method:'ESCAPE'},
+    improved:{scenario_key:'makuri2',leader:2,method:'MAKURI'},changed_count:2,
+    model_tickets:{improved:{top6:['2-1-3','1-2-3'],top12:['2-1-3','1-2-3','2-3-1']},
+      current:{top6:['1-2-3'],top12:['1-2-3','1-3-2']}}};
+  const out=settle(forecast('FINAL',{scenario_model_comparison:comparison}));
+  assert.equal(out.ok,true);
+  const agreement=out.record.model_agreement;
+  assert.equal(agreement.winner,1);
+  assert.equal(agreement.current_leader_hit,true);assert.equal(agreement.improved_leader_hit,false);
+  assert.equal(agreement.actual_method,'ESCAPE');
+  assert.equal(agreement.current_method_hit,true);assert.equal(agreement.improved_method_hit,false);
+  assert.equal(agreement.current_top6_hit,true);assert.equal(agreement.improved_top6_hit,true);
+  assert.equal(agreement.current_top12_hit,true);assert.equal(agreement.improved_top12_hit,true);
+  const miss=settle(forecast('FINAL',{scenario_model_comparison:{...comparison,
+    model_tickets:{improved:{top6:['2-1-3'],top12:['2-1-3','2-3-1']},current:{top6:['3-1-2'],top12:['3-1-2']}}}}));
+  assert.equal(miss.record.model_agreement.current_top6_hit,false);
+  assert.equal(miss.record.model_agreement.improved_top12_hit,false);
+  assert.equal(settle(forecast('FINAL')).record.model_agreement,undefined);
+});

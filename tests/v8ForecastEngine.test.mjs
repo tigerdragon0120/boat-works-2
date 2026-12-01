@@ -292,3 +292,14 @@ test('post-race weather is not accepted as pre-race evidence', () => {
   assert.equal(result.conditions.used_for_scoring, false);
   assert.ok(result.missing.includes('TIDE_NOT_CONNECTED'));
 });
+test('both models record their top six and top twelve candidate sets on the same inputs', () => {
+  const record = buildRaceForecast(finalArgs()).record;
+  const tickets = record.scenario_model_comparison.model_tickets;
+  assert.equal(record.research_tickets.length, 8);
+  assert.ok(tickets.improved.top12.length >= 6 && tickets.current.top12.length >= 6);
+  assert.deepEqual(tickets.improved.top6, tickets.improved.top12.slice(0, 6));
+  assert.deepEqual(tickets.current.top6, tickets.current.top12.slice(0, 6));
+  assert.deepEqual(record.research_tickets, tickets.improved.top12.slice(0, 8));
+  assert.ok(record.scenario_model_comparison.dedup_audit.some(row => row.basis === 'COURSE_WIN_RATE' && row.status === 'DEDUPED'));
+  assert.ok(record.scenario_model_comparison.dedup_audit.some(row => row.basis === 'VENUE_WEATHER_OUTCOME'));
+});

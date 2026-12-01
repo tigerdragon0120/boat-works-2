@@ -63,16 +63,22 @@ test('fifth-course makurizashi can be the leading scenario with observed own-cou
   assert.match(scenario(result,'5_MAKURISASHI').reason,/10走で1着8回/);
 });
 
-test('venue-specific observed method shares change ordering while missing personal rates remain null',()=>{
+test('venue method mix is the reference and only an observed personal deviation moves ordering',()=>{
   const venue=preferred=>({courses:{'2':{winning_methods:{差し:preferred==='差し'?80:10,まくり:preferred==='まくり'?80:10}},
     '5':{winning_methods:{差し:5,まくり:10,まくり差し:80}}}});
-  const a=forecast([],{venueProfile:venue('差し')}),b=forecast([],{venueProfile:venue('まくり')});
-  assert.ok(scenario(a,'2_SASHI').score>scenario(a,'2_MAKURI').score);
-  assert.ok(scenario(b,'2_MAKURI').score>scenario(b,'2_SASHI').score);
-  assert.ok(scenario(a,'5_MAKURISASHI').score>scenario(a,'5_MAKURI').score);
+  const a=forecast([],{venueProfile:venue('差し')});
+  // Without personal method history the venue mix is only the baseline, so it is
+  // not added again as a second inside-course bonus.
+  assert.equal(scenario(a,'2_SASHI').score,scenario(a,'2_MAKURI').score);
   assert.equal(scenario(a,'2_SASHI').empirical_evidence.method_rate,null);
   assert.equal(scenario(a,'2_SASHI').empirical_evidence.method_basis,'VENUE_HISTORY');
   assert.equal(scenario(a,'2_SASHI').empirical_evidence.method_sample_size,0);
+  assert.equal(scenario(a,'2_SASHI').empirical_evidence.method_share_adjustment,0);
+  // A personal method record that deviates from the venue mix does move the order.
+  const b=forecast([entry(2,history(2,2,repeat(win('差し'),8)))],{venueProfile:venue('まくり')});
+  assert.ok(scenario(b,'2_SASHI').score>scenario(b,'2_MAKURI').score);
+  assert.ok(scenario(b,'2_SASHI').empirical_evidence.method_share_adjustment>0);
+  assert.ok(scenario(b,'2_MAKURI').empirical_evidence.method_share_adjustment<0);
 });
 
 test('an officially observed method is retained even outside the usual course candidate list',()=>{

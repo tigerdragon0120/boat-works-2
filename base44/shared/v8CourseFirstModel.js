@@ -98,6 +98,18 @@ export function methodShares({stats, venueCourse, methods = METHOD_KEYS} = {}) {
   return out;
 }
 
+/**
+ * Observed method edge: how far this boat's winning-method share sits above the
+ * share already expected at this course (the venue's method mix, or an even
+ * split when unavailable). A boat without its own method history matches the
+ * reference exactly, so the venue's own inside-course tendency is not added a
+ * second time; only the boat's observed deviation moves its scenarios.
+ */
+export function methodEdgeAdjustment({share, reference} = {}) {
+  if (!finite(share) || !finite(reference)) return 0;
+  return round(Math.max(-METHOD_SHARE_CAP, Math.min(METHOD_SHARE_CAP, (share - reference) * METHOD_SHARE_SCALE)));
+}
+
 /** Absolute method adjustment: above-uniform shares raise outer-course wins. */
 export function methodAdjustment(share, methodCount) {
   if (!finite(share) || !Number.isInteger(methodCount) || methodCount < 1) return 0;
@@ -136,8 +148,33 @@ export function buildScenarioModelComparison({scenarios = [], venueEvidence = nu
       rule: 'COURSE_EFFECT_APPLIED_ONCE',
       venue_course_first_rate: rate(venueEvidence?.profile?.courses?.['1']?.first_rate),
       applied_once_at: 'EMPIRICAL_HEAD_SCORE',
-      deduped: ['COURSE_FINISH_TERM_REMOVED_FROM_QUALITY'],
+      deduped: ['COURSE_FINISH_TERM_REMOVED_FROM_QUALITY','COURSE_WIN_FEATURE_REMOVED_FROM_QUALITY'],
     },
+    // Every adjustment basis and where it is applied, so a second application of
+    // the same evidence is visible. Independent evidence is kept as it is.
+    dedup_audit: [
+      {basis:'COURSE_FINISH_RATE',applied_at:'EMPIRICAL_HEAD_SCORE',removed_from:['QUALITY_COURSE_FINISH_TERM'],status:'DEDUPED'},
+      {basis:'COURSE_WIN_RATE',applied_at:'EMPIRICAL_HEAD_SCORE',removed_from:['QUALITY_COURSE_WIN_FEATURE'],status:'DEDUPED'},
+      {basis:'WINNING_METHOD_SHARE',applied_at:'SCENARIO_METHOD_ADJUSTMENT',removed_from:['VENUE_METHOD_PRIOR_IN_IMPROVED_SCORE'],status:'DEDUPED'},
+      {basis:'VENUE_COURSE_BASELINE',applied_at:'VENUE_COMPARISON_STEP',removed_from:[],status:'APPLIED_ONCE'},
+      {basis:'VENUE_METHOD_RATE',applied_at:'VENUE_COMPARISON_STEP',removed_from:[],status:'PREVIOUS_MODEL_ONLY'},
+      {basis:'VENUE_WEATHER_OUTCOME',applied_at:'WEATHER_STEP',removed_from:[],status:'APPLIED_ONCE_INDEPENDENT'},
+      {basis:'VENUE_SUJI_TRIFECTA',applied_at:'CONDITIONAL_TICKET_STEP',removed_from:[],status:'APPLIED_ONCE_INDEPENDENT'},
+      {basis:'RACER_SECOND_THIRD_RATE',applied_at:'CONDITIONAL_TICKET_STEP',removed_from:[],status:'APPLIED_ONCE_INDEPENDENT'},
+    ],
     rows: improvedOrder,
   };
+}
+
+/**
+ * Candidate trifecta sets of both models, recorded on the forecast so the later
+ * result comparison can check the top six and top twelve of each.
+ */
+export function modelTicketEvidence(rankings = {}) {
+  const set = rows => {
+    const list = (Array.isArray(rows) ? rows : []).map(row => row?.ticket).filter(Boolean);
+    return {top6: list.slice(0, 6), top12: list.slice(0, 12)};
+  };
+  return {improved: set(rankings.improved), current: set(rankings.current),
+    score_type: 'UNCALIBRATED_RESEARCH_TICKET_SCORE', probability_calibrated: false};
 }

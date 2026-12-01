@@ -168,12 +168,27 @@ function settle({source, sourceKind, race, result: resultInput, provenance, now,
   if(modelComparison?.revision==='V8_COURSE_FIRST_MODEL_1'){
     const currentLeader=Number(modelComparison.current?.leader),improvedLeader=Number(modelComparison.improved?.leader);
     const leaderHit=value=>Number.isInteger(value)&&value>=1&&value<=6?value===winner:null;
+    // Winning method and the top six / top twelve trifecta candidates are
+    // recorded for both models. A candidate set that was not saved stays null,
+    // never a silent miss.
+    const tickets=modelComparison.model_tickets||{};
+    const candidateHit=(model,size)=>{
+      const list=tickets[model]?.['top'+size];
+      return Array.isArray(list)&&list.length&&list.every(validTicket)?list.includes(result.result_trifecta):null;
+    };
+    const currentMethod=methodKey(modelComparison.current?.method),improvedMethod=methodKey(modelComparison.improved?.method);
+    const methodHit=value=>actualMethod&&value?actualMethod===value:null;
     record.model_agreement={revision:modelComparison.revision,
       current_top_scenario_key:modelComparison.current?.scenario_key||null,
       improved_top_scenario_key:modelComparison.improved?.scenario_key||null,
       current_leader:Number.isInteger(currentLeader)?currentLeader:null,
       improved_leader:Number.isInteger(improvedLeader)?improvedLeader:null,winner,
       current_leader_hit:leaderHit(currentLeader),improved_leader_hit:leaderHit(improvedLeader),
+      actual_method:actualMethod,current_method:currentMethod,improved_method:improvedMethod,
+      current_method_hit:methodHit(currentMethod),improved_method_hit:methodHit(improvedMethod),
+      current_top6_hit:candidateHit('current',6),improved_top6_hit:candidateHit('improved',6),
+      current_top12_hit:candidateHit('current',12),improved_top12_hit:candidateHit('improved',12),
+      candidate_scope:'TRIFECTA_RESEARCH_TICKETS',
       models_agree:Number.isInteger(currentLeader)&&currentLeader===improvedLeader,
       changed_scenario_count:Number.isInteger(modelComparison.changed_count)?modelComparison.changed_count:null,
       score_type:'UNCALIBRATED_SCENARIO_COMPARISON',probability_calibrated:false};
