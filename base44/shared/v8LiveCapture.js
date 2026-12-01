@@ -3,6 +3,8 @@ import {acquireLock,releaseLock} from './concurrencyLock.js';
 import {selectV7RaceEntries} from './v7RaceEntrySelector.js';
 import {utcMs} from './v7FeatureObservation.js';
 import {buildRaceForecast,FORECAST_REVISION} from './v8ForecastEngine.js';
+import {loadLearningInputs} from './v8Calibration.js';
+import {TRIFECTA_PROBABILITY_REVISION} from './v8TrifectaProbability.js';
 import {jstDate,readV8Rows,groupBy,chronological,canonicalForecasts} from './v8Repository.js';
 import {loadLatestRacerDataset} from './latestRacerStore.js';
 import {enrichLatestRacerEntries} from './latestRacerEvidence.js';
@@ -376,8 +378,14 @@ export async function runV8LiveCapture(client,options={}){
               status:frameTendencies.summary.status==='READY'?'NO_DATA':frameTendencies.summary.status}))};
         }
         racerEvidence.provenance.dataset_read_status=racerDatasetRead.status;
+        // Learned inputs that already existed at this instant: the venue/grade
+        // placement profile and a validated head calibration. A missing profile
+        // or unvalidated model falls back to the legacy BUY rule explicitly.
+        const learning=await loadLearningInputs(sr,{asOf:generatedAt,stage,modelRevision:TRIFECTA_PROBABILITY_REVISION})
+          .catch(()=>({placementProfile:null,calibration:null,calibrationCheck:{ok:false,reasons:['CALIBRATION_READ_FAILED']}}));
         const output=buildRaceForecast({race:fresh,entries:racerEvidence.entries,stage,now:generatedAt,baseline,odds,weather,
-          originalExhibition:stage==='FINAL'?fresh.original_exhibition:null,venueProfile,venueSujiProfile,venueWeatherProfile});
+          originalExhibition:stage==='FINAL'?fresh.original_exhibition:null,venueProfile,venueSujiProfile,venueWeatherProfile,
+          placementProfile:learning.placementProfile,calibration:learning.calibration,calibrationCheck:learning.calibrationCheck});
         if(!output.ok){hold(output.reason||'BUILD_HELD');continue;}
         if(stage==='FINAL'&&output.record.exhibition_complete===true){
           racePhase='CHECK_EXHIBITION_COMMIT';

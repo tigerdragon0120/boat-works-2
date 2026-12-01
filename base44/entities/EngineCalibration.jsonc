@@ -1,11 +1,98 @@
 {
   "name": "EngineCalibration",
   "type": "object",
-  "description": "\u65e5\u6b21\u691c\u8a3c\u306e\u7d50\u679c\u304b\u3089\u7b97\u51fa\u3057\u305f\u4e88\u60f3\u30a8\u30f3\u30b8\u30f3\u306e\u88dc\u6b63\u5024\u3002\u4e88\u60f3\u30bb\u30c3\u30c8\u7684\u4e2d\u7387\u306e\u5e2f\u3054\u3068\u306b\u5b9f\u6e2c\u52dd\u7387\u3092\u4fdd\u6301\u3057\u3001\u6b21\u56de\u4ee5\u964d\u306e\u4e88\u60f3\u306b\u53cd\u6620\u3059\u308b\u3002",
+  "description": "\u4e88\u60f3\u30a8\u30f3\u30b8\u30f3\u306e\u5b9f\u7e3e\u88dc\u6b63\u5024\u3002\u65e5\u6b21\u691c\u8a3c\u306e\u7d50\u679c\u304b\u3089\u7b97\u51fa\u3057\u305f\u88dc\u6b63\uff08\u7d1a\u5225\u30fb\u5834\u306e\u914d\u7f6e\u30d7\u30ed\u30d5\u30a1\u30a4\u30eb\u3001\u982d\u5206\u5e03\u306e\u6821\u6b63\u30e2\u30c7\u30eb\uff09\u3092\u4fdd\u5b58\u3057\u3001\u6b21\u56de\u4ee5\u964d\u306e\u4e88\u60f3\u306bas-of\u3067\u8aad\u307f\u8fbc\u3080\u3002\u6821\u6b63\u306f\u5b66\u7fd2\u671f\u9593\u30fb\u8a55\u4fa1\u671f\u9593\u30fb\u6307\u6a19\u30fb\u5229\u7528\u53ef\u80fd\u6642\u523b\u3092\u6301\u3061\u3001\u305d\u306e\u6642\u523b\u4ee5\u524d\u306b\u78ba\u5b9a\u3057\u305f\u3082\u306e\u3060\u3051\u3092\u4f7f\u7528\u3059\u308b\u3002",
   "properties": {
     "engine": {
       "type": "string",
-      "description": "\u5bfe\u8c61\u30a8\u30f3\u30b8\u30f3(v6.5 \u306a\u3069)"
+      "description": "\u5bfe\u8c61\u30a8\u30f3\u30b8\u30f3\u307e\u305f\u306f\u30e2\u30c7\u30ebID(V8_TRIFECTA_HEAD / V8_PLACEMENT_PROFILE \u306a\u3069)"
+    },
+    "calibration_key": {
+      "type": "string",
+      "description": "\u30e2\u30c7\u30ebID|\u30e2\u30c7\u30eb\u7248|\u6bb5\u968e \u306e\u4e00\u610f\u30ad\u30fc"
+    },
+    "revision": {
+      "type": "string",
+      "description": "\u88dc\u6b63\u65b9\u5f0f\u306e\u7248"
+    },
+    "model_id": {
+      "type": "string"
+    },
+    "model_revision": {
+      "type": "string",
+      "description": "\u6821\u6b63\u5bfe\u8c61\u306e\u78ba\u7387\u30e2\u30c7\u30eb\u7248"
+    },
+    "stage": {
+      "type": "string",
+      "description": "\u5bfe\u8c61\u6bb5\u968e(PRE/FINAL)"
+    },
+    "version": {
+      "type": "string",
+      "description": "\u6821\u6b63\u30e2\u30c7\u30eb\u306e\u7248\u3002\u5b66\u7fd2\u30b5\u30f3\u30d7\u30eb\u304c\u5909\u308f\u308b\u3068\u5909\u308f\u308b"
+    },
+    "status": {
+      "type": "string",
+      "enum": [
+        "VALIDATED",
+        "INSUFFICIENT_DATA",
+        "UNAVAILABLE",
+        "READY"
+      ],
+      "enumColors": [
+        "green",
+        "yellow",
+        "gray",
+        "blue"
+      ],
+      "description": "VALIDATED=\u4e88\u60f3\u306b\u4f7f\u7528\u3067\u304d\u308b\u6821\u6b63\u6e08\u307f\u30e2\u30c7\u30eb / INSUFFICIENT_DATA=\u30c7\u30fc\u30bf\u4e0d\u8db3\u3067\u672a\u6821\u6b63"
+    },
+    "reasons": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "description": "\u4e0d\u8db3\u7406\u7531(\u5177\u4f53\u7684\u306a\u4ef6\u6570\u30fb\u671f\u9593\u3092\u542b\u3080)"
+    },
+    "parameter": {
+      "type": "object",
+      "description": "\u6821\u6b63\u30d1\u30e9\u30e1\u30fc\u30bf(head_scale \u306a\u3069)\u3068\u9069\u7528\u898f\u5247"
+    },
+    "train_period": {
+      "type": "object",
+      "description": "\u5b66\u7fd2\u671f\u9593(\u958b\u59cb\u30fb\u7d42\u4e86\u30fb\u4ef6\u6570)"
+    },
+    "eval_period": {
+      "type": "object",
+      "description": "\u8a55\u4fa1\u671f\u9593(\u958b\u59cb\u30fb\u7d42\u4e86\u30fb\u4ef6\u6570)"
+    },
+    "metrics": {
+      "type": "object",
+      "description": "\u5b66\u7fd2\u30fb\u8a55\u4fa1\u306e\u6307\u6a19(logloss/brier/top1_rate)"
+    },
+    "span_days": {
+      "type": "number",
+      "description": "\u30b5\u30f3\u30d7\u30eb\u306e\u671f\u9593(\u65e5)"
+    },
+    "sample_key": {
+      "type": "string",
+      "description": "\u5b66\u7fd2\u30b5\u30f3\u30d7\u30eb\u96c6\u5408\u306e\u8b58\u5225\u5b50(\u540c\u4e00\u30b5\u30f3\u30d7\u30eb\u306e\u518d\u4fdd\u5b58\u3092\u9632\u3050)"
+    },
+    "retry_conditions": {
+      "type": "object",
+      "description": "\u518d\u8a55\u4fa1\u306b\u5fc5\u8981\u306a\u4ef6\u6570\u30fb\u671f\u9593\u3068\u73fe\u72b6\u5024"
+    },
+    "profile": {
+      "type": "object",
+      "description": "\u7d1a\u5225\u30fb\u5834\u306e\u914d\u7f6e\u30d7\u30ed\u30d5\u30a1\u30a4\u30eb(\u5b9f\u7e3e\u304b\u3089\u5b66\u7fd2\u3057\u305f\u88dc\u6b63)"
+    },
+    "available_at": {
+      "type": "string",
+      "format": "date-time",
+      "description": "\u3053\u306e\u88dc\u6b63\u3092\u5229\u7528\u53ef\u80fd\u306b\u306a\u3063\u305f\u6642\u523b\u3002\u4e88\u60f3\u5224\u65ad\u6642\u70b9\u3088\u308a\u5f8c\u306a\u3089\u4f7f\u7528\u3057\u306a\u3044"
+    },
+    "computed_at": {
+      "type": "string",
+      "format": "date-time"
     },
     "sample_count": {
       "type": "number",
@@ -31,39 +118,12 @@
       "type": "array",
       "description": "\u4e88\u60f3\u30bb\u30c3\u30c8\u7684\u4e2d\u7387\u306e\u5e2f\u3054\u3068\u306e\u5b9f\u6e2c\u52dd\u7387",
       "items": {
-        "type": "object",
-        "properties": {
-          "key": {
-            "type": "string"
-          },
-          "label": {
-            "type": "string"
-          },
-          "count": {
-            "type": "number"
-          },
-          "hits": {
-            "type": "number"
-          },
-          "measured_rate": {
-            "type": "number"
-          },
-          "avg_predicted": {
-            "type": "number"
-          },
-          "reliable": {
-            "type": "boolean"
-          }
-        }
+        "type": "object"
       }
     },
     "lookback_days": {
       "type": "number",
       "description": "\u96c6\u8a08\u5bfe\u8c61\u671f\u9593(\u65e5)"
-    },
-    "computed_at": {
-      "type": "string",
-      "format": "date-time"
     }
   },
   "required": [

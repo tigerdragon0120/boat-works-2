@@ -13,8 +13,8 @@ import {buildVenueEvidence,venueEvidenceKey,applyVenueToScenarios,buildFinalTick
 import {validateVenueWeatherProfile,compactVenueWeatherProfile,matchVenueWeather,applyVenueWeatherToScenarios} from './v8VenueWeather.js';
 import {buildClassPlacement,PLACEMENT_REVISION} from './v8ClassPlacement.js';
 import {buildTrifectaProbability,TRIFECTA_PROBABILITY_REVISION} from './v8TrifectaProbability.js';
-import {computeExpectedRecovery,describeBuyWithExpectedValue,EXPECTED_VALUE_REVISION} from './v8ExpectedValue.js';
-export const FORECAST_REVISION = 'V8_FORECAST_11_COURSE_FIRST';
+import {computeExpectedRecovery,describeBuyWithExpectedValue,applyExpectedValueBuyGate,EXPECTED_VALUE_REVISION} from './v8ExpectedValue.js';
+export const FORECAST_REVISION = 'V8_FORECAST_12_PLACEMENT_CALIBRATED';
 export const FINAL_ODDS_MAX_AGE_MS = 5 * 60 * 1000;
 const CUTOFF_MS = 60000;
 const STAGES = ['DAY_BEFORE', 'PRE', 'FINAL'];
@@ -439,7 +439,8 @@ function weatherProfileEvidence(input,baseline,race,stage,now,replay){
     history_changed:!!baseline&&hash(value)!==hash(baseline.venue_weather_profile),
     newer_profile_available:!!prior&&!!current&&hash(prior)!==hash(current)};
 }
-function buildForecast({ race, entries = [], stage, now: nowText, baseline = null, odds = null, weather = null, originalExhibition = null,venueProfile=null,venueSujiProfile=null,venueWeatherProfile=null }, replay = false) {
+function buildForecast({ race, entries = [], stage, now: nowText, baseline = null, odds = null, weather = null, originalExhibition = null,venueProfile=null,venueSujiProfile=null,venueWeatherProfile=null,
+  placementProfile=null,calibration=null,calibrationCheck=null }, replay = false) {
   const now = forecastTime(nowText), deadline = forecastTime(race?.deadline);
   if (!STAGES.includes(stage)) return { ok: false, reason: 'INVALID_STAGE' };
   if (!race?.id || !/^\d{4}-\d{2}-\d{2}_\d{2}_\d{2}$/.test(race?.race_key || '')
@@ -523,14 +524,30 @@ function buildForecast({ race, entries = [], stage, now: nowText, baseline = nul
   allEvaluated=attachEmpiricalBoatEvidence(allEvaluated,empiricalEvidence);
   sum.evidence.used_for_scoring = stage === 'FINAL' && sum.evidence.status === 'READY' && evaluated.meaningful && enoughBoats;
   if (stage === 'FINAL' && sum.evidence.status !== 'READY') missing.push('SUM_NOT_APPLIED');
+  // Six-boat placement and the learned grade correction are built before the
+  // scenario scores: the correction is applied to the head of each scenario
+  // exactly once (grade is used nowhere else in the score), so a venue/grade
+  // tendency the data supports actually moves the adopted scenarios.
+  const classPlacement=buildClassPlacement({boats:allEvaluated,stage,exhibitionComplete:complete,
+    venueProfile:venueEvidence.profile,weatherEvidence,profile:placementProfile,asOf:nowText});
+  const placementByBoat=new Map((classPlacement.boats||[]).map(row=>[row.boat_number,row]));
   const venueScenarios=evaluated.meaningful&&enoughBoats?applyVenueToScenarios({scenarios:buildEmpiricalScenarios({boats:allEvaluated,evidence:empiricalEvidence,venueProfile:venueEvidence.profile,complete}),
     boats:allEvaluated,venueEvidence,stage,exhibitionComplete:complete}):[];
   const scenarios = applyVenueWeatherToScenarios({scenarios:venueScenarios,boats:allEvaluated,
     evidence:weatherEvidence,stage,exhibitionComplete:complete}).map(scenario => {
+    const placementRow=placementByBoat.get(scenario.leader);
+    const gradeAdjustment=finite(placementRow?.grade_adjustment)?placementRow.grade_adjustment:0;
     const ticketRankings=rankScenarioTicketCandidates({scenario,boats:allEvaluated,stage,exhibitionComplete:complete,
       venueSujiProfile:venueEvidence.suji.profile,venueProfile:venueEvidence.profile}).slice(0,8);
     return {
       ...scenario,
+      // The adopted scenario score carries the learned grade correction once.
+      // current_model_score keeps the previous rule untouched, so the two models
+      // stay comparable on identical inputs.
+      score:round(clamp(scenario.score+gradeAdjustment)),
+      score_before_placement:round(scenario.score),
+      placement_adjustment:gradeAdjustment,
+      placement_adjustment_basis:placementRow?.grade_adjustment_basis||null,
       recent_lane_evidence:(()=>{
         const row=recentEvidence.boats.find(item=>item.boat_number===scenario.leader);
         return row?.snapshot?{boat_number:row.boat_number,registration_number:row.registration_number,lane:row.lane,
@@ -642,15 +659,26 @@ function buildForecast({ race, entries = [], stage, now: nowText, baseline = nul
   // expected recovery that stays unvalidated until calibration exists. None of
   // these change the head score, the ticket set or the BUY decision, and none is
   // part of the forecast fingerprint, so the saved identity is unchanged.
-  const classPlacement=buildClassPlacement({boats:allEvaluated,stage,exhibitionComplete:complete,
-    venueProfile:venueEvidence.profile,weatherEvidence});
-  const probabilityModel=buildTrifectaProbability({boats:allEvaluated,placement:classPlacement,stage,exhibitionComplete:complete});
+  // The head distribution follows the adopted scenario model, and the calibrated
+  // temperature is applied only when a validated calibration record is supplied.
+  const probabilityModel=buildTrifectaProbability({boats:allEvaluated,scenarios,placement:classPlacement,stage,
+    exhibitionComplete:complete,calibration,researchTickets});
   const expectedValue=computeExpectedRecovery({
     tickets:stage==='FINAL'&&decision?.status==='BUY'&&Array.isArray(decision.tickets)&&decision.tickets.length?decision.tickets:researchTickets,
-    probabilities:probabilityModel,odds:decision?.odds,oddsCapturedAt:decision?.odds_captured_at,
-    deadline:race.deadline,calibration:null});
+    probabilities:probabilityModel,odds:decision?.odds,
+    oddsCapturedAt:decision?.odds_captured_at,oddsFetchedAt:decision?.odds_fetched_at||null,
+    oddsAvailableAt:decision?.odds_available_at||null,oddsSnapshotId:decision?.odds_snapshot_id||null,
+    now:nowText,deadline:race.deadline,calibration,calibrationCheck,stage,modelRevision:TRIFECTA_PROBABILITY_REVISION});
+  // A validated expected value takes part in the BUY decision. Without one the
+  // legacy rule stands, and the record states that data-driven fallback.
+  const buyGate=applyExpectedValueBuyGate({decision,expectedValue});
+  if(buyGate.decision)Object.assign(decision,buyGate.decision);
+  const placementProfileKey=placementProfile?fingerprint({revision:placementProfile.revision,as_of:placementProfile.as_of,
+    national:placementProfile.national_top3_rate,grades:placementProfile.grades,venues:placementProfile.venues}):null;
+  const calibrationKey=calibration?`${calibration.calibration_key||''}@${calibration.version??'unversioned'}`:null;
   const expectedValueRecord={...expectedValue,
-    buy:describeBuyWithExpectedValue({decision,expectedValue}),
+    buy:describeBuyWithExpectedValue({decision,expectedValue,calibration}),
+    buy_gate_applied:buyGate.applied,buy_gate_reason:buyGate.reason,
     model_revision:TRIFECTA_PROBABILITY_REVISION,placement_revision:PLACEMENT_REVISION};
   const maxSourceAt = Math.max(sourceTime(race), ...sorted.map(sourceTime),
     forecastTime(decision.odds_captured_at) || 0,
@@ -659,6 +687,7 @@ function buildForecast({ race, entries = [], stage, now: nowText, baseline = nul
     forecastTime(venueEvidence.profile?.available_at)||0,
     forecastTime(venueEvidence.suji.profile?.available_at)||0,forecastTime(venueEvidence.suji.snapshot_available_at)||0,
     forecastTime(weatherProfile.value?.profile?.available_at)||0,forecastTime(weatherProfile.value?.snapshot_available_at)||0,
+    forecastTime(calibration?.available_at)||0,
     ...recentEvidence.boats.map(row=>forecastTime(row.available_at)||0),
     ...entryEvidence.boats.map(row=>forecastTime(row.source_available_at)||0),
     ...empiricalEvidence.boats.map(row=>forecastTime(row.latest_source_at)||0),
@@ -676,6 +705,8 @@ function buildForecast({ race, entries = [], stage, now: nowText, baseline = nul
     odds: decision.odds, decision, conditions, sum_evidence: sum.evidence, original_exhibition: sum.original_exhibition,
     racer_evidence:racerHashEvidence,entry_key:entryKey,empirical_key:empiricalEvidence.source_key,
     venue_evidence:venueEvidence,venue_weather_profile:weatherProfile.value,weather_evidence:weatherEvidence,final_selection:finalSelection,
+    placement_profile_key:placementProfileKey,calibration_key:calibrationKey,
+    placement_adjustments:classPlacement.boats.map(row=>[row.boat_number,row.grade_adjustment]),
     recent_lane_evidence:Object.fromEntries(Object.entries(recentEvidence).filter(([key])=>key!=='as_of')),
     scenario_tickets:scenarios.map(scenario => ({key:scenario.key,tickets:scenario.tickets,
       rankings:scenario.ticket_rankings,revision:scenario.ticket_revision})),
@@ -701,6 +732,8 @@ function buildForecast({ race, entries = [], stage, now: nowText, baseline = nul
     venue_evidence:venueEvidence,venue_key:venueKey,final_selection:finalSelection,
     scenario_model_comparison:scenarioModelComparison,ticket_consistency:ticketConsistency,
     venue_weather_profile:weatherProfile.value,weather_evidence:weatherEvidence,
+    placement_profile:{key:placementProfileKey,status:placementProfile?.status||'UNAVAILABLE',
+      sample_size:Number(placementProfile?.sample_size||0)||null,revision:placementProfile?.revision||null},
     class_placement:classPlacement,probability_model:probabilityModel,expected_value:expectedValueRecord,
     score_type: 'UNCALIBRATED_RESEARCH_SCORE', model_label: '展開仮説 V8',
     gender_model: race.is_womens === true ? 'WOMENS' : race.is_womens === false ? 'OPEN' : 'UNKNOWN',
@@ -724,6 +757,11 @@ function buildForecast({ race, entries = [], stage, now: nowText, baseline = nul
       course_first_emphasis_weight:scenarioModelComparison?.revision===COURSE_FIRST_MODEL_REVISION?COURSE_FIRST_WEIGHT:null,
       course_effect_deduplicated:scenarioModelComparison?.inside_advantage?.deduped||[],
       scenario_model_compared:!!scenarioModelComparison,
+      placement_profile_key:placementProfileKey,calibration_key:calibrationKey,
+      calibration_status:calibration?calibration.status:'UNAVAILABLE',
+      grade_adjustment_used:scenarios.some(row=>finite(row.placement_adjustment)&&row.placement_adjustment!==0),
+      expected_value_gate:decision?.expected_value_gate?.status||null,
+      buy_policy:decision?.buy_policy||'LEGACY_RULE_UNCALIBRATED',
       ticket_consistency_revision:ticketConsistency?.revision||null,
       ticket_consistency_explanation:ticketConsistency?.explanation||null,
       ticket_scenario_weight:ticketConsistency?1:null,

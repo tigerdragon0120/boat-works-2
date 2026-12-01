@@ -9,6 +9,7 @@ import {runV8ReplayForecasts} from '../../shared/v8ReplayCapture.js';
 import {runV8VerifyForecasts} from '../../shared/v8VerificationRunner.js';
 import {SETTLEMENT_REVISION} from '../../shared/v8Settlement.js';
 import {buildResearchRows} from '../../shared/v8ResearchTableStore.js';
+import {refreshV8Learning,MAX_LOOKBACK_DAYS} from '../../shared/v8Calibration.js';
 
 export async function runV8CompleteRaceResearch(client:any,options:any={}){
   const sr=client.asServiceRole.entities,started=Date.now(),today=jstDate();
@@ -45,6 +46,12 @@ export async function runV8CompleteRaceResearch(client:any,options:any={}){
     if(remaining()>10000){
       try{summary.verification=await runV8VerifyForecasts(client,{dates:[day.race_date],max_created:Math.max(20,120-Number(summary.forecasts?.created||0)),budgetMs:Math.min(30000,remaining()-7000)});}
       catch(error:any){summary.errors.push({phase:'VERIFICATION',reason:String(error?.message||'VERIFICATION_FAILED').slice(0,120)});}
+    }
+    // 学習の更新（級別・場の配置プロファイルと頭分布の校正）は、この既存の日次フローで
+    // 行う。追加のデータ取得はせず、保存済みの研究行だけを読み直して更新する。
+    if(remaining()>6000){
+      try{summary.learning=await refreshV8Learning(client,{date:day.race_date,days:MAX_LOOKBACK_DAYS,budgetMs:Math.min(12000,remaining()-4000)});}
+      catch(error:any){summary.errors.push({phase:'LEARNING',reason:String(error?.message||'LEARNING_REFRESH_FAILED').slice(0,120)});}
     }
     const readBudget=Date.now()+Math.max(1000,Math.min(15000,remaining()));
     const [races,forecasts,verifications]=await Promise.all([

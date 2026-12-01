@@ -217,7 +217,7 @@ test('final content identity is deterministic, changes with quotes and preserves
 });
 test('new forecasts persist independent ticket sets for every scenario in both stages', () => {
   for (const record of [buildRaceForecast({race,entries,stage:'PRE',now:preNow}).record,buildRaceForecast(finalArgs()).record]) {
-    assert.equal(record.revision,'V8_FORECAST_11_COURSE_FIRST');
+    assert.equal(record.revision,'V8_FORECAST_12_PLACEMENT_CALIBRATED');
     assert.equal(record.empirical_evidence.revision,'V8_EMPIRICAL_SCENARIOS_1');
     assert.ok(record.scenarios.length>=15);
     for (const scenario of record.scenarios) {
