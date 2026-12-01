@@ -216,7 +216,7 @@ test('final content identity is deterministic, changes with quotes and preserves
 });
 test('new forecasts persist independent ticket sets for every scenario in both stages', () => {
   for (const record of [buildRaceForecast({race,entries,stage:'PRE',now:preNow}).record,buildRaceForecast(finalArgs()).record]) {
-    assert.equal(record.revision,'V8_FORECAST_10_EMPIRICAL_ENTRY');
+    assert.equal(record.revision,'V8_FORECAST_11_COURSE_FIRST');
     assert.equal(record.empirical_evidence.revision,'V8_EMPIRICAL_SCENARIOS_1');
     assert.ok(record.scenarios.length>=15);
     for (const scenario of record.scenarios) {
@@ -292,4 +292,3 @@ test('post-race weather is not accepted as pre-race evidence', () => {
   assert.equal(result.conditions.used_for_scoring, false);
   assert.ok(result.missing.includes('TIDE_NOT_CONNECTED'));
 });
-

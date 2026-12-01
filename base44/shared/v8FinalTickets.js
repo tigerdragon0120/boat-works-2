@@ -99,8 +99,14 @@ export function applyVenueToScenarios({scenarios=[],boats=[],venueEvidence,stage
     const empirical=scenario.empirical_evidence?.revision==='V8_EMPIRICAL_SCENARIOS_1';
     const prior=empirical?(finite(first)?first:null):finite(first)&&finite(methodRate)?first*methodRate/100:null;
     const updated=mix(scenario.score,prior),used=finite(prior);
+    // The previous rule's score is carried through the same venue step so the
+    // two models stay comparable after every adjustment.
+    const currentBefore=finite(scenario.current_model_score)?scenario.current_model_score:null;
+    const currentAfter=currentBefore===null?null:round(clamp(mix(currentBefore,prior)));
     if(used)venueEvidence.used=true;
     return {...scenario,score:round(clamp(updated)),score_without_venue:scenario.score,
+      current_model_score:currentAfter??scenario.current_model_score,
+      current_model_score_without_venue:currentBefore,
       venue_adjustment:round(updated-scenario.score),venue_prior_score:round(prior),
       venue_evidence:{used,snapshot_id:used?venueEvidence.profile.snapshot_id:null,course,first_rate:finite(first)?first:null,
         method:METHODS[scenario.method]||null,method_rate:finite(methodRate)?methodRate:null,method_basis:'AMONG_COURSE_WINNERS',method_applied_in_empirical_ranking:empirical,

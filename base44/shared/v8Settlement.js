@@ -162,9 +162,27 @@ function settle({source, sourceKind, race, result: resultInput, provenance, now,
       } : {}),
     },
   };
+  // Agreement of each model's top scenario with the confirmed result. This is a
+  // recorded comparison, not a calibrated probability.
+  const modelComparison=sourceKind!=='EXTERNAL'?source.scenario_model_comparison:null;
+  if(modelComparison?.revision==='V8_COURSE_FIRST_MODEL_1'){
+    const currentLeader=Number(modelComparison.current?.leader),improvedLeader=Number(modelComparison.improved?.leader);
+    const leaderHit=value=>Number.isInteger(value)&&value>=1&&value<=6?value===winner:null;
+    record.model_agreement={revision:modelComparison.revision,
+      current_top_scenario_key:modelComparison.current?.scenario_key||null,
+      improved_top_scenario_key:modelComparison.improved?.scenario_key||null,
+      current_leader:Number.isInteger(currentLeader)?currentLeader:null,
+      improved_leader:Number.isInteger(improvedLeader)?improvedLeader:null,winner,
+      current_leader_hit:leaderHit(currentLeader),improved_leader_hit:leaderHit(improvedLeader),
+      models_agree:Number.isInteger(currentLeader)&&currentLeader===improvedLeader,
+      changed_scenario_count:Number.isInteger(modelComparison.changed_count)?modelComparison.changed_count:null,
+      score_type:'UNCALIBRATED_SCENARIO_COMPARISON',probability_calibrated:false};
+  }
   if(excludeRefund){
     record.status='EXCLUDED_REFUND';record.buy_selected=false;record.buy_tickets=[];record.buy_stake=0;
     for(const key of ['research_hit','research_return','buy_hit','buy_return','net_return','scenario_leader_hit','winning_method_hit'])delete record[key];
+    // A refund has no winning outcome, so neither model records a hit.
+    delete record.model_agreement;
     record.provenance.exclusion_reason='REFUND_OR_CANCELLATION_REQUIRES_REVIEW';
   }
   if(sourceKind !== 'EXTERNAL'){

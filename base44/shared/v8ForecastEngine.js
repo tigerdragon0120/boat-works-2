@@ -6,11 +6,12 @@ import {rankScenarioTicketCandidates, SCENARIO_TICKET_REVISION, SCENARIO_TICKET_
 import {buildRacerParameters, parameterBoatFields} from './v8RacerParameters.js';
 import {buildEntryModel,applyEntryHypothesis} from './v8EntryModel.js';
 import {buildEmpiricalEvidence,attachEmpiricalBoatEvidence,buildEmpiricalScenarios} from './v8EmpiricalScenarios.js';
+import {buildScenarioModelComparison,COURSE_FIRST_MODEL_REVISION,COURSE_FIRST_WEIGHT} from './v8CourseFirstModel.js';
 import {buildRecentLaneEvidence,recentLaneEvidenceKey,RECENT_LANE_PRIOR_STRENGTH} from './v8RecentLaneEvidence.js';
 import {buildVenueEvidence,venueEvidenceKey,applyVenueToScenarios,buildFinalTicketSelection,decideFinalSelection,
   FINAL_SELECTION_REVISION,FINAL_BUY_POLICY_REVISION} from './v8FinalTickets.js';
 import {validateVenueWeatherProfile,compactVenueWeatherProfile,matchVenueWeather,applyVenueWeatherToScenarios} from './v8VenueWeather.js';
-export const FORECAST_REVISION = 'V8_FORECAST_10_EMPIRICAL_ENTRY';
+export const FORECAST_REVISION = 'V8_FORECAST_11_COURSE_FIRST';
 export const FINAL_ODDS_MAX_AGE_MS = 5 * 60 * 1000;
 const CUTOFF_MS = 60000;
 const STAGES = ['DAY_BEFORE', 'PRE', 'FINAL'];
@@ -167,7 +168,8 @@ function scoreBoats(boats, stage, sumEvidence, recentEvidence) {
     const core=weightedMean(common.map(([key,weight,convert])=>[convert(boat[key]),weight]));
     if(!grouped){
       if(s){s.reason=r.reason;s.base_before=round(core);s.base_after=round(core);}
-      return {...boat,base_score:round(core),racer_parameters:{...p,used_for_scoring:false,used_features:[],role_finish_used:false,
+      return {...boat,base_score:round(core),quality_without_course_finish:round(core),
+        racer_parameters:{...p,used_for_scoring:false,used_features:[],role_finish_used:false,
         effective_avg_st:null,start_score:null,start_basis:'OVERALL_AVG_ST'}};
     }
     const individualFinish=finishValue(p.adjusted),populationFinish=finishValue(p.prior);
@@ -211,6 +213,9 @@ function scoreBoats(boats, stage, sumEvidence, recentEvidence) {
     const startBasis=individualST!==null?(finite(referenceRank)?'COURSE_AVG_ST_AND_RANK':'COURSE_AVG_ST')
       :startKind==='COURSE_POPULATION'?'COURSE_POPULATION':startKind==='CORE_NEUTRAL'?'CORE_NEUTRAL':'OVERALL_AVG_ST';
     return {...boat,base_score:round(after),start_parameter_score:round(startAfter),course_finish_score:round(finishAfter),
+      // Quality with the course-finish term removed, so the course first-place
+      // rate is not counted twice when the empirical head score adds it.
+      quality_without_course_finish:round(weightedMean([[core,.69],[startAfter,.15]])),
       recent_lane_scoring:s?JSON.parse(JSON.stringify(s)):null,
       racer_parameters:{...p,used_for_scoring:officialUsed,role_finish_used:roleUsed,
         used_features:meaningful?[...(individualFinish!==null?['course_finish_score']:[]),...(individualStart?['start_parameter_score']:[])]:[],
@@ -464,7 +469,7 @@ function buildForecast({ race, entries = [], stage, now: nowText, baseline = nul
   if (!evaluated.meaningful) missing.push('SCORING_INPUTS_INSUFFICIENT');
   const enoughBoats = replay ? active.length >= 3 : active.length === 6;
   const empiricalEvidence=buildEmpiricalEvidence({race,entries:expectedEntries,boats:allEvaluated,stage,now:nowText,
-    baseline:savedBaseline,replay,complete});
+    baseline:savedBaseline,replay,complete,venueProfile:venueEvidence.profile});
   allEvaluated=attachEmpiricalBoatEvidence(allEvaluated,empiricalEvidence);
   sum.evidence.used_for_scoring = stage === 'FINAL' && sum.evidence.status === 'READY' && evaluated.meaningful && enoughBoats;
   if (stage === 'FINAL' && sum.evidence.status !== 'READY') missing.push('SUM_NOT_APPLIED');
@@ -487,6 +492,9 @@ function buildForecast({ race, entries = [], stage, now: nowText, baseline = nul
     };
   });
   weatherEvidence.applied=scenarios.some(row=>row.weather_evidence?.applied===true);
+  // Record both the previous and the improved scenario evaluation so the two
+  // models can be compared against the confirmed result later.
+  const scenarioModelComparison=buildScenarioModelComparison({scenarios,venueEvidence});
   const comparison = compare(savedBaseline, allEvaluated, scenarios, complete, stage);
   comparison.entry_model_changed=!!savedBaseline&&savedBaseline.entry_evidence?.revision!==entryEvidence.revision;
   comparison.empirical_history_changed=empiricalEvidence.history_changed;
@@ -600,6 +608,7 @@ function buildForecast({ race, entries = [], stage, now: nowText, baseline = nul
     recent_lane_evidence:Object.fromEntries(Object.entries(recentEvidence).filter(([key])=>key!=='as_of')),
     scenario_tickets:scenarios.map(scenario => ({key:scenario.key,tickets:scenario.tickets,
       rankings:scenario.ticket_rankings,revision:scenario.ticket_revision})),
+    scenario_model_comparison:scenarioModelComparison,
     research_ticket_rankings:researchTicketRankings });
   const recentKey=recentLaneEvidenceKey(recentEvidence);
   const venueKey=venueEvidenceKey(venueEvidence);
@@ -619,6 +628,7 @@ function buildForecast({ race, entries = [], stage, now: nowText, baseline = nul
     racer_evidence:racerEvidence,entry_evidence:entryEvidence,entry_key:entryKey||'FRAME_ORDER',empirical_evidence:empiricalEvidence,
     recent_lane_evidence:recentEvidence,recent_lane_key:recentKey,
     venue_evidence:venueEvidence,venue_key:venueKey,final_selection:finalSelection,
+    scenario_model_comparison:scenarioModelComparison,
     venue_weather_profile:weatherProfile.value,weather_evidence:weatherEvidence,
     score_type: 'UNCALIBRATED_RESEARCH_SCORE', model_label: '展開仮説 V8',
     gender_model: race.is_womens === true ? 'WOMENS' : race.is_womens === false ? 'OPEN' : 'UNKNOWN',
@@ -638,6 +648,10 @@ function buildForecast({ race, entries = [], stage, now: nowText, baseline = nul
       entry_model_revision:entryEvidence.revision,entry_prediction_basis:entryEvidence.basis,
       empirical_revision:empiricalEvidence.revision,empirical_source_key:empiricalEvidence.source_key,
       empirical_racer_history_used:empiricalEvidence.status!=='UNAVAILABLE',
+      course_first_model_revision:COURSE_FIRST_MODEL_REVISION,
+      course_first_emphasis_weight:scenarioModelComparison?.revision===COURSE_FIRST_MODEL_REVISION?COURSE_FIRST_WEIGHT:null,
+      course_effect_deduplicated:scenarioModelComparison?.inside_advantage?.deduped||[],
+      scenario_model_compared:!!scenarioModelComparison,
       racer_parameters_revision:racerEvidence.revision,racer_parameters_used:evaluated.racer_parameters_used,
       recent_lane_revision:recentEvidence.revision,recent_lane_used:recentEvidence.boats.some(row=>row.scoring.used),
       venue_revision:venueEvidence.revision,venue_snapshot_id:venueEvidence.profile?.snapshot_id||null,venue_used:venueEvidence.used,
@@ -657,4 +671,3 @@ function buildForecast({ race, entries = [], stage, now: nowText, baseline = nul
 export const buildRaceForecast = input => buildForecast(input, false);
 // Only the whitelisting replay adapter uses this entry point. It never supplies live odds.
 export const buildReplayHypothesis = input => buildForecast(input, true);
-

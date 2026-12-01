@@ -406,7 +406,11 @@ export function applyVenueWeatherToScenarios({scenarios = [], boats = [], eviden
     const adjustment = clamp(delta ?? 0, -VENUE_WEATHER_MAX_ADJUSTMENT, VENUE_WEATHER_MAX_ADJUSTMENT);
     const original = number(scenario.score);
     const score = original === null ? scenario.score : round(clamp(original + adjustment, 0, 100));
-    return {...scenario, score, weather_evidence: {status: evidence?.status || 'PROFILE_MISSING_OR_INVALID',
+    // Keep the previous model's score in step with the same weather delta.
+    const currentOriginal = number(scenario.current_model_score);
+    const currentScore = currentOriginal === null ? scenario.current_model_score
+      : round(clamp(currentOriginal + adjustment, 0, 100));
+    return {...scenario, score, current_model_score: currentScore, weather_evidence: {status: evidence?.status || 'PROFILE_MISSING_OR_INVALID',
       applied: original !== null && score !== original, course: leadCourse, method: method(scenario.method),
       score_before: original, score_after: number(score), score_adjustment: original === null ? 0 : round(score - original),
       historical: key ? evidence?.scenario_rates?.[key] || null : null,
