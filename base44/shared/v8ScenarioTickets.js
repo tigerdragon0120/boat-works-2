@@ -29,7 +29,11 @@ function scenarioInputs({scenario, boats, stage, exhibitionComplete}) {
   const ordered = active.map(boat => ({boat_number:boat.boat_number, score:boat.score, course:boat[courseKey],racer_parameters:boat.racer_parameters,empirical_parameters:boat.empirical_parameters}))
     .sort((a,b) => a.course - b.course || a.boat_number - b.boat_number);
   const leader = ordered.find(boat => boat.boat_number === scenario.leader);
-  return leader ? {ordered, leader} : null;
+  // 逃げ is a course-1 first-turn route. A scenario that escapes from any other
+  // course is not a possible race, so it yields no tickets here either, whether
+  // it is generated now or read back from a saved record.
+  if (!leader || (scenario.method === 'ESCAPE' && leader.course !== 1)) return null;
+  return {ordered, leader};
 }
 
 // All consumers compare the same fixed-head candidates.  This bounded ranking

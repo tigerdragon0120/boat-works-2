@@ -6,7 +6,9 @@ import {buildVenueSujiProfile} from '../base44/shared/v8VenueSuji.js';
 const boats = () => Array.from({length:6},(_,index)=>({boat_number:index+1,active:true,score:60,
   expected_course:index+1,observed_course:index+1}));
 const scenario = (method='MAKURI',leader=3) => ({key:leader+'_'+method,leader,method,beneficiaries:[4,5,1]});
-const args = (method='MAKURI') => ({scenario:scenario(method),boats:boats(),stage:'FINAL',exhibitionComplete:true});
+const args = (method='MAKURI',leader=3) => ({scenario:scenario(method,leader),boats:boats(),stage:'FINAL',exhibitionComplete:true});
+// 逃げ exists only from course 1, so that case leads with the course-1 boat.
+const methodCases = () => [['ESCAPE',1],['SASHI',3],['MAKURI',3],['MAKURISASHI',3]];
 const legacy = () => ({id:'stored-pre',stage:'PRE',generated_at:'2026-11-25T00:00:00Z',input_as_of:'2026-11-24T22:00:00Z',
   boats:boats(),scenarios:[scenario()]});
 const saved = () => {
@@ -17,19 +19,19 @@ const saved = () => {
 };
 
 test('each conditional set fixes its own leader and contains eight unique legal combinations',()=>{
-  for(const method of ['ESCAPE','SASHI','MAKURI','MAKURISASHI']){
-    const input=args(method),before=JSON.stringify(input),tickets=buildScenarioTickets(input);
+  for(const [method,leader] of methodCases()){
+    const input=args(method,leader),before=JSON.stringify(input),tickets=buildScenarioTickets(input);
     assert.equal(tickets.length,8);assert.equal(new Set(tickets).size,8);
-    assert.ok(tickets.every(ticket=>ticket.startsWith('3-')&&new Set(ticket.split('-')).size===3));
+    assert.ok(tickets.every(ticket=>ticket.startsWith(leader+'-')&&new Set(ticket.split('-')).size===3));
     assert.equal(JSON.stringify(input),before);
     assert.deepEqual(buildScenarioTickets({...input,boats:[...input.boats].reverse()}),tickets);
   }
 });
 test('the common scorer exposes every legal follower pair with bounded, explained scores',()=>{
-  for(const method of ['ESCAPE','SASHI','MAKURI','MAKURISASHI']){
-    const input=args(method),before=JSON.stringify(input),rows=rankScenarioTicketCandidates(input);
+  for(const [method,leader] of methodCases()){
+    const input=args(method,leader),before=JSON.stringify(input),rows=rankScenarioTicketCandidates(input);
     assert.equal(rows.length,20);assert.equal(new Set(rows.map(row=>row.ticket)).size,20);
-    assert.ok(rows.every(row=>row.ticket.startsWith('3-')&&new Set(row.ticket.split('-')).size===3));
+    assert.ok(rows.every(row=>row.ticket.startsWith(leader+'-')&&new Set(row.ticket.split('-')).size===3));
     assert.ok(rows.every(row=>Number.isFinite(row.score)&&row.score>=0&&row.score<=100));
     assert.ok(rows.every(row=>row.scenario_key===input.scenario.key&&row.method===method));
     assert.ok(rows.every(row=>row.score_type==='UNCALIBRATED_CONDITIONAL_SCORE'&&row.reasons.length>0));

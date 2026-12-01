@@ -38,14 +38,22 @@ export function summarizeRecentForm(records, window = RECENT_FORM_WINDOW) {
   const finishes = [0, 0, 0, 0, 0, 0];
   const entryCourses = [];
   const winningMethods = Object.fromEntries(METHOD_KEYS.map(key => [key, 0]));
+  // A winning method only describes the course it was actually achieved from,
+  // so the last-ten wins are also kept per entry course and never pooled across
+  // courses.
+  const winningMethodsByCourse = Object.fromEntries(Array.from({length: 6}, (_, index) =>
+    [String(index + 1), Object.fromEntries(METHOD_KEYS.map(key => [key, 0]))]));
   for (const row of list) {
     finishes[row.finish - 1] += 1;
-    if (Number.isInteger(row.actual_course) && row.actual_course >= 1 && row.actual_course <= 6) {
-      entryCourses.push(row.actual_course);
-    }
+    const course = Number.isInteger(row.actual_course) && row.actual_course >= 1 && row.actual_course <= 6
+      ? row.actual_course : null;
+    if (course !== null) entryCourses.push(course);
     if (row.finish === 1) {
       const key = METHOD_BY_TEXT[String(row.race_winning_method || '').trim()];
-      if (key) winningMethods[key] += 1;
+      if (key) {
+        winningMethods[key] += 1;
+        if (course !== null) winningMethodsByCourse[String(course)][key] += 1;
+      }
     }
   }
   const n = list.length;
@@ -56,6 +64,7 @@ export function summarizeRecentForm(records, window = RECENT_FORM_WINDOW) {
     first_rate: pct(finishes[0]), second_rate: pct(finishes[1]), third_rate: pct(finishes[2]),
     top2_rate: pct(finishes[0] + finishes[1]), top3_rate: pct(finishes[0] + finishes[1] + finishes[2]),
     entry_courses: entryCourses, winning_methods: winningMethods,
+    winning_methods_by_course: winningMethodsByCourse,
     winning_method_sample: Object.values(winningMethods).reduce((sum, value) => sum + value, 0),
   };
 }

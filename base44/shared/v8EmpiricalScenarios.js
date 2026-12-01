@@ -22,11 +22,20 @@ const hash=value=>{let out=2166136261;for(const c of JSON.stringify(value)){out^
 // Shares compare possible first-turn methods, not mutually exclusive calibrated
 // race probabilities. Official six-method counts (including nuki/megumare) stay
 // in the stored history. An incident is not fabricated as a first-turn route.
-// The last-ten form's winning methods are real observed wins, so they can add a
-// method that the longer course history does not yet show.
-const methodsFor=(course,stats,venue,form)=>[...new Set([...(course===1?['ESCAPE']:course===2?['SASHI','MAKURI']:['SASHI','MAKURI','MAKURISASHI']),
-  ...Object.keys(METHODS).filter(method=>(stats?.winning_methods?.[METHODS[method]]||0)>0||(rate(venue?.winning_methods?.[METHODS[method]])||0)>0
-    ||(form?.winning_methods?.[method]||0)>0)])];
+// 逃げ is a first-turn route of course 1 alone, decided by the entry course the
+// boat actually takes: a boat that moves into course 1 (前付け) escapes from its
+// entry course, never from its boat number, and courses 2-6 cannot escape.
+// Every method evidence is tied to the course it was achieved from, so a 逃げ
+// win from course 1 never becomes a 逃げ candidate for the same racer starting
+// course 4.
+const ESCAPE='ESCAPE';
+export const methodsFor=(course,stats,venue,form)=>{
+  const base=course===1?[ESCAPE]:course===2?['SASHI','MAKURI']:['SASHI','MAKURI','MAKURISASHI'];
+  const recent=form?.winning_methods_by_course?.[String(course)]||null;
+  const observed=Object.keys(METHODS).filter(method=>(stats?.winning_methods?.[METHODS[method]]||0)>0
+    ||(rate(venue?.winning_methods?.[METHODS[method]])||0)>0||(recent?.[method]||0)>0);
+  return [...new Set([...base,...observed])].filter(method=>method!==ESCAPE||course===1);
+};
 
 export function buildEmpiricalEvidence({race,entries=[],boats=[],stage,now,baseline=null,replay=false,complete=false,venueProfile=null}={}){
   const reuse=!!baseline?.id&&baseline.race_id===race?.id&&baseline.race_key===race?.race_key
@@ -179,6 +188,7 @@ export function buildEmpiricalScenarios({boats=[],evidence,venueProfile=null,com
         official_course_first_rate_before:data.course_first_evidence?.official_first_rate_before??null,
         official_course_first_rate_after:data.course_first_evidence?.official_first_rate_after??null,
         recent_form_sample_size:data.recent_form?.sample_size??0,
+        recent_same_course_method_wins:data.recent_form?.winning_methods_by_course?.[String(course)]?.[method]??null,
         head_score_before:round(currentHead),head_score_after:data.head_score,
         model_revision:COURSE_FIRST_MODEL_REVISION,
         course_first_used:data.course_first_evidence?.course_first_used===true,
