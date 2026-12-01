@@ -8,6 +8,7 @@ import {recoverRaceResearchInputs} from '../../shared/v8ResearchRecovery.js';
 import {runV8ReplayForecasts} from '../../shared/v8ReplayCapture.js';
 import {runV8VerifyForecasts} from '../../shared/v8VerificationRunner.js';
 import {SETTLEMENT_REVISION} from '../../shared/v8Settlement.js';
+import {buildResearchRows} from '../../shared/v8ResearchTableStore.js';
 
 export async function runV8CompleteRaceResearch(client:any,options:any={}){
   const sr=client.asServiceRole.entities,started=Date.now(),today=jstDate();
@@ -57,6 +58,12 @@ export async function runV8CompleteRaceResearch(client:any,options:any={}){
     summary.coverage=progress.coverage;
     summary.pending=progress.rows.filter((row:any)=>!['VERIFIED','RESULT_EXCLUDED','CANCELLED'].includes(row.status)).map((row:any)=>({race_key:row.race_key,status:row.status,missing:row.missing}));
     summary.ok=summary.errors.length===0&&Number(summary.forecasts?.errors||0)===0&&Number(summary.verification?.errors||0)===0;
+    // One research row per race, built only from the records saved above. It is
+    // additive and budget-guarded, so a slow day never blocks the pipeline.
+    if(remaining()>9000){
+      try{summary.research=await buildResearchRows(sr,day.race_date,{budgetMs:Math.min(20000,remaining()-4000),max_rows:40});}
+      catch(error:any){summary.errors.push({phase:'RESEARCH',reason:String(error?.message||'RESEARCH_TABLE_FAILED').slice(0,120)});}
+    }
     const complete=researchDayComplete(progress.coverage,races);
     const update:any={status:complete?'COMPLETE':'PARTIAL',coverage:progress.coverage,recovery_cursor:summary.recovery?.next_cursor??day.recovery_cursor??0,replay_cursor:summary.forecasts?.next_cursor??day.replay_cursor??0,input_failures:summary.recovery?.failures||[],last_summary:{...summary,pending:summary.pending.slice(0,200)},last_error:summary.errors.map((row:any)=>row.phase+':'+row.reason).join(' / ').slice(0,500)};
     if(complete)update.completed_at=new Date().toISOString();

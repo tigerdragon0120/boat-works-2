@@ -1,8 +1,8 @@
 // One row per race, built only from data that was already saved: the frozen
 // forecast, the verification record and the official result. No external call
 // and no write to any existing prediction or verification record.
-import {TRIFECTA_PROBABILITY_REVISION} from './v8TrifectaProbability.js';
-import {PLACEMENT_REVISION} from './v8ClassPlacement.js';
+import {buildTrifectaProbability,TRIFECTA_PROBABILITY_REVISION} from './v8TrifectaProbability.js';
+import {buildClassPlacement,PLACEMENT_REVISION} from './v8ClassPlacement.js';
 
 export const RESEARCH_TABLE_REVISION = 'V8_RESEARCH_TABLE_1';
 const finite = value => typeof value === 'number' && Number.isFinite(value);
@@ -71,7 +71,15 @@ export function buildResearchRow({ race, forecast, verification = null, result =
   const stage = forecast.stage;
   const complete = forecast.exhibition_complete === true;
   const courseOf = boat => (stage === 'FINAL' && complete ? boat?.observed_course : boat?.expected_course) ?? null;
-  const placement = forecast.class_placement || null;
+  // Forecasts saved before the placement and probability layers exist are read
+  // with those layers derived from their own frozen boats. The row states which
+  // one it holds, so a derived value is never mistaken for a stored prediction.
+  const placement = forecast.class_placement || (forecast.boats?.length
+    ? buildClassPlacement({boats:forecast.boats,stage,exhibitionComplete:complete,
+      venueProfile:forecast.venue_evidence?.profile||null,weatherEvidence:forecast.weather_evidence||null})
+    : null);
+  const probability = forecast.probability_model || (forecast.boats?.length
+    ? buildTrifectaProbability({boats:forecast.boats,placement,stage,exhibitionComplete:complete}) : null);
   const placementByBoat = new Map((placement?.boats || []).map(row => [row.boat_number, row]));
   const resultBoats = new Map((result?.boats || []).map(row => [row.boat_number, row]));
   const boatNumbers = [...new Set([
@@ -85,7 +93,6 @@ export function buildResearchRow({ race, forecast, verification = null, result =
     resultBoats.get(number),
     courseOf,
   ));
-  const probability = forecast.probability_model || null;
   const missing = [...new Set([
     ...(forecast.missing || []),
     ...(boats.some(row => row.course_first_basis === 'UNAVAILABLE' || row.course_first_basis == null) ? ['PLACEMENT_COURSE_FIRST_UNAVAILABLE'] : []),
@@ -121,11 +128,13 @@ export function buildResearchRow({ race, forecast, verification = null, result =
     boats,
     placement: placement ? {
       revision: placement.revision || PLACEMENT_REVISION, status: placement.status,
+      source: forecast.class_placement ? 'STORED' : 'DERIVED_FROM_FROZEN_INPUTS',
       head: placement.head || [], relative: placement.relative || null, environment: placement.environment || null,
       grade_used_for_scoring: false,
     } : null,
     probability: probability ? {
       revision: probability.revision || TRIFECTA_PROBABILITY_REVISION, status: probability.status,
+      source: forecast.probability_model ? 'STORED' : 'DERIVED_FROM_FROZEN_INPUTS',
       calibration: probability.calibration || 'UNCALIBRATED', probability_calibrated: probability.probability_calibrated === true,
       head: (probability.head || []).slice(0, 6), top: probability.top || null,
       combination_count: probability.checks?.combination_count ?? null,
