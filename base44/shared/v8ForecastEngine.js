@@ -11,6 +11,9 @@ import {buildRecentLaneEvidence,recentLaneEvidenceKey,RECENT_LANE_PRIOR_STRENGTH
 import {buildVenueEvidence,venueEvidenceKey,applyVenueToScenarios,buildFinalTicketSelection,decideFinalSelection,
   FINAL_SELECTION_REVISION,FINAL_BUY_POLICY_REVISION} from './v8FinalTickets.js';
 import {validateVenueWeatherProfile,compactVenueWeatherProfile,matchVenueWeather,applyVenueWeatherToScenarios} from './v8VenueWeather.js';
+import {buildClassPlacement,PLACEMENT_REVISION} from './v8ClassPlacement.js';
+import {buildTrifectaProbability,TRIFECTA_PROBABILITY_REVISION} from './v8TrifectaProbability.js';
+import {computeExpectedRecovery,describeBuyWithExpectedValue,EXPECTED_VALUE_REVISION} from './v8ExpectedValue.js';
 export const FORECAST_REVISION = 'V8_FORECAST_11_COURSE_FIRST';
 export const FINAL_ODDS_MAX_AGE_MS = 5 * 60 * 1000;
 const CUTOFF_MS = 60000;
@@ -635,6 +638,20 @@ function buildForecast({ race, entries = [], stage, now: nowText, baseline = nul
   const conditions = conditionsSnapshot(race, weatherEvidence.current_weather&&!replay?weather:null, stage, now, missing);
   conditions.used_for_scoring=weatherEvidence.applied;
   if(stage==='FINAL'&&weatherEvidence.status!=='READY')missing.push('VENUE_WEATHER_'+weatherEvidence.status);
+  // Descriptive placement, the full 120-combination research distribution and an
+  // expected recovery that stays unvalidated until calibration exists. None of
+  // these change the head score, the ticket set or the BUY decision, and none is
+  // part of the forecast fingerprint, so the saved identity is unchanged.
+  const classPlacement=buildClassPlacement({boats:allEvaluated,stage,exhibitionComplete:complete,
+    venueProfile:venueEvidence.profile,weatherEvidence});
+  const probabilityModel=buildTrifectaProbability({boats:allEvaluated,placement:classPlacement,stage,exhibitionComplete:complete});
+  const expectedValue=computeExpectedRecovery({
+    tickets:stage==='FINAL'&&decision?.status==='BUY'&&Array.isArray(decision.tickets)&&decision.tickets.length?decision.tickets:researchTickets,
+    probabilities:probabilityModel,odds:decision?.odds,oddsCapturedAt:decision?.odds_captured_at,
+    deadline:race.deadline,calibration:null});
+  const expectedValueRecord={...expectedValue,
+    buy:describeBuyWithExpectedValue({decision,expectedValue}),
+    model_revision:TRIFECTA_PROBABILITY_REVISION,placement_revision:PLACEMENT_REVISION};
   const maxSourceAt = Math.max(sourceTime(race), ...sorted.map(sourceTime),
     forecastTime(decision.odds_captured_at) || 0,
     forecastTime(conditions.observed_at) || 0,
@@ -684,6 +701,7 @@ function buildForecast({ race, entries = [], stage, now: nowText, baseline = nul
     venue_evidence:venueEvidence,venue_key:venueKey,final_selection:finalSelection,
     scenario_model_comparison:scenarioModelComparison,ticket_consistency:ticketConsistency,
     venue_weather_profile:weatherProfile.value,weather_evidence:weatherEvidence,
+    class_placement:classPlacement,probability_model:probabilityModel,expected_value:expectedValueRecord,
     score_type: 'UNCALIBRATED_RESEARCH_SCORE', model_label: '展開仮説 V8',
     gender_model: race.is_womens === true ? 'WOMENS' : race.is_womens === false ? 'OPEN' : 'UNKNOWN',
     provenance: {
