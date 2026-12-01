@@ -156,6 +156,8 @@ export function buildScenarioModelComparison({scenarios = [], venueEvidence = nu
       {basis:'COURSE_FINISH_RATE',applied_at:'EMPIRICAL_HEAD_SCORE',removed_from:['QUALITY_COURSE_FINISH_TERM'],status:'DEDUPED'},
       {basis:'COURSE_WIN_RATE',applied_at:'EMPIRICAL_HEAD_SCORE',removed_from:['QUALITY_COURSE_WIN_FEATURE'],status:'DEDUPED'},
       {basis:'WINNING_METHOD_SHARE',applied_at:'SCENARIO_METHOD_ADJUSTMENT',removed_from:['VENUE_METHOD_PRIOR_IN_IMPROVED_SCORE'],status:'DEDUPED'},
+      {basis:'HEAD_COURSE_ADVANTAGE',applied_at:'SCENARIO_HEAD_SCORE',removed_from:['CONDITIONAL_TICKET_HEAD'],status:'APPLIED_ONCE'},
+      {basis:'COURSE_SECOND_THIRD_RATE',applied_at:'CONDITIONAL_TICKET_STEP',removed_from:[],status:'APPLIED_ONCE_INDEPENDENT'},
       {basis:'VENUE_COURSE_BASELINE',applied_at:'VENUE_COMPARISON_STEP',removed_from:[],status:'APPLIED_ONCE'},
       {basis:'VENUE_METHOD_RATE',applied_at:'VENUE_COMPARISON_STEP',removed_from:[],status:'PREVIOUS_MODEL_ONLY'},
       {basis:'VENUE_WEATHER_OUTCOME',applied_at:'WEATHER_STEP',removed_from:[],status:'APPLIED_ONCE_INDEPENDENT'},

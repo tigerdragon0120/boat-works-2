@@ -5,6 +5,11 @@ import {venueSujiAdjustment} from './v8VenueSuji.js';
 export const SCENARIO_TICKET_REVISION = 'V8_SCENARIO_TICKETS_4_EMPIRICAL';
 const SAVED_TICKET_REVISIONS = new Set(['V8_SCENARIO_TICKETS_1','V8_SCENARIO_TICKETS_2_RACER_PARAMETERS','V8_SCENARIO_TICKETS_3_VENUE_SUJI',SCENARIO_TICKET_REVISION]);
 export const SCENARIO_TICKET_BASIS = 'FORECAST_SNAPSHOT';
+export const TICKET_CONSISTENCY_REVISION = 'V8_TICKET_CONSISTENCY_1';
+// The venue's course 2nd/3rd rates are official aggregates for a different
+// outcome than the head's win rate, so they are applied once here, at a fixed
+// weight, and never fed back into the scenario head score.
+export const VENUE_ROLE_RATE_WEIGHT = .15;
 const METHODS = new Set(['ESCAPE', 'SASHI', 'MAKURI', 'MAKURISASHI']);
 const finite = value => typeof value === 'number' && Number.isFinite(value);
 const boatNumber = value => Number.isInteger(value) && value >= 1 && value <= 6;
@@ -70,7 +75,8 @@ export function rankScenarioTicketCandidates({scenario, boats, stage, exhibition
     const raw = Math.max(0,Math.min(100,roleAdjustedBoatScore(boat, finish)+(finite(recent)?recent:0)));
     const rate = venueProfile?.courses?.[String(boat.course)]?.[finish === 2 ? 'second_rate' : 'third_rate'];
     const usable = finite(rate) && rate >= 0 && rate <= 100;
-    return {raw, score:usable ? raw * .85 + rate * .15 : raw, venue_rate:usable ? rate : null};
+    return {raw, score:usable ? raw * (1 - VENUE_ROLE_RATE_WEIGHT) + rate * VENUE_ROLE_RATE_WEIGHT : raw,
+      venue_rate:usable ? rate : null, venue_rate_weight:usable ? VENUE_ROLE_RATE_WEIGHT : 0};
   };
   const methodReason = {
     ESCAPE:'逃げの相手として内寄りの追走を比較',
@@ -89,6 +95,10 @@ export function rankScenarioTicketCandidates({scenario, boats, stage, exhibition
       second_role_score:secondRole.raw, third_role_score:thirdRole.raw,
       second_score:secondRole.score, third_score:thirdRole.score,
       second_venue_rate:secondRole.venue_rate, third_venue_rate:thirdRole.venue_rate,
+      second_venue_rate_weight:secondRole.venue_rate_weight, third_venue_rate_weight:thirdRole.venue_rate_weight,
+      // Followers are judged on their own 2nd/3rd-place ability; the leader's
+      // course advantage stays in the scenario score and is not re-added here.
+      role_basis:'FOLLOWER_ROLE_QUALITY', head_course:leader.course,
       boat_score:secondRole.score * .62 + thirdRole.score * .38,
       method_second:methodSupport(second), method_third:methodSupport(third) * .55,
       beneficiary_second:beneficiaryScore(second) * 3, beneficiary_third:beneficiaryScore(third),
@@ -117,6 +127,49 @@ export function rankScenarioTicketCandidates({scenario, boats, stage, exhibition
 export function buildScenarioTickets({limit = 8, ...input} = {}) {
   if (!Number.isInteger(limit) || limit < 1 || limit > 8) return [];
   return rankScenarioTicketCandidates(input).slice(0,limit).map(row => row.ticket);
+}
+
+/**
+ * Why the research ticket list and the scenario ranking can disagree. `head_gap`
+ * is the measured scenario-score distance between the top scenario's leader and
+ * the head of the best ticket, so the reason is recorded rather than asserted.
+ */
+export function buildTicketConsistency({scenarios = [], tickets = []} = {}) {
+  const round = value => finite(value) ? Math.round(value * 1000) / 1000 : null;
+  const rows = (Array.isArray(tickets) ? tickets : []).filter(row => validTicket(row?.ticket));
+  if (!rows.length) return null;
+  const list = Array.isArray(scenarios) ? scenarios : [];
+  const topScenario = [...list].sort((a, b) => (b?.score ?? -1) - (a?.score ?? -1))[0] || null;
+  const top = rows[0], head = Number(top.ticket.split('-')[0]);
+  const headScenario = [...list].filter(row => row?.leader === head).sort((a, b) => (b?.score ?? -1) - (a?.score ?? -1))[0] || null;
+  // Positive: the ticket's head also leads the scenarios. Negative: the ticket's
+  // head trails the scenario ranking and only the follower composition put it first.
+  const headGap = finite(topScenario?.score) && finite(headScenario?.score) ? headScenario.score - topScenario.score : null;
+  const delta = finite(top.ranking_components?.conditional_delta) ? top.ranking_components.conditional_delta : null;
+  const heads = [...new Set(rows.map(row => Number(row.ticket.split('-')[0])))];
+  return {
+    revision: TICKET_CONSISTENCY_REVISION,
+    scenario_leader: topScenario?.leader ?? null,
+    top_head: head,
+    head_gap: round(headGap),
+    conditional_advantage: round(delta),
+    // Same head: no divergence. Otherwise the gap is either small enough for the
+    // follower composition to overturn it, or the head evaluation still leads.
+    explanation: headGap === null ? 'UNKNOWN'
+      : head === topScenario?.leader ? 'SAME_HEAD'
+        : headGap > 0 ? 'HEAD_ADVANTAGE_CONFIRMED'
+          : headGap < 0 ? 'CONDITIONAL_COMPOSITION_OVERTOOK_HEAD_GAP' : 'SCENARIO_GAP_ZERO',
+    heads,
+    per_head: heads.map(number => {
+      const best = rows.find(row => Number(row.ticket.split('-')[0]) === number);
+      const scenario = [...list].filter(row => row?.leader === number).sort((a, b) => (b?.score ?? -1) - (a?.score ?? -1))[0] || null;
+      return {head: number, scenario_score: round(scenario?.score), scenario_method: scenario?.method || null,
+        best_ticket: best?.ticket || null, best_ticket_score: round(best?.score),
+        conditional_delta: round(best?.ranking_components?.conditional_delta)};
+    }),
+    score_type: 'UNCALIBRATED_TICKET_CONSISTENCY',
+    probability_calibrated: false,
+  };
 }
 
 /** Read saved conditional tickets, or explicitly reconstruct legacy ones in memory. */

@@ -2,7 +2,7 @@
 // Ordinal research scores are NOT occurrence probabilities or expected returns.
 // This module is pure and portable between Node and Deno.
 import {buildSumEvidence, selectedSumModel} from './v8SumTheory.js';
-import {rankScenarioTicketCandidates, SCENARIO_TICKET_REVISION, SCENARIO_TICKET_BASIS} from './v8ScenarioTickets.js';
+import {rankScenarioTicketCandidates, buildTicketConsistency, SCENARIO_TICKET_REVISION, SCENARIO_TICKET_BASIS, TICKET_CONSISTENCY_REVISION} from './v8ScenarioTickets.js';
 import {buildRacerParameters, parameterBoatFields} from './v8RacerParameters.js';
 import {buildEntryModel,applyEntryHypothesis} from './v8EntryModel.js';
 import {buildEmpiricalEvidence,attachEmpiricalBoatEvidence,buildEmpiricalScenarios} from './v8EmpiricalScenarios.js';
@@ -260,27 +260,46 @@ function scoreBoats(boats, stage, sumEvidence, recentEvidence) {
   };
 }
 const TICKET_SCENARIO_WEIGHT = .58, TICKET_CONDITIONAL_WEIGHT = .42;
-// Both models rank the same conditional tickets; only the scenario score they
-// are combined with differs, so the two candidate lists stay comparable.
-function modelTicketRankings({boats, scenarios, stage, exhibitionComplete, venueSujiProfile = null, venueProfile = null}) {
-  if (!scenarios.length) return {improved: [], current: []};
+// The improved ranking keeps the scenario (head) evaluation at full weight and
+// uses the conditional score only as an advantage over the neutral reference.
+// A head that leads the scenarios by 8 points therefore needs 8 points of
+// follower composition to be overtaken, instead of the previous blend that
+// compressed the head gap to 58% while the conditional spread stayed at 42%.
+const TICKET_CONDITIONAL_RELATIVE_WEIGHT = 1;
+// Both models rank the same conditional tickets; the previous rule keeps its own
+// blend so the two candidate lists stay comparable on identical inputs.
+export function modelTicketRankings({boats, scenarios, stage, exhibitionComplete, venueSujiProfile = null, venueProfile = null}) {
+  if (!scenarios.length) return {improved: [], current: [], reference: null};
   const byTicket = new Map();
   for (const scenario of scenarios) {
     const currentScenario = finite(scenario.current_model_score) ? scenario.current_model_score : scenario.score;
     for (const conditional of rankScenarioTicketCandidates({scenario, boats, stage, exhibitionComplete, venueSujiProfile, venueProfile})) {
-      const row = {...conditional, score:scenario.score * TICKET_SCENARIO_WEIGHT + conditional.score * TICKET_CONDITIONAL_WEIGHT,
+      const row = {...conditional, conditional_score: conditional.score,
         current_score:round(currentScenario * TICKET_SCENARIO_WEIGHT + conditional.score * TICKET_CONDITIONAL_WEIGHT),
         score_type:'UNCALIBRATED_RESEARCH_TICKET_SCORE',
         ranking_components:{scenario_score:scenario.score,current_model_scenario_score:round(currentScenario),
-          scenario_weight:TICKET_SCENARIO_WEIGHT,conditional_score:conditional.score,conditional_weight:TICKET_CONDITIONAL_WEIGHT}};
+          conditional_score:conditional.score,conditional_reference:null,conditional_delta:null,
+          scenario_weight:1,conditional_weight:TICKET_CONDITIONAL_RELATIVE_WEIGHT,
+          previous_rule:{scenario_weight:TICKET_SCENARIO_WEIGHT,conditional_weight:TICKET_CONDITIONAL_WEIGHT,score:null}}};
+      // One row per ticket: a boat's second winning method cannot count twice.
       const previous = byTicket.get(row.ticket);
-      if (!previous || row.score > previous.score || (row.score === previous.score && row.scenario_key.localeCompare(previous.scenario_key) < 0)) {
+      if (!previous || row.conditional_score > previous.conditional_score
+        || (row.conditional_score === previous.conditional_score && row.scenario_key.localeCompare(previous.scenario_key) < 0)) {
         byTicket.set(row.ticket, row);
       }
     }
   }
   const rows = [...byTicket.values()];
+  const reference = rows.length ? rows.reduce((sum, row) => sum + row.conditional_score, 0) / rows.length : 0;
+  for (const row of rows) {
+    const delta = row.conditional_score - reference;
+    row.ranking_components.conditional_reference = round(reference);
+    row.ranking_components.conditional_delta = round(delta);
+    row.ranking_components.previous_rule.score = row.current_score;
+    row.score = round(clamp(row.ranking_components.scenario_score + TICKET_CONDITIONAL_RELATIVE_WEIGHT * delta));
+  }
   return {
+    reference: round(reference),
     improved: [...rows].sort((a, b) => b.score - a.score || a.ticket.localeCompare(b.ticket)).slice(0, 12),
     current: [...rows].sort((a, b) => b.current_score - a.current_score || a.ticket.localeCompare(b.ticket)).slice(0, 12)
       .map(row => ({...row, score: row.current_score, score_model: 'PREVIOUS_RULE'})),
@@ -596,6 +615,9 @@ function buildForecast({ race, entries = [], stage, now: nowText, baseline = nul
   const researchTicketRankings = modelTickets.improved.slice(0, 8);
   const researchTickets = researchTicketRankings.map(row=>row.ticket);
   if (scenarioModelComparison) scenarioModelComparison.model_tickets = modelTicketEvidence(modelTickets);
+  // Recorded so a ticket list that leads with a head other than the top
+  // scenario's is explained by the measured head gap and follower advantage.
+  const ticketConsistency = buildTicketConsistency({scenarios, tickets: modelTickets.improved});
   const finalSelection=buildFinalTicketSelection({boats:allEvaluated,scenarios,venueEvidence,stage,exhibitionComplete:complete,replay});
   const decision=decideFinalSelection({race,stage,now,baseline:savedBaseline,comparison,complete,odds,
     meaningful:evaluated.meaningful,boats:allEvaluated,selection:finalSelection,replay,entryEvidence});
@@ -630,7 +652,7 @@ function buildForecast({ race, entries = [], stage, now: nowText, baseline = nul
     scenario_tickets:scenarios.map(scenario => ({key:scenario.key,tickets:scenario.tickets,
       rankings:scenario.ticket_rankings,revision:scenario.ticket_revision})),
     scenario_model_comparison:scenarioModelComparison,
-    research_ticket_rankings:researchTicketRankings });
+    research_ticket_rankings:researchTicketRankings,ticket_consistency:ticketConsistency });
   const recentKey=recentLaneEvidenceKey(recentEvidence);
   const venueKey=venueEvidenceKey(venueEvidence);
   const weatherKey=weatherProfile.value?.profile?.source_content_hash||weatherProfile.value?.profile?.content_hash||null;
@@ -649,7 +671,7 @@ function buildForecast({ race, entries = [], stage, now: nowText, baseline = nul
     racer_evidence:racerEvidence,entry_evidence:entryEvidence,entry_key:entryKey||'FRAME_ORDER',empirical_evidence:empiricalEvidence,
     recent_lane_evidence:recentEvidence,recent_lane_key:recentKey,
     venue_evidence:venueEvidence,venue_key:venueKey,final_selection:finalSelection,
-    scenario_model_comparison:scenarioModelComparison,
+    scenario_model_comparison:scenarioModelComparison,ticket_consistency:ticketConsistency,
     venue_weather_profile:weatherProfile.value,weather_evidence:weatherEvidence,
     score_type: 'UNCALIBRATED_RESEARCH_SCORE', model_label: '展開仮説 V8',
     gender_model: race.is_womens === true ? 'WOMENS' : race.is_womens === false ? 'OPEN' : 'UNKNOWN',
@@ -673,6 +695,10 @@ function buildForecast({ race, entries = [], stage, now: nowText, baseline = nul
       course_first_emphasis_weight:scenarioModelComparison?.revision===COURSE_FIRST_MODEL_REVISION?COURSE_FIRST_WEIGHT:null,
       course_effect_deduplicated:scenarioModelComparison?.inside_advantage?.deduped||[],
       scenario_model_compared:!!scenarioModelComparison,
+      ticket_consistency_revision:ticketConsistency?.revision||null,
+      ticket_consistency_explanation:ticketConsistency?.explanation||null,
+      ticket_scenario_weight:ticketConsistency?1:null,
+      ticket_conditional_weight:ticketConsistency?TICKET_CONDITIONAL_RELATIVE_WEIGHT:null,
       racer_parameters_revision:racerEvidence.revision,racer_parameters_used:evaluated.racer_parameters_used,
       recent_lane_revision:recentEvidence.revision,recent_lane_used:recentEvidence.boats.some(row=>row.scoring.used),
       venue_revision:venueEvidence.revision,venue_snapshot_id:venueEvidence.profile?.snapshot_id||null,venue_used:venueEvidence.used,

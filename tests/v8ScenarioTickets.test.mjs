@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {buildScenarioTickets,rankScenarioTicketCandidates,scenarioTicketView,SCENARIO_TICKET_REVISION,SCENARIO_TICKET_BASIS} from '../base44/shared/v8ScenarioTickets.js';
+import {buildScenarioTickets,rankScenarioTicketCandidates,scenarioTicketView,buildTicketConsistency,SCENARIO_TICKET_REVISION,SCENARIO_TICKET_BASIS,TICKET_CONSISTENCY_REVISION} from '../base44/shared/v8ScenarioTickets.js';
 import {buildVenueSujiProfile} from '../base44/shared/v8VenueSuji.js';
 
 const boats = () => Array.from({length:6},(_,index)=>({boat_number:index+1,active:true,score:60,
@@ -175,4 +175,23 @@ test('malformed stored sets never fall back to reconstructed tickets',()=>{
   assert.equal(scenarioTicketView(forecast,'missing').status,'UNAVAILABLE');
   assert.equal(scenarioTicketView({...legacy(),revision:'V8_FORECAST_3_SCENARIOS'},key).status,'UNAVAILABLE');
   assert.equal(scenarioTicketView({...legacy(),provenance:{scenario_ticket_revision:SCENARIO_TICKET_REVISION}},key).status,'UNAVAILABLE');
+});
+test('ticket consistency records why a ticket head differs from the top scenario',()=>{
+  const scenarios=[{key:'1_ESCAPE',leader:1,method:'ESCAPE',score:39},
+    {key:'2_MAKURI',leader:2,method:'MAKURI',score:31},{key:'2_SASHI',leader:2,method:'SASHI',score:31}];
+  const rows=list=>list.map(([ticket,score,delta])=>({ticket,score,ranking_components:{conditional_delta:delta}}));
+  const same=buildTicketConsistency({scenarios,tickets:rows([['1-2-3',45,6],['1-2-4',43,4],['2-1-3',40,1]])});
+  assert.equal(same.revision,TICKET_CONSISTENCY_REVISION);
+  assert.equal(same.scenario_leader,1);assert.equal(same.top_head,1);
+  assert.equal(same.explanation,'SAME_HEAD');assert.equal(same.head_gap,0);
+  assert.deepEqual(same.heads,[1,2]);
+  const overtook=buildTicketConsistency({scenarios,tickets:rows([['2-1-3',40,9],['1-2-3',38,7]])});
+  assert.equal(overtook.top_head,2);assert.equal(overtook.head_gap,-8);
+  assert.equal(overtook.conditional_advantage,9);
+  assert.equal(overtook.explanation,'CONDITIONAL_COMPOSITION_OVERTOOK_HEAD_GAP');
+  assert.deepEqual(overtook.per_head.map(row=>row.head),[2,1]);
+  assert.equal(overtook.per_head[0].scenario_score,31);
+  assert.equal(overtook.per_head[0].scenario_method,'MAKURI');
+  assert.equal(buildTicketConsistency({scenarios,tickets:[]}),null);
+  assert.equal(buildTicketConsistency({scenarios,tickets:rows([['9-1-2',40,1]])}),null);
 });

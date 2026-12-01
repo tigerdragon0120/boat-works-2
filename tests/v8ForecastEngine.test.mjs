@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { buildRaceForecast, FORECAST_REVISION } from '../base44/shared/v8ForecastEngine.js';
+import { buildRaceForecast, modelTicketRankings, FORECAST_REVISION } from '../base44/shared/v8ForecastEngine.js';
+import { buildTicketConsistency } from '../base44/shared/v8ScenarioTickets.js';
 import {FINAL_BUY_POLICY_REVISION} from '../base44/shared/v8FinalTickets.js';
 
 const race = {
@@ -302,4 +303,52 @@ test('both models record their top six and top twelve candidate sets on the same
   assert.deepEqual(record.research_tickets, tickets.improved.top12.slice(0, 8));
   assert.ok(record.scenario_model_comparison.dedup_audit.some(row => row.basis === 'COURSE_WIN_RATE' && row.status === 'DEDUPED'));
   assert.ok(record.scenario_model_comparison.dedup_audit.some(row => row.basis === 'VENUE_WEATHER_OUTCOME'));
+  assert.ok(record.scenario_model_comparison.dedup_audit.some(row => row.basis === 'HEAD_COURSE_ADVANTAGE' && row.status === 'APPLIED_ONCE'));
+  assert.ok(record.scenario_model_comparison.dedup_audit.some(row => row.basis === 'COURSE_SECOND_THIRD_RATE'));
+});
+test('the research ticket list keeps the head gap and records its divergence', () => {
+  const record = buildRaceForecast(finalArgs()).record;
+  const rows = record.research_ticket_rankings;
+  // One row per ticket: a boat's second winning method cannot count twice.
+  assert.equal(new Set(rows.map(row => row.ticket)).size, rows.length);
+  for (const row of rows) {
+    assert.equal(row.ranking_components.scenario_weight, 1);
+    assert.equal(row.ranking_components.conditional_weight, 1);
+    assert.equal(typeof row.ranking_components.conditional_delta, 'number');
+    assert.equal(row.score, Math.round((row.ranking_components.scenario_score
+      + row.ranking_components.conditional_delta) * 1000) / 1000);
+    // The previous rule's blend is retained for the comparison.
+    assert.equal(row.ranking_components.previous_rule.scenario_weight, .58);
+    assert.equal(typeof row.current_score, 'number');
+  }
+  const consistency = record.ticket_consistency;
+  assert.ok(consistency);
+  assert.equal(consistency.scenario_leader, record.scenarios[0].leader);
+  assert.ok(['SAME_HEAD', 'HEAD_ADVANTAGE_CONFIRMED', 'CONDITIONAL_COMPOSITION_OVERTOOK_HEAD_GAP', 'SCENARIO_GAP_ZERO'].includes(consistency.explanation));
+  assert.ok(consistency.per_head.every(row => rows.some(ticket => ticket.ticket.startsWith(String(row.head) + '-'))));
+  assert.equal(record.provenance.ticket_consistency_revision, consistency.revision);
+  assert.equal(record.provenance.ticket_scenario_weight, 1);
+});
+test('the research ticket head follows the measured gap across different races', () => {
+  const field = scores => scores.map((score, index) => ({boat_number: index + 1, active: true, score, expected_course: index + 1}));
+  const scenarioList = rows => rows.map(([leader, method, score]) => ({key: leader + '_' + method, leader, method, score,
+    empirical_evidence: {revision: 'V8_EMPIRICAL_SCENARIOS_1'}, beneficiaries: []}));
+  const rank = (boats, scenarios) => modelTicketRankings({boats, scenarios, stage: 'PRE', exhibitionComplete: false});
+  const wideScenarios = scenarioList([[1, 'ESCAPE', 55], [2, 'MAKURI', 40]]);
+  const wide = rank(field([70, 60, 55, 50, 45, 40]), wideScenarios);
+  assert.equal(wide.improved[0].ticket, '1-2-3');
+  assert.equal(buildTicketConsistency({scenarios: wideScenarios, tickets: wide.improved}).explanation, 'SAME_HEAD');
+  // A two-point head lead with a strong inside follower is overturned only by the
+  // follower composition, and the gap that had to be overcome is recorded.
+  const narrowScenarios = scenarioList([[1, 'ESCAPE', 50], [2, 'MAKURI', 48]]);
+  const narrow = rank(field([80, 60, 55, 50, 45, 40]), narrowScenarios);
+  const consistency = buildTicketConsistency({scenarios: narrowScenarios, tickets: narrow.improved});
+  assert.equal(narrow.improved[0].ticket, '2-1-3');
+  assert.equal(consistency.head_gap, -2);
+  assert.equal(consistency.explanation, 'CONDITIONAL_COMPOSITION_OVERTOOK_HEAD_GAP');
+  assert.equal(new Set(narrow.improved.map(item => item.ticket)).size, narrow.improved.length);
+  for (const row of [...wide.improved, ...narrow.improved]) {
+    assert.equal(row.score, Math.round((row.ranking_components.scenario_score
+      + row.ranking_components.conditional_delta) * 1000) / 1000);
+  }
 });

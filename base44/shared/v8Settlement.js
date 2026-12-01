@@ -176,6 +176,10 @@ function settle({source, sourceKind, race, result: resultInput, provenance, now,
       const list=tickets[model]?.['top'+size];
       return Array.isArray(list)&&list.length&&list.every(validTicket)?list.includes(result.result_trifecta):null;
     };
+    const topHead=model=>{
+      const list=tickets[model]?.top6,value=Array.isArray(list)&&list.length?Number(String(list[0]).split('-')[0]):null;
+      return Number.isInteger(value)&&value>=1&&value<=6?value:null;
+    };
     const currentMethod=methodKey(modelComparison.current?.method),improvedMethod=methodKey(modelComparison.improved?.method);
     const methodHit=value=>actualMethod&&value?actualMethod===value:null;
     record.model_agreement={revision:modelComparison.revision,
@@ -188,6 +192,10 @@ function settle({source, sourceKind, race, result: resultInput, provenance, now,
       current_method_hit:methodHit(currentMethod),improved_method_hit:methodHit(improvedMethod),
       current_top6_hit:candidateHit('current',6),improved_top6_hit:candidateHit('improved',6),
       current_top12_hit:candidateHit('current',12),improved_top12_hit:candidateHit('improved',12),
+      // Which boat each model's best candidate made the head, so a ticket list
+      // that disagrees with the saved scenario ranking is visible after the race.
+      current_top_head:topHead('current'),improved_top_head:topHead('improved'),
+      current_top_head_hit:leaderHit(topHead('current')),improved_top_head_hit:leaderHit(topHead('improved')),
       candidate_scope:'TRIFECTA_RESEARCH_TICKETS',
       models_agree:Number.isInteger(currentLeader)&&currentLeader===improvedLeader,
       changed_scenario_count:Number.isInteger(modelComparison.changed_count)?modelComparison.changed_count:null,
@@ -201,6 +209,9 @@ function settle({source, sourceKind, race, result: resultInput, provenance, now,
     record.provenance.exclusion_reason='REFUND_OR_CANCELLATION_REQUIRES_REVIEW';
   }
   if(sourceKind !== 'EXTERNAL'){
+    // The saved explanation of any gap between the scenario ranking and the
+    // ticket ranking travels with the verification record unchanged.
+    record.ticket_consistency=source.ticket_consistency?JSON.parse(JSON.stringify(source.ticket_consistency)):null;
     record.final_selection_result=deriveFinalSelectionVerification(source,record);
     record.scenario_verification_revision = SCENARIO_VERIFICATION_REVISION;
     record.scenario_results = deriveScenarioVerification(source, record);

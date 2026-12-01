@@ -6,6 +6,14 @@ import {summarizeRecentForm,courseFirstIndex,methodShares,methodAdjustment,build
 const record = (finish, course, method, day) => ({finish,actual_course:course,
   race_winning_method:finish === 1 ? method : null,result_finished_at:`2026-11-${day}T08:00:00Z`});
 
+test('a single winning race does not lift the course-first score like proven form',()=>{
+  const once=courseFirstIndex({adjustedFirstRate:40,rawFirstRate:60,recentForm:{first_rate:100,sample_size:1},recentFormWeight:1/21});
+  const proven=courseFirstIndex({adjustedFirstRate:40,rawFirstRate:60,recentForm:{first_rate:100,sample_size:10},recentFormWeight:10/30});
+  assert.ok(once.after-40<1.5);
+  assert.ok(proven.after-once.after>5);
+  assert.ok(proven.after<50);
+});
+
 test('recent form keeps the last ten finishes, entry courses and winning methods',()=>{
   const records = [record(1,3,'まくり','25'),record(2,2,'逃げ','24'),record(1,3,'まくり差し','23'),
     record(4,1,'差し','22'),record(1,3,'まくり','21')];
