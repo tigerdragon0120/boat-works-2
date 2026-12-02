@@ -2,11 +2,20 @@
   "name": "V8 Data Learning Refresh",
   "description": "\u4fdd\u5b58\u6e08\u307f\u306e\u524d\u65e5\u5168\u30ec\u30fc\u30b9\u3092\u6bb5\u968e\u5225\u7814\u7a76\u8868\u3078\u88dc\u5b8c\u3057\u3001\u914d\u7f6e\u6b8b\u5dee\u3068\u4e09\u9023\u5358120\u901a\u308a\u306e\u6821\u6b63\u3092\u81ea\u52d5\u66f4\u65b0\u3002\u539f\u4e88\u60f3\u3092\u4e0a\u66f8\u304d\u305b\u305a\u3001\u53d6\u5f97\u6642\u523b\u3068\u5b66\u7fd2\u4e0d\u8db3\u3092\u8a18\u9332\u3002",
   "trigger": {
+    "condition": null,
     "config": {
       "trigger_type": "scheduled",
+      "events": [],
       "schedule_mode": "recurring",
       "cron_expression": "8 * * * *",
-      "timezone": "Asia/Tokyo"
+      "one_time_date": null,
+      "timezone": "Asia/Tokyo",
+      "interval_value": null,
+      "interval_unit": null,
+      "interval_anchor": null,
+      "ends_type": "never",
+      "ends_on_date": null,
+      "ends_after_count": null
     }
   },
   "definition": {
