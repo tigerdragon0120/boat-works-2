@@ -6,6 +6,29 @@ import {hasCompleteResultDetails} from './v8ResultDetails.js';
 import {utcMs} from './v7FeatureObservation.js';
 import {validateResearchRace} from './v8ResearchRaceDeadline.js';
 
+const FORECAST_INDEX_FIELDS=['id','forecast_key','race_id','race_key','race_date','stage','record_mode',
+  'deadline','generated_at','created_date','input_as_of','exhibition_complete','research_tickets',
+  'decision','comparison','provenance'];
+const compactForecastIndex=row=>{
+  if(!row||typeof row!=='object'||Array.isArray(row))return row;
+  const index=Object.fromEntries(FORECAST_INDEX_FIELDS.filter(key=>Object.hasOwn(row,key)).map(key=>[key,row[key]]));
+  if(row.decision&&typeof row.decision==='object')index.decision={status:row.decision.status};
+  if(row.comparison&&typeof row.comparison==='object')index.comparison={baseline_id:row.comparison.baseline_id};
+  if(row.provenance&&typeof row.provenance==='object')index.provenance={
+    result_excluded:row.provenance.result_excluded,reconstruction:row.provenance.reconstruction,
+    input_fields_whitelisted:row.provenance.input_fields_whitelisted};
+  return index;
+};
+
+export async function readVerificationForecastIndex(entity,query,options={}){
+  // The API needs whole objects, but the complete ledger only needs these flags.
+  // Compact before the paging reader retains each page, not after all pages load.
+  return readV8Rows({filter:async(q,paging)=>{
+    const page=await entity.filter(q,paging);
+    return Array.isArray(page?.items)?{...page,items:page.items.map(compactForecastIndex)}:page;
+  }},query,{...options,fields:FORECAST_INDEX_FIELDS});
+}
+
 export async function runV8VerifyForecasts(client    ,options    ={}){
   const sr=client.asServiceRole.entities,started=Date.now();
   const dates=Array.isArray(options.dates)?[...new Set(options.dates)]:[jstDate(),jstDate(-1),jstDate(-2)];
@@ -22,9 +45,8 @@ export async function runV8VerifyForecasts(client    ,options    ={}){
     if(!lock)return {...summary,skipped:'locked'};
     const readBudget=inputBudget;
     // Read the complete identity index without loading large frozen model inputs.
-    const forecastFields=['id','forecast_key','race_id','race_key','race_date','stage','record_mode','deadline','generated_at','created_date','input_as_of','exhibition_complete','research_tickets','decision','comparison','provenance'];
     const readLedgers=days=>Promise.all([
-      readV8Rows(sr.V8RaceForecast,{race_date:{$in:days}},{budget:readBudget,maxPages:140,fields:forecastFields}),
+      readVerificationForecastIndex(sr.V8RaceForecast,{race_date:{$in:days}},{budget:readBudget,maxPages:140}),
       readV8Rows(sr.V8ExternalPrediction,{race_date:{$in:days}},{budget:readBudget,maxPages:40}),
       readV8Rows(sr.V8ForecastVerification,{race_date:{$in:days}},{budget:readBudget,maxPages:140,fields:['id','revision','source_kind','forecast_id','external_id','verification_key']})
     ]);

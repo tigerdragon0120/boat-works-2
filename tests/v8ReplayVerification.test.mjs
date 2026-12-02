@@ -63,7 +63,7 @@ test('pipeline coverage prefers live PRE, accepts replay FINAL, and requires bot
 const source=readFileSync(new URL('../base44/shared/v8VerificationRunner.js',import.meta.url),'utf8').replace(/^import .*;\r?\n/gm,'');
 const executable=stripTypeScriptTypes(source).replace(/^export /gm,'');
 const imports=['jstDate','dateValid','readV8Rows','canonicalForecasts','canonicalReplayForecasts','latestForecasts','firstBuyForecasts','groupBy','isCompleteFinalForecast'];
-const factory=new Function('createClientFromRequest','acquireLock','releaseLock',...imports,'settleForecast','settleReplayForecast','settleExcludedForecast','settleExternal','utcMs','SETTLEMENT_REVISION','hasCompleteResultDetails','validateResearchRace',executable+'\nreturn {runV8VerifyForecasts};');
+const factory=new Function('createClientFromRequest','acquireLock','releaseLock',...imports,'settleForecast','settleReplayForecast','settleExcludedForecast','settleExternal','utcMs','SETTLEMENT_REVISION','hasCompleteResultDetails','validateResearchRace',executable+'\nreturn {runV8VerifyForecasts,readVerificationForecastIndex};');
 const matches=(row,query)=>Object.entries(query).every(([key,value])=>value&&typeof value==='object'&&'$in'in value?value.$in.includes(row[key]):row[key]===value);
 const makeProvider=()=>{
   const data={Race:[race],RaceResult:[result],ResultProvenance:[proof],V8RaceForecast:[forecast(),forecast('FINAL')],V8ExternalPrediction:[],V8ForecastVerification:[]},calls=[];
@@ -281,4 +281,30 @@ test('projected identity rows retain the first BUY ahead of the newer WATCH reco
   assert.equal(env.data.V8ForecastVerification[0].forecast_id,first.id);
   assert.equal(env.data.V8ForecastVerification[0].final_selection_result.buy_selected,true);
   assert.equal(env.data.V8ForecastVerification[0].final_selection_result.stake,600);
+});
+
+
+test('paged verification index retains eligibility flags without frozen object payloads',async t=>{
+  t.mock.timers.enable({apis:['Date'],now:NOW});
+  const env=makeProvider(),large='x'.repeat(12000);
+  const input=Array.from({length:201},(_,i)=>({...forecast('FINAL'),id:`index-${i}`,forecast_key:`index-${i}`,
+    decision:{status:'REPLAY',reasons:[large]},comparison:{baseline_id:`pre-${i}`,detail:large},
+    provenance:{result_excluded:true,reconstruction:true,input_fields_whitelisted:true,source_manifest:large},
+    probability_model:{frozen:large}}));
+  const before=JSON.stringify(input),calls=[];
+  const index=await env.readVerificationForecastIndex({filter:async(query,options)=>{
+    calls.push(options);
+    assert.ok(options.fields.includes('decision'));
+    assert.ok(options.fields.includes('provenance'));
+    const last=options.cursor==='second';
+    return {items:last?input.slice(200):input.slice(0,200),has_more:!last,...(!last?{next_cursor:'second'}:{})};
+  }},{race_date:race.race_date},{budget:NOW+10000,maxPages:2});
+  assert.equal(calls.length,2);assert.equal(index.length,201);
+  assert.deepEqual(index[0].decision,{status:'REPLAY'});
+  assert.deepEqual(index[0].comparison,{baseline_id:'pre-0'});
+  assert.deepEqual(index[0].provenance,{result_excluded:true,reconstruction:true,input_fields_whitelisted:true});
+  assert.equal(repository.canonicalReplayForecasts(index,NOW).rows.length,201);
+  assert.equal(JSON.stringify(index).includes(large),false);
+  assert.ok(JSON.stringify(index).length<before.length/20);
+  assert.equal(JSON.stringify(input),before);
 });
