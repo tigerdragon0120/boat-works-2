@@ -11,6 +11,7 @@ import {
   getV65Stages, ensureV65Final, generateV65PredictionForRace,
 } from "@/lib/predictionService";
 import { cn } from "@/lib/utils";
+import RaceFlowSimulation from "@/components/race/RaceFlowSimulation";
 import EntryTable from "@/components/race/EntryTable";
 import RaceResultCard from "@/components/race/RaceResultCard";
 import UnifiedRaceView from "@/components/liveV7/UnifiedRaceView";
@@ -495,13 +496,8 @@ export default function Venue() {
         ))}
       </div>
 
-      {visibleRace && <RaceResultCard race={race} entries={entries} raceResult={raceResult} />}
-
-      {/* 表示は一つ。展示前は展開、展示後はV7 FINAL。 */}
-      {visibleRace && <UnifiedRaceView key={race.id} race={race} entries={entries} nextOpenRace={nextOpenRace} onSelectNextRace={() => nextOpenRace && setSelectedId(nextOpenRace.id)} onForecastSnapshots={setV8ForecastSnapshots} />}
-
-      {visibleRace && <section className="rounded-xl border border-slate-200 bg-white p-3">
-        <h2 className="font-bold mb-3 text-slate-900">出走表・展示・選手情報</h2>
+      {visibleRace && <RaceFlowSimulation key={'flow-'+race.id} race={race} entries={entries}
+        snapshots={v8ForecastSnapshots?.race_id === race.id ? v8ForecastSnapshots : null}>
         <EntryTable
           race={race} entries={entries}
           activePred={null} activeBoats={[]} allTri={[]}
@@ -510,7 +506,14 @@ export default function Venue() {
           predictionVersion="v7"
           v8Forecasts={v8ForecastSnapshots?.race_id === race.id ? v8ForecastSnapshots : null}
         />
-      </section>}
+      </RaceFlowSimulation>}
+
+      {visibleRace && <RaceResultCard race={race} entries={entries} raceResult={raceResult} />}
+
+      {/* 表示は一つ。展示前は展開、展示後はV7 FINAL。 */}
+      {visibleRace && <UnifiedRaceView key={race.id} race={race} entries={entries} nextOpenRace={nextOpenRace} onSelectNextRace={() => nextOpenRace && setSelectedId(nextOpenRace.id)} onForecastSnapshots={setV8ForecastSnapshots} />}
+
+
     </div>
   );
 }

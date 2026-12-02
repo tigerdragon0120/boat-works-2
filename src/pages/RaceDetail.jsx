@@ -329,7 +329,7 @@ export default function RaceDetail() {
 
 
 
-      <RaceFlowSimulation entries={entries} activePred={activePred} activeBoats={activeBoats} />
+      <RaceFlowSimulation key={race.id} race={race} stage={stage} entries={entries} activePred={activePred} activeBoats={activeBoats} />
 
       {/* 統合V7試験予想：既存データ読取のみ、購入判定・旧エンジン・履歴を変更しない
           終了後は締切前に保存された予想（判定・買い目）と結果を表示する */}
