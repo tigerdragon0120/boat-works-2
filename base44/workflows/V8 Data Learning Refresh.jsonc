@@ -1,0 +1,57 @@
+{
+  "name": "V8 Data Learning Refresh",
+  "description": "保存済みの前日全レースを段階別研究表へ補完し、配置残差と三連単120通りの校正を自動更新。原予想を上書きせず、取得時刻と学習不足を記録。",
+  "trigger": {
+    "config": {
+      "trigger_type": "scheduled",
+      "schedule_mode": "recurring",
+      "cron_expression": "8,23,38,53 * * * *",
+      "timezone": "Asia/Tokyo"
+    }
+  },
+  "definition": {
+    "document": {
+      "dsl": "1.0.0",
+      "name": "v8_data_learning_refresh",
+      "version": "1.0.0",
+      "namespace": "base44"
+    },
+    "do": [
+      {
+        "build_research": {
+          "call": "invoke_backend_function",
+          "with": {
+            "function_name": "v8RaceResearch",
+            "args": {
+              "mode": "build",
+              "budgetMs": 35000,
+              "max_rows": 60
+            }
+          },
+          "then": "refresh_learning",
+          "x-base44": {
+            "title": "前日の研究表を補完",
+            "description": "物理レースと段階ごとに保存。予算超過はカーソルから再開。"
+          }
+        }
+      },
+      {
+        "refresh_learning": {
+          "call": "invoke_backend_function",
+          "with": {
+            "function_name": "v8RaceResearch",
+            "args": {
+              "mode": "learning",
+              "budgetMs": 40000
+            }
+          },
+          "then": "end",
+          "x-base44": {
+            "title": "配置と確率を検証して更新",
+            "description": "過去入力だけで学習し、未使用期間の検証を通った共同校正のみ採用。"
+          }
+        }
+      }
+    ]
+  }
+}

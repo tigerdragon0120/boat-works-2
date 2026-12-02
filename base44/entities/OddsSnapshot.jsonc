@@ -1,7 +1,7 @@
 {
   "name": "OddsSnapshot",
   "type": "object",
-  "description": "\u30aa\u30c3\u30ba\u306e\u30b9\u30ca\u30c3\u30d7\u30b7\u30e7\u30c3\u30c8\u3002\u533f\u540d\u95b2\u89a7\u3067\u30aa\u30c3\u30ba\u3092\u8868\u793a\u3059\u308b\u305f\u3081\u8aad\u53d6\u306f\u516c\u958b\u3057\u3001\u66f8\u8fbc\u306f\u7ba1\u7406\u8005\u306e\u307f\u306b\u9650\u5b9a\u3059\u308b\u3002",
+  "description": "オッズのスナップショット。匿名閲覧でオッズを表示するため読取は公開し、書込は管理者のみに限定する。",
   "properties": {
     "race_id": {
       "type": "string"
@@ -13,11 +13,11 @@
         "EARLY",
         "FINAL"
       ],
-      "description": "PRE=\u4e8b\u524d\u4e88\u60f3\u7528 / EARLY=\u305d\u306e\u65e5\u6700\u521d\u306b\u53d6\u5f97\u3057\u305f\u30aa\u30c3\u30ba(\u76f4\u524d\u30aa\u30c3\u30ba\u306e\u52d5\u304d\u5224\u5b9a\u306e\u57fa\u6e96) / FINAL=\u7de0\u5207\u76f4\u524d\u306e\u30aa\u30c3\u30ba"
+      "description": "PRE=事前予想用 / EARLY=その日最初に取得したオッズ(直前オッズの動き判定の基準) / FINAL=締切直前のオッズ"
     },
     "odds_map": {
       "type": "object",
-      "description": "combination -> odds \u306e\u30de\u30c3\u30d7"
+      "description": "combination -> odds のマップ"
     },
     "captured_at": {
       "type": "string",
@@ -29,7 +29,86 @@
         "BOATCAST",
         "LOCAL"
       ],
-      "description": "\u30aa\u30c3\u30ba\u53d6\u5f97\u5143(BOATCAST=OD3\u512a\u5148\u53d6\u5f97, LOCAL=boatrace.jp\u516c\u5f0f)"
+      "description": "オッズ取得元(BOATCAST=OD3優先取得, LOCAL=boatrace.jp公式)"
+    },
+    "race_key": {
+      "type": "string",
+      "description": "日付・場・Rの固定キー"
+    },
+    "race_date": {
+      "type": "string",
+      "description": "開催日",
+      "format": "date"
+    },
+    "observation_key": {
+      "type": "string",
+      "description": "収集版・レース・締切・観測slotの一意キー。追記のみ"
+    },
+    "observation_slot": {
+      "type": "string",
+      "description": "EARLY / T10 / T5 / T2 の観測時間帯。実時刻はcaptured_at"
+    },
+    "content_hash": {
+      "type": "string",
+      "description": "正規化済みオッズ内容の変更識別子"
+    },
+    "target_seconds_to_deadline": {
+      "type": "number",
+      "description": "slotの目標時点。実際の残り秒数とは区別"
+    },
+    "seconds_to_deadline": {
+      "type": "number",
+      "description": "HTTP応答を受信した実際の締切までの秒数"
+    },
+    "expected_combinations": {
+      "type": "number",
+      "description": "出走艇数から計算した必要な三連単数"
+    },
+    "valid_combinations": {
+      "type": "number",
+      "description": "有効な三連単オッズ数"
+    },
+    "complete": {
+      "type": "boolean",
+      "description": "全出走艇組み合わせの有効なオッズが揃っている"
+    },
+    "record_mode": {
+      "type": "string",
+      "description": "LIVEのみ。締切後を締切前観測に扱わない"
+    },
+    "time_basis": {
+      "type": "string",
+      "description": "HTTP_RESPONSE_RECEIVED。公式の計測時刻とは区別"
+    },
+    "source_url": {
+      "type": "string",
+      "description": "実際に取得した公式オッズURL"
+    },
+    "collector_revision": {
+      "type": "string",
+      "description": "収集方式の版"
+    },
+    "fetched_at": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "available_at": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "request_started_at": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "deadline": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "active_boats": {
+      "type": "array",
+      "items": {
+        "type": "integer"
+      }
     }
   },
   "required": [

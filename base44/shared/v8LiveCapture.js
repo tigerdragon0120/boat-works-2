@@ -306,6 +306,12 @@ export async function runV8LiveCapture(client,options={}){
       const sameHistorySource=record=>record?.provenance?.empirical_read_key===historyReadKey;
       const sameRecentSource=record=>!!record?.provenance&&Object.hasOwn(record.provenance,'recent_lane_snapshot_id')
         &&record.provenance.recent_lane_snapshot_id===recentSnapshotId;
+      const learning=await loadLearningInputs(sr,{asOf:new Date().toISOString(),stage,modelRevision:TRIFECTA_PROBABILITY_REVISION})
+        .catch(()=>({placementProfile:null,calibration:null,calibrationCheck:{ok:false,reasons:['CALIBRATION_READ_FAILED']}}));
+      const learningProfileKey=learning.placementProfile?.sample_key||null;
+      const learningCalibrationKey=learning.calibration?String(learning.calibration.calibration_key||'')+'@'+(learning.calibration.version??'unversioned'):null;
+      const sameLearning=record=>(record?.provenance?.placement_profile_key??null)===learningProfileKey
+        &&(record?.provenance?.calibration_key??null)===learningCalibrationKey;
       const priorStage=records.filter(row=>row.revision===FORECAST_REVISION&&row.stage===stage).sort(chronological).at(-1);
       const sameVenueSource=record=>!!record?.provenance&&Object.hasOwn(record.provenance,'venue_read_snapshot_id')
         &&record.provenance.venue_read_snapshot_id===venueSnapshotId;
@@ -320,7 +326,7 @@ export async function runV8LiveCapture(client,options={}){
         ||!sujiSnapshotId&&!!priorStage.provenance?.venue_suji_snapshot_id
         ||!weatherSnapshotId&&!!priorStage.provenance?.venue_weather_snapshot_id
         ||historyReadKey==='NO_EMPIRICAL_HISTORY'&&priorStage.provenance?.empirical_read_key?.startsWith('HISTORY_'));
-      if(stage!=='FINAL'&&(sameRecentSource(priorStage)&&sameVenueSource(priorStage)&&sameSujiSource(priorStage)&&sameWeatherSource(priorStage)&&sameHistorySource(priorStage)||sourceLost)){
+      if(stage!=='FINAL'&&(sameRecentSource(priorStage)&&sameVenueSource(priorStage)&&sameSujiSource(priorStage)&&sameWeatherSource(priorStage)&&sameHistorySource(priorStage)&&sameLearning(priorStage)||sourceLost)){
         summary.existing++;pending.delete(race.id);continue;
       }
       const lastFinal=records.filter(r=>r.stage==='FINAL').sort(chronological).at(-1);
@@ -333,7 +339,7 @@ export async function runV8LiveCapture(client,options={}){
       });
       // Throttle only complete, unchanged forecasts. Exhibition corrections and
       // newly completed inputs must reach the existing source-time/cutoff checks now.
-      if(stage==='FINAL'&&lastFinalComplete&&unchangedInputs&&sameRecentSource(lastFinal)&&sameVenueSource(lastFinal)&&sameSujiSource(lastFinal)&&sameWeatherSource(lastFinal)&&sameHistorySource(lastFinal)&&Date.now()-lastFinalAt<180000){summary.existing++;pending.delete(race.id);continue;}
+      if(stage==='FINAL'&&lastFinalComplete&&unchangedInputs&&sameRecentSource(lastFinal)&&sameVenueSource(lastFinal)&&sameSujiSource(lastFinal)&&sameWeatherSource(lastFinal)&&sameHistorySource(lastFinal)&&sameLearning(lastFinal)&&Date.now()-lastFinalAt<180000){summary.existing++;pending.delete(race.id);continue;}
       try{
         racePhase='READ_RACE';
         const fresh=await sr.Race.get(race.id);
@@ -347,11 +353,16 @@ export async function runV8LiveCapture(client,options={}){
           racePhase='READ_QUOTES';
           const readBudget=phaseBudget(15000);
           const [quotes,weathers]=await Promise.all([
-            readV8Rows(sr.OddsSnapshot,{race_id:race.id},{budget:readBudget,maxPages:3,sort:'-captured_at'}),
+            readV8Rows(sr.OddsSnapshot,{race_id:race.id,stage:'FINAL'},{budget:readBudget,maxPages:3,sort:'-captured_at'}),
             readV8Rows(sr.V7WeatherObservation,{race_id:race.id,kind:'PRE_REFERENCE'},{budget:readBudget,maxPages:2})
               .catch(error=>{console.warn('[V8_WEATHER] optional observation unavailable',String(error?.message||error).slice(0,120));return [];})
           ]);
-          const eligibleQuotes=quotes.filter(q=>utcMs(q.captured_at)!=null&&utcMs(q.created_date)!=null&&utcMs(q.captured_at)<=Date.now()&&utcMs(q.created_date)<=Date.now()).sort((a,b)=>utcMs(b.captured_at)-utcMs(a.captured_at));
+          const quoteNow=Date.now(),quoteCutoff=utcMs(fresh.deadline)-60000;
+          const eligibleQuotes=quotes.filter(q=>q.stage==='FINAL'&&q.race_id===fresh.id
+            &&[q.captured_at,q.created_date].every(value=>utcMs(value)!=null&&utcMs(value)<=quoteNow&&utcMs(value)<quoteCutoff)
+            &&[q.fetched_at,q.available_at].filter(value=>value!=null).every(value=>utcMs(value)!=null&&utcMs(value)<=quoteNow&&utcMs(value)<quoteCutoff)
+            &&quoteNow-utcMs(q.captured_at)<300000)
+            .sort((a,b)=>utcMs(b.captured_at)-utcMs(a.captured_at)||utcMs(b.created_date)-utcMs(a.created_date));
           odds=eligibleQuotes[0]||null;
           weather=weathers.filter(w=>utcMs(w.observed_at)<=Date.now()&&utcMs(w.observed_at)<utcMs(fresh.deadline)-60000).sort((a,b)=>utcMs(b.observed_at)-utcMs(a.observed_at))[0]||null;
         }
@@ -378,11 +389,7 @@ export async function runV8LiveCapture(client,options={}){
               status:frameTendencies.summary.status==='READY'?'NO_DATA':frameTendencies.summary.status}))};
         }
         racerEvidence.provenance.dataset_read_status=racerDatasetRead.status;
-        // Learned inputs that already existed at this instant: the venue/grade
-        // placement profile and a validated head calibration. A missing profile
-        // or unvalidated model falls back to the legacy BUY rule explicitly.
-        const learning=await loadLearningInputs(sr,{asOf:generatedAt,stage,modelRevision:TRIFECTA_PROBABILITY_REVISION})
-          .catch(()=>({placementProfile:null,calibration:null,calibrationCheck:{ok:false,reasons:['CALIBRATION_READ_FAILED']}}));
+        // Learning candidates were selected as-of before these inputs, never from a later refresh.
         const output=buildRaceForecast({race:fresh,entries:racerEvidence.entries,stage,now:generatedAt,baseline,odds,weather,
           originalExhibition:stage==='FINAL'?fresh.original_exhibition:null,venueProfile,venueSujiProfile,venueWeatherProfile,
           placementProfile:learning.placementProfile,calibration:learning.calibration,calibrationCheck:learning.calibrationCheck});

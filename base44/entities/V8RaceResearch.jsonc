@@ -1,15 +1,15 @@
 {
   "name": "V8RaceResearch",
   "type": "object",
-  "description": "1\u30ec\u30fc\u30b91\u884c\u306e\u7814\u7a76\u8868\u3002\u4e88\u60f3\u6642\u70b9\u3067\u5229\u7528\u3067\u304d\u305f\u7d1a\u5225\u914d\u7f6e\u30fb\u74b0\u5883\u30fb\u982d/\u5019\u88dc\u30fbBUY\u7406\u7531\u3068\u3001\u78ba\u5b9a\u7d50\u679c\uff08\u5168\u8247\u306e\u7740\u9806\u30fb\u5b9f\u9032\u5165\u30fbST\u30fb\u6c7a\u307e\u308a\u624b\u30fb\u6255\u623b\u30fb\u8fd4\u9084\uff09\u30fb\u6b20\u6e2c\u7406\u7531\u3092\u540c\u3058\u884c\u306b\u56fa\u5b9a\u3059\u308b\u3002\u65e2\u5b58\u306e\u4e88\u60f3\u30fb\u7167\u5408\u8a18\u9332\u306f\u5909\u66f4\u3057\u306a\u3044\u3002\u7d50\u679c\u304c\u5f8c\u304b\u3089\u63c3\u3063\u305f\u5834\u5408\u306f\u884c\u306e\u7248\uff08research_version_key\uff09\u3092\u5909\u3048\u3066\u8ffd\u8a18\u3059\u308b\u3002",
+  "description": "1レース1行の研究表。予想時点で利用できた級別配置・環境・頭/候補・BUY理由と、確定結果（全艇の着順・実進入・ST・決まり手・払戻・返還）・欠測理由を同じ行に固定する。既存の予想・照合記録は変更しない。結果が後から揃った場合は行の版（research_version_key）を変えて追記する。",
   "properties": {
     "research_key": {
       "type": "string",
-      "description": "race_key|stage|forecast_key\u3002\u540c\u3058\u4e88\u60f3\u304b\u3089\u4e8c\u91cd\u306b\u4f5c\u3089\u306a\u3044\u3002"
+      "description": "race_key|stage|forecast_key。同じ予想から二重に作らない。"
     },
     "research_version_key": {
       "type": "string",
-      "description": "research_key#\u7814\u7a76\u8868\u306e\u7248#\u7167\u5408\u30ad\u30fc|\u7d50\u679c\u306e\u7248\u3002\u7d50\u679c\u3084\u7167\u5408\u304c\u5f8c\u304b\u3089\u63c3\u3063\u305f\u5834\u5408\u306b\u65b0\u3057\u3044\u884c\u3068\u3057\u3066\u4f5c\u308a\u76f4\u3059\u305f\u3081\u306e\u7248\u30ad\u30fc\u3002\u5143\u306e\u4e88\u60f3\u306f\u5909\u66f4\u3057\u306a\u3044\u3002"
+      "description": "research_key#研究表の版#照合キー|結果の版。結果や照合が後から揃った場合に新しい行として作り直すための版キー。元の予想は変更しない。"
     },
     "race_key": {
       "type": "string"
@@ -44,65 +44,73 @@
     },
     "record_mode": {
       "type": "string",
-      "description": "LIVE=\u7de0\u5207\u524d\u306e\u4e88\u60f3\u3002REPLAY=\u4e8b\u5f8c\u518d\u69cb\u6210\u3002"
+      "description": "LIVE=締切前の予想。REPLAY=事後再構成。"
     },
     "record_mode_source": {
       "type": "string",
-      "description": "STORED=\u4fdd\u5b58\u5024 / LEGACY_NULL_AS_LIVE=\u65e7\u8a18\u9332\u3067\u672a\u8a2d\u5b9a\u306e\u305f\u3081LIVE\u3068\u3057\u3066\u6271\u3046 / NO_FORECAST"
+      "description": "STORED=保存値 / LEGACY_NULL_AS_LIVE=旧記録で未設定のためLIVEとして扱う / NO_FORECAST"
     },
     "snapshot": {
       "type": "object",
-      "description": "input_as_of / generated_at / deadline / result_finished_at / fetched_at / available_at\u3002\u53d6\u5f97\u6642\u70b9\u3092\u6df7\u540c\u3057\u306a\u3044\u3002"
+      "description": "input_as_of / generated_at / deadline / result_finished_at / fetched_at / available_at。取得時点を混同しない。"
     },
     "environment": {
       "type": "object",
-      "description": "\u7de0\u5207\u524d\u306b\u5b9f\u969b\u306b\u5229\u7528\u3067\u304d\u305f\u6c17\u8c61\u30fb\u6f6e\u6c50\u306e\u72b6\u614b\u3068\u3001\u5834\u00d7\u74b0\u5883\u306e\u5b9f\u7e3e\u304c\u9069\u7528\u3055\u308c\u305f\u304b\u3002\u672a\u53d6\u5f97\u306f\u672a\u53d6\u5f97\u3068\u660e\u793a\u3059\u308b\u3002"
+      "description": "締切前に実際に利用できた気象・潮汐の状態と、場×環境の実績が適用されたか。未取得は未取得と明示する。"
     },
     "boats": {
       "type": "array",
       "items": {
         "type": "object"
       },
-      "description": "6\u8247\u306e\u767b\u9332\u756a\u53f7\u30fb\u5f53\u6642\u306e\u7d1a\u5225\u30fb\u5168\u56fd/\u5f53\u5730/\u5f53\u30b3\u30fc\u30b9\u6210\u7e3e\u3068\u4ef6\u6570\u30fb\u904e\u53bb10\u8d70\u8981\u7d04\u30fb\u5e73\u5747ST/\u9806\u4f4d\u30fb\u30e2\u30fc\u30bf\u30fc\u30fb\u5c55\u793a\u30fb\u4e88\u60f3/\u5b9f\u9032\u5165\u30fb\u76f8\u5bfe\u914d\u7f6e\u30fb\u7d1a\u5225\u88dc\u6b63\u3002"
+      "description": "6艇の登録番号・当時の級別・全国/当地/当コース成績と件数・過去10走要約・平均ST/順位・モーター・展示・予想/実進入・相対配置・級別補正。"
     },
     "placement": {
       "type": "object",
-      "description": "\u76f8\u5bfe\u7684\u306a\u5b9f\u529b\u914d\u7f6e\u3068\u30013\u53f7\u8247\u30681/2\u53f7\u8247\u306e\u5dee\u3001\u74b0\u5883\u306e\u9069\u7528\u72b6\u614b\u3002\u7d1a\u5225\u306f\u5b9f\u7e3e\u304b\u3089\u5b66\u7fd2\u3057\u305f\u88dc\u6b63\u3002"
+      "description": "相対的な実力配置と、3号艇と1/2号艇の差、環境の適用状態。級別は実績から学習した補正。"
     },
     "probability": {
       "type": "object",
-      "description": "120\u901a\u308a\u306e\u6761\u4ef6\u4ed8\u304d\u78ba\u7387\u306e\u8981\u7d04\uff08\u4e0a\u4f4d\u5019\u88dc\u30fb\u982d\u78ba\u7387\u30fb\u5408\u8a08\u30fb\u6821\u6b63\u72b6\u614b\uff09\u3002\u6821\u6b63\u524d\u306f\u7814\u7a76\u5024\u3002"
+      "description": "全120通りと補正前分布を保存。STORED/DERIVEDを区別し、STOREDだけ共同校正に使用。"
     },
     "decision": {
       "type": "object",
-      "description": "\u4fdd\u5b58\u6642\u70b9\u306e\u5224\u5b9a\u30fb\u8cb7\u3044\u76ee\u30fb\u7406\u7531\u3068\u3001\u671f\u5f85\u5024\u306e\u72b6\u614b\u3002"
+      "description": "保存時点の判定・買い目・理由と、期待値の状態。"
     },
     "verification": {
       "type": "object",
-      "description": "\u7167\u5408\u8a18\u9332\u306e\u72b6\u614b\u30fb\u7814\u7a76\u70b9\u6570/BUY\u306e\u7684\u4e2d\u30fb\u6255\u623b\u3002\u672a\u7167\u5408\u306f\u672a\u7167\u5408\u3068\u3057\u3066\u6b8b\u3059\u3002"
+      "description": "照合記録の状態・研究点数/BUYの的中・払戻。未照合は未照合として残す。"
     },
     "result": {
       "type": "object",
-      "description": "\u78ba\u5b9a\u4e09\u9023\u5358\u30fb\u6255\u623b\u30fb\u5168\u8247\u306e\u7740\u9806/\u5b9f\u9032\u5165/ST/\u6c7a\u307e\u308a\u624b\u30fb\u8fd4\u9084\u3002\u30ec\u30fc\u30b9\u5358\u4f4d\u306e\u6c7a\u307e\u308a\u624b\u3092\u8ca0\u3051\u305f\u8247\u306e\u6c7a\u307e\u308a\u624b\u306b\u3057\u306a\u3044\u3002"
+      "description": "確定三連単・払戻・全艇の着順/実進入/ST/決まり手・返還。レース単位の決まり手を負けた艇の決まり手にしない。"
     },
     "missing": {
       "type": "array",
       "items": {
         "type": "string"
       },
-      "description": "\u6b20\u6e2c\u9805\u76ee\u3068\u7406\u7531\u3002"
+      "description": "欠測項目と理由。"
     },
     "coverage": {
       "type": "object",
-      "description": "\u3053\u306e\u884c\u304c\u6301\u3064\u6bb5\u968e\uff08\u4e88\u60f3/\u7167\u5408/\u7d50\u679c\uff09\u306e\u6709\u7121\u3002"
+      "description": "この行が持つ段階（予想/照合/結果）の有無。"
     },
     "revisions": {
       "type": "object",
-      "description": "\u4e88\u60f3\u30fb\u914d\u7f6e\u30fb\u78ba\u7387\u30fb\u7167\u5408\u306e\u5404\u7248\u3002"
+      "description": "予想・配置・確率・照合の各版。"
     },
     "built_at": {
       "type": "string",
       "format": "date-time"
+    },
+    "placement_baseline": {
+      "type": "object",
+      "description": "予想当時の配置補正前頭分布と版"
+    },
+    "first_buy": {
+      "type": "object",
+      "description": "同一物理レースの最初の締切前LIVE BUYと専用buy_stake/buy_return照合"
     }
   },
   "required": [

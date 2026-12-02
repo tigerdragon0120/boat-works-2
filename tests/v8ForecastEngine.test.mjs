@@ -55,7 +55,7 @@ test('previous-day forecast uses actual JST observation date and never backfills
   const prior = buildRaceForecast({ race, entries, stage: 'DAY_BEFORE', now: '2026-11-21T10:00:00Z' });
   assert.equal(prior.ok, true);
   assert.equal(prior.record.stage, 'DAY_BEFORE');
-  assert.equal(prior.record.forecast_key, FORECAST_REVISION + ':' + race.race_key + ':DAY_BEFORE:NO_RECENT:NO_VENUE');
+  assert.equal(prior.record.forecast_key, FORECAST_REVISION + ':' + race.race_key + ':DAY_BEFORE:NO_RECENT:NO_VENUE:CONTEXT_NONE:CAL_NONE');
   assert.equal(buildRaceForecast({ race, entries, stage: 'DAY_BEFORE', now: preNow }).reason, 'STAGE_DATE_MISMATCH');
   assert.equal(buildRaceForecast({ race, entries, stage: 'PRE', now: '2026-11-21T10:00:00Z' }).reason, 'STAGE_DATE_MISMATCH');
 });
@@ -217,7 +217,7 @@ test('final content identity is deterministic, changes with quotes and preserves
 });
 test('new forecasts persist independent ticket sets for every scenario in both stages', () => {
   for (const record of [buildRaceForecast({race,entries,stage:'PRE',now:preNow}).record,buildRaceForecast(finalArgs()).record]) {
-    assert.equal(record.revision,'V8_FORECAST_12_PLACEMENT_CALIBRATED');
+    assert.equal(record.revision,FORECAST_REVISION);
     assert.equal(record.empirical_evidence.revision,'V8_EMPIRICAL_SCENARIOS_1');
     assert.ok(record.scenarios.length>=15);
     for (const scenario of record.scenarios) {
@@ -231,7 +231,7 @@ test('new forecasts persist independent ticket sets for every scenario in both s
     }
     assert.equal(record.research_tickets.length,8);
     assert.deepEqual(record.research_ticket_rankings.map(row=>row.ticket),record.research_tickets);
-    assert.ok(record.research_ticket_rankings.every(row=>row.score_type==='UNCALIBRATED_RESEARCH_TICKET_SCORE'));
+    assert.ok(record.research_ticket_rankings.every(row=>row.score_type==='JOINT_PROBABILITY_RANK_INDEX'));
     assert.deepEqual(record.decision.tickets,record.final_selection.tickets);
     assert.ok(record.final_selection.ticket_count>=6&&record.final_selection.ticket_count<=12);
     assert.equal(record.provenance.scenario_ticket_revision,'V8_SCENARIO_TICKETS_4_EMPIRICAL');
@@ -312,22 +312,19 @@ test('the research ticket list keeps the head gap and records its divergence', (
   // One row per ticket: a boat's second winning method cannot count twice.
   assert.equal(new Set(rows.map(row => row.ticket)).size, rows.length);
   for (const row of rows) {
-    assert.equal(row.ranking_components.scenario_weight, 1);
-    assert.equal(row.ranking_components.conditional_weight, 1);
-    assert.equal(typeof row.ranking_components.conditional_delta, 'number');
-    assert.equal(row.score, Math.round((row.ranking_components.scenario_score
-      + row.ranking_components.conditional_delta) * 1000) / 1000);
-    // The previous rule's blend is retained for the comparison.
-    assert.equal(row.ranking_components.previous_rule.scenario_weight, .58);
-    assert.equal(typeof row.current_score, 'number');
+    assert.equal(row.ranking_components.rule,'P(HEAD)*P(SECOND_THIRD_GIVEN_HEAD)');
+    assert.ok(Math.abs(row.probability-row.ranking_components.head_probability*row.ranking_components.conditional_probability)<1e-12);
+    assert.equal(row.score,Math.round((100+7*Math.log(row.probability/record.probability_model.top.probability))*1000)/1000);
+    assert.equal(row.legacy_ranking_components.previous_rule.scenario_weight,.58);
   }
   const consistency = record.ticket_consistency;
   assert.ok(consistency);
   assert.equal(consistency.scenario_leader, record.scenarios[0].leader);
-  assert.ok(['SAME_HEAD', 'HEAD_ADVANTAGE_CONFIRMED', 'CONDITIONAL_COMPOSITION_OVERTOOK_HEAD_GAP', 'SCENARIO_GAP_ZERO'].includes(consistency.explanation));
-  assert.ok(consistency.per_head.every(row => rows.some(ticket => ticket.ticket.startsWith(String(row.head) + '-'))));
+  assert.equal(consistency.ranking_basis,'JOINT_TRIFECTA_PROBABILITY');
+  assert.ok(consistency.previous_score_audit.explanation);
+  assert.ok(consistency.per_head.every(row => record.probability_model.combinations.some(ticket=>ticket.ticket===row.best_ticket)));
   assert.equal(record.provenance.ticket_consistency_revision, consistency.revision);
-  assert.equal(record.provenance.ticket_scenario_weight, 1);
+  assert.equal(record.provenance.ticket_scenario_weight, null);
 });
 test('the research ticket head follows the measured gap across different races', () => {
   const field = scores => scores.map((score, index) => ({boat_number: index + 1, active: true, score, expected_course: index + 1}));

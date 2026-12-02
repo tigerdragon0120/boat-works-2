@@ -1,13 +1,14 @@
 // Rule-based final selection. Model comparison ranks are not calibrated
 // probabilities or expected returns; prices never alter the ranking itself.
 import {validateVenueProfile} from './v8VenueProfileSource.js';
+import {validateTrifectaDistribution} from './v8TrifectaProbability.js';
 import {roleAdjustedBoatScore} from './v8RacerParameters.js';
 import {rankScenarioTicketCandidates} from './v8ScenarioTickets.js';
 import {validateVenueSujiProfile,compactVenueSujiProfile} from './v8VenueSuji.js';
 
 export const FINAL_SELECTION_REVISION='V8_FINAL_SELECTION_1';
 export const VENUE_EVIDENCE_REVISION='V8_VENUE_EVIDENCE_1';
-export const FINAL_BUY_POLICY_REVISION='V8_RULE_BUY_5_EMPIRICAL';
+export const FINAL_BUY_POLICY_REVISION='V8_RULE_BUY_6_JOINT_CONTEXT';
 export const VENUE_COMPARISON_WEIGHT=.15;
 export const FINAL_SELECTION_SCORE_WINDOW=4;
 export const FINAL_HEAD_SCORE_WINDOW=12;
@@ -154,6 +155,17 @@ function scoredHeadScenarios({boats,scenarios,profile,stage,complete=false}){
   for(const scenario of scenarios){
     if(!scenario||!validBoat(scenario.leader)||!validScore(scenario.score)||!METHODS[scenario.method]
       ||scenario.key!==scenario.leader+'_'+scenario.method)return null;
+    if(scenario.head_model_basis==='JOINT_SCENARIO_HEAD'){
+      const boat=byBoat.get(scenario.leader),course=courseOf(boat,stage,complete),prior=profile?.courses?.[String(course)];
+      all.push({boat_number:boat.boat_number,course,scenario,first_score:scenario.score,
+        venue_first_in_prior:scenario.venue_evidence?.deduped===true,
+        weather_adjustment:scenario.weather_evidence?.score_adjustment||0,
+        placement_adjustment:scenario.placement_adjustment||0,
+        first_score_before_weather:scenario.weather_evidence?.score_before??scenario.score_before_placement,
+        head_base_score:scenario.score_before_placement??scenario.score,head_score_source:'ADOPTED_SCENARIO_ONCE',
+        scenario_score:scenario.score,venue_first_used:finite(prior?.first_rate),venue_first_rate:prior?.first_rate??null});
+      continue;
+    }
     // An already adjusted score without its saved raw input cannot safely be
     // adjusted a second time. Older unadjusted scenarios may use score itself.
     const hasRaw=scenario.score_without_venue!=null;
@@ -188,7 +200,7 @@ function scoredHeadScenarios({boats,scenarios,profile,stage,complete=false}){
   return {active,byHead,heads:[...byHead.values()].sort(compare),all};
 }
 
-export function buildFinalTicketSelection({boats=[],scenarios=[],venueEvidence,stage,exhibitionComplete=false,replay=false}={}){
+export function buildFinalTicketSelection({boats=[],scenarios=[],venueEvidence,stage,exhibitionComplete=false,replay=false,probabilityModel=null}={}){
   const out={revision:FINAL_SELECTION_REVISION,status:replay?'REPLAY':'WAIT',stage,rank_label:'選抜内の評価順',
     score_type:'UNCALIBRATED_TICKET_SCORE',probability_calibrated:false,tickets:[],ticket_count:0,ranked_tickets:[],
     candidate_count:0,eligible_candidate_count:0,selection_reason:'買い目を組み立てるための入力を待っています',selection_code:'INPUTS_INCOMPLETE',
@@ -209,6 +221,8 @@ export function buildFinalTicketSelection({boats=[],scenarios=[],venueEvidence,s
       historical_first_rate_edge:8,exhibition_st_edge_seconds:.04,exhibition_time_edge_seconds:.06,exhibition_sum_score_edge:15,
       venue_weight:VENUE_COMPARISON_WEIGHT,odds_max_age_ms:300000,cutoff_ms:60000,composite_odds_min_exclusive:1}};
   if(replay)return out;
+  const joint=probabilityModel&&validateTrifectaDistribution(probabilityModel).ok;
+  if(scenarios.some(row=>row.head_model_basis==='JOINT_SCENARIO_HEAD')&&!joint){out.selection_code='JOINT_DISTRIBUTION_UNAVAILABLE';return out;}
   const scored=scoredHeadScenarios({boats,scenarios,profile:venueEvidence?.profile,stage,complete:exhibitionComplete});
   if(!scored)return out;
   const {active,byHead,heads}=scored;
@@ -232,6 +246,7 @@ export function buildFinalTicketSelection({boats=[],scenarios=[],venueEvidence,s
   // mixing or method bonus is applied a second time here.
   const candidateMap=new Map();
   for(const head of scored.all){
+    if(joint&&probabilityModel.conditional_evidence?.find(row=>row.boat_number===head.boat_number)?.scenario_key!==head.scenario.key)continue;
     const conditional=rankScenarioTicketCandidates({scenario:head.scenario,boats:active,stage,exhibitionComplete,
       venueProfile:venueEvidence?.profile,venueSujiProfile:venueEvidence?.suji?.profile});
     for(const row of conditional){
@@ -245,12 +260,33 @@ export function buildFinalTicketSelection({boats=[],scenarios=[],venueEvidence,s
       }else previous.scenario_sources=sources;
     }
   }
-  const candidates=[...candidateMap.values()].sort((a,b)=>b.score-a.score||a.ticket.localeCompare(b.ticket));
+  if(joint){
+    const probabilities=new Map(probabilityModel.combinations.map(row=>[row.ticket,row.probability]));
+    const best=Math.max(...probabilities.values());
+    for(const row of candidateMap.values()){
+      row.legacy_score=row.score;row.probability=probabilities.get(row.ticket);
+      // A declared log-probability index preserves the existing 4-point selection
+      // window, with a ratio threshold exp(-4/7). It is not an extra head prior.
+      row.score=round(100+7*Math.log(Math.max(row.probability,1e-300)/best));
+      row.ranking_basis='JOINT_TRIFECTA_PROBABILITY';
+    }
+    out.probability_revision=probabilityModel.revision;
+    out.probability_calibrated=probabilityModel.probability_calibrated===true;
+    out.score_type='JOINT_PROBABILITY_RANK_INDEX';
+    out.rank_label='全120通りの確率モデル順位';
+  }
+  const candidates=[...candidateMap.values()].sort((a,b)=>joint
+    ?b.probability-a.probability||a.ticket.localeCompare(b.ticket)
+    :b.score-a.score||a.ticket.localeCompare(b.ticket));
   candidates.forEach((row,index)=>{row.global_rank=index+1;row.scenario_sources.sort((a,b)=>b.score-a.score||a.scenario_key.localeCompare(b.scenario_key));});
   out.candidate_count=candidates.length;
   if(candidates.length!==120)return out;
-  if(scenarios.every(row=>row.empirical_evidence?.revision==='V8_EMPIRICAL_SCENARIOS_1'))
-    return finishEmpiricalSelection(out,{candidates,features,heads,inside});
+  if(joint||scenarios.every(row=>row.empirical_evidence?.revision==='V8_EMPIRICAL_SCENARIOS_1')){
+    const result=finishEmpiricalSelection(out,{candidates,features,heads,inside});
+    if(joint)Object.assign(result.policy,{ranking_basis:'JOINT_TRIFECTA_PROBABILITY',
+      score_index:'100+7*log(P(ticket)/P(best))',nearby_probability_ratio:Math.exp(-FINAL_SELECTION_SCORE_WINDOW/7)});
+    return result;
+  }
   const bestByHead=new Map(heads.map(head=>[head.boat_number,candidates.find(row=>row.covered_head===head.boat_number)]));
   const bestGap=head=>round(candidates[0].score-bestByHead.get(head.boat_number).score);
   // An outside contender may qualify on a close complete ticket (head + its
@@ -386,12 +422,12 @@ function baselineHeadEvidence(baseline){
     if(plan.revision!==FINAL_SELECTION_REVISION||plan.stage!==baseline.stage||!validFinalTickets(plan.tickets)
       ||plan.ticket_count!==plan.tickets.length||!Array.isArray(plan.ranked_tickets)||plan.ranked_tickets.length!==plan.tickets.length
       ||!plan.ranked_tickets.every((row,index)=>row?.rank===index+1&&row.ticket===plan.tickets[index]&&finite(row.score))
-      ||!['V8_RULE_BUY_1','V8_RULE_BUY_2','V8_RULE_BUY_3_VENUE_SUJI','V8_RULE_BUY_4_VENUE_WEATHER',FINAL_BUY_POLICY_REVISION].includes(plan.policy_revision))return invalid();
+      ||!['V8_RULE_BUY_1','V8_RULE_BUY_2','V8_RULE_BUY_3_VENUE_SUJI','V8_RULE_BUY_4_VENUE_WEATHER','V8_RULE_BUY_5_EMPIRICAL',FINAL_BUY_POLICY_REVISION].includes(plan.policy_revision))return invalid();
     const heads=[...new Set(plan.tickets.map(ticket=>Number(ticket.split('-')[0])))].sort((a,b)=>a-b);
     if(!Array.isArray(plan.head_boats)||plan.head_boats.length!==heads.length||!plan.head_boats.every(validBoat)
       ||new Set(plan.head_boats).size!==heads.length||!heads.every(number=>plan.head_boats.includes(number)))
       return invalid();
-    if(['V8_RULE_BUY_2','V8_RULE_BUY_3_VENUE_SUJI','V8_RULE_BUY_4_VENUE_WEATHER',FINAL_BUY_POLICY_REVISION].includes(plan.policy_revision))return {basis:'SAVED_FINAL_SELECTION',heads,saved_heads:[...heads]};
+    if(['V8_RULE_BUY_2','V8_RULE_BUY_3_VENUE_SUJI','V8_RULE_BUY_4_VENUE_WEATHER','V8_RULE_BUY_5_EMPIRICAL',FINAL_BUY_POLICY_REVISION].includes(plan.policy_revision))return {basis:'SAVED_FINAL_SELECTION',heads,saved_heads:[...heads]};
     const rawProfile=baseline.venue_evidence?.profile;
     const profile=validateVenueProfile(rawProfile,{venueCode:baseline.venue_code,raceDate:baseline.race_date,asOf:baseline.generated_at});
     const previous=scoredHeadScenarios({boats:baseline.boats,scenarios:baseline.scenarios,profile,stage:baseline.stage});
@@ -482,6 +518,10 @@ export function decideFinalSelection({race,stage,now,baseline,comparison,complet
   gate('COMPOSITE','組合せの合成オッズ',finite(composite)&&composite>1,finite(composite)?'払戻額をそろえる配分の参考倍率 '+composite.toFixed(2)+'倍':'合成オッズを計算できない',allQuotes&&composite<=1);
   if(allQuotes){
     out.odds=quotes;out.odds_snapshot_id=odds.id;out.odds_captured_at=odds.captured_at;out.price_checked=true;
+    out.odds_fetched_at=odds.fetched_at||null;
+    const known=[odds.available_at,odds.created_date].map(time).filter(v=>v!==null);
+    out.odds_available_at=known.length?new Date(Math.max(...known)).toISOString():null;
+    out.odds_race_id=odds.race_id;out.odds_stage=odds.stage||null;
     out.composite_odds=round(composite);out.valid_until=new Date(Math.min(deadline-60000,quoteAt+300000)).toISOString();
   }
   if(replay){out.status='REPLAY';out.tickets=[];out.reasons=['事後再構成は最終BUYの対象外です'];}
@@ -495,7 +535,8 @@ export function decideFinalSelection({race,stage,now,baseline,comparison,complet
     :gates.filter(row=>!row.passed).map(row=>row.detail);
   if(selection){
     Object.assign(selection,{status:out.status,gate_checks:gates,odds:clone(out.odds),odds_snapshot_id:out.odds_snapshot_id||null,
-      odds_captured_at:out.odds_captured_at||null,composite_odds:out.composite_odds??null,price_checked:out.price_checked,
+      odds_captured_at:out.odds_captured_at||null,odds_fetched_at:out.odds_fetched_at||null,
+      odds_available_at:out.odds_available_at||null,composite_odds:out.composite_odds??null,price_checked:out.price_checked,
       valid_until:out.valid_until,reasons:[...out.reasons]});
   }
   return out;

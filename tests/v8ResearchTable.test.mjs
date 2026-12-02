@@ -5,7 +5,7 @@ import {selectResearchForecast,buildResearchRow,researchCoverage,RESEARCH_TABLE_
 const race={id:'r1',race_key:'2026-12-01_03_05',race_date:'2026-12-01',venue_code:'03',race_number:5};
 const forecast=(over={})=>({id:'f1',race_id:'r1',race_key:race.race_key,stage:'FINAL',record_mode:'LIVE',
   forecast_key:'k-final',revision:'V8_FORECAST_11_COURSE_FIRST',generated_at:'2026-12-01T01:00:00.000Z',
-  deadline:'2026-12-01T03:00:00.000Z',created_date:'2026-12-01T01:00:05.000Z',exhibition_complete:true,
+  deadline:'2026-12-01T03:00:00.000Z',input_as_of:'2026-12-01T00:59:00.000Z',created_date:'2026-12-01T01:00:05.000Z',exhibition_complete:true,
   boats:[1,2,3,4,5,6].map(number=>({boat_number:number,registration_number:String(4000+number),player_class:number===3?'A1':'B1',
     expected_course:number,observed_course:number,score:50+number,national_win_rate:5,
     class_placement:null})),
@@ -78,4 +78,24 @@ test('a missing result and verification stay stated instead of becoming a miss',
   assert.equal(row.verification,null);
   assert.ok(row.missing.includes('RESULT_PENDING'));
   assert.ok(row.missing.includes('VERIFICATION_PENDING'));
+});
+
+test('first BUY accounting survives a later WATCH and uses dedicated BUY amounts',()=>{
+  const buy=forecast({decision:{status:'BUY',tickets:['3-1-2','3-2-1']}});
+  const later=forecast({id:'late',forecast_key:'k-late',generated_at:'2026-12-01T02:00:00.000Z',created_date:'2026-12-01T02:00:05.000Z'});
+  const row=buildResearchRow({race,forecast:later,result,firstBuy:{forecast:buy,verification:{id:'v-buy',status:'SETTLED',
+    buy_hit:true,buy_stake:200,buy_return:1540,research_stake:800,research_return:9999}}});
+  assert.equal(row.decision.status,'WATCH');assert.equal(row.first_buy.forecast_id,'f1');
+  assert.equal(row.first_buy.hit,true);assert.equal(row.first_buy.stake,200);assert.equal(row.first_buy.returned,1540);
+  const coverage=researchCoverage([row,{...row,stage:'PRE'}],[race]);
+  assert.equal(coverage.rows,1);assert.equal(coverage.buy_accounting.races,1);
+  assert.equal(coverage.buy_accounting.stake,200);assert.equal(coverage.buy_accounting.returned,1540);
+});
+
+test('result corrections with the same finished time and late saves cannot silently reuse old evidence',()=>{
+  const a=buildResearchRow({race,forecast:forecast(),result});
+  const b=buildResearchRow({race,forecast:forecast(),result:{...result,payout:2000}});
+  assert.notEqual(a.research_version_key,b.research_version_key);
+  assert.equal(selectResearchForecast([forecast({created_date:'2026-12-01T03:01:00Z'})],'r1'),null);
+  assert.equal(selectResearchForecast([forecast({input_as_of:'2026-12-01T01:01:00Z'})],'r1'),null);
 });

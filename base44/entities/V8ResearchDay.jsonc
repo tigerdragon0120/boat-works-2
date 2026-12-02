@@ -1,7 +1,7 @@
 {
   "name": "V8ResearchDay",
   "type": "object",
-  "description": "\u5168\u30ec\u30fc\u30b9\u691c\u8a3c\u306e\u672a\u5b8c\u4e86\u65e5\u30ad\u30e5\u30fc\u3002\u65e5\u4ed8\u304c\u5909\u308f\u3063\u3066\u3082\u672a\u5b8c\u4e86\u5206\u3092\u6b8b\u3057\u3066\u518d\u53d6\u5f97\u30fb\u518d\u69cb\u6210\u30fb\u7d50\u679c\u7167\u5408\u3092\u7d99\u7d9a\u3059\u308b\u3002",
+  "description": "全レース検証の未完了日キュー。日付が変わっても未完了分を残して再取得・再構成・結果照合を継続する。",
   "properties": {
     "race_date": {
       "type": "string",
@@ -47,6 +47,18 @@
     },
     "replay_cursor": {
       "type": "number"
+    },
+    "odds_collection": {
+      "type": "object",
+      "description": "日付・レース・観測slot別の永続状態。取得試行、再試行時刻、未完理由、保存済みスナップショットID。取得と保存の予算を分離し、途中停止後も残件から再開する。"
+    },
+    "odds_collection_quality": {
+      "type": "object",
+      "description": "全開催レースを母数にした締切前オッズslot別の取得数・欠測・期限超過・再試行、展示準備済み数。LIVEと後日補完を混ぜず、時点と実測要求数を保存する。"
+    },
+    "research_table_cursor": {
+      "type": "object",
+      "description": "研究表のstage単位の再開位置、失敗項目、完読サイクル。期限内に読めなかった日・レースを次回へ持ち越す。"
     }
   },
   "required": [

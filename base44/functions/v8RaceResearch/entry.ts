@@ -13,12 +13,12 @@ export default async function(req:Request):Promise<Response>{
   const body=await req.json().catch(()=>({}));
   const date=typeof body?.race_date==='string'&&dateValid(body.race_date)?body.race_date:jstDate(-1);
   // build=研究行の作成 / read=最新行の読取 / learning=保存済み研究行からの
-  // 級別・場の配置プロファイルと頭分布の校正の更新（日次フローと同じ共有処理）
+  // 場・相対配置の残差と全120通りの共同校正の更新（日次フローと同じ共有処理）
   const mode=['build','learning'].includes(body?.mode)?body.mode:'read';
   const sr=client.asServiceRole.entities;
   try{
     if(mode==='learning')return Response.json(await refreshV8Learning(client,{date,days:MAX_LOOKBACK_DAYS,
-      budgetMs:Number(body?.budgetMs)||20000}));
+      budgetMs:Number(body?.budgetMs)||30000}));
     return Response.json(mode==='build'?await buildResearchRows(sr,date,body):await readResearchRows(sr,date,body));
   }catch(error:any){
     console.error('[V8_RESEARCH]',String(error?.message||error).slice(0,160));

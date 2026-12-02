@@ -18,6 +18,8 @@ import { refreshOfficialDeadlines, hasConfirmedOfficialDeadline } from '../../sh
 import { readResultCollectionPlan } from '../../shared/resultCollectionPlan.js';
 import { syncFinishedRace } from '../../shared/resultRaceState.js';
 import { isValidTrifecta } from '../../shared/resultEvidenceRules.js';
+import { acquireLock, releaseLock } from '../../shared/concurrencyLock.js';
+import { collectLiveOddsObservations } from '../../shared/v8OddsCollection.js';
 
 const num = (v: any) => {
   if (v === null || v === undefined || v === '') return null;
@@ -793,7 +795,11 @@ async function updateAutoUpdateStatus(base44: any, today: string, tomorrow: stri
       errors: (result.errors || []).slice(0, 20),
       logs: (result.logs || []).slice(-50),
       job_summary: {phase:step,status,phases:result.phases || [],
-        next_retry:step==='auto' && status!=='success' ? 'NEXT_SCHEDULED_RUN' : null},
+        collection_quality:result.collection_quality || null,
+        odds_requests:result.http_requests ?? null,
+        odds_attempts:result.request_attempts ?? null,
+        odds_snapshot_writes:result.snapshot_writes ?? null,
+        next_retry:['auto','odds_capture'].includes(step) && status!=='success' ? 'NEXT_SCHEDULED_RUN' : null},
     };
     // Manual completeness already computed these counts; other workers leave
     // existing count fields untouched. Dashboard readers calculate fresh counts.
@@ -880,39 +886,37 @@ async function precomputeLanePast10(base44: any, raceDate: string, timeBudgetMs:
 // Live V8 pricing only. Legacy prediction expansion is not part of this path.
 async function fetchLiveOdds(base44: any, raceDate: string, timeBudgetMs: number, logs: string[], errors: string[]) {
   const sr = base44.asServiceRole.entities, started = Date.now();
-  const races = selectLiveInputRaces(uniqueRacesByKey(await sr.Race.filter({ race_date: raceDate }, 'deadline', 500)), started, { horizonMinutes: 25 });
-  const ready = new Set<string>();
-  let saved = 0;
-  for (const race of races) {
-    if (Date.now() >= started + timeBudgetMs) break;
-    if (new Date(race.deadline).getTime() <= Date.now() + 90000) continue;
-    try {
-      const res = await fetchHtml(buildUrl('odds3t', raceDate, race.venue_code, race.race_number), 0, { timeoutMs: 6000, deadlineMs: started + timeBudgetMs });
-      if (!res.ok) { errors.push(`${race.race_key}: オッズ取得 ${res.status || res.error}`); continue; }
-      const oddsMap = parseOdds3t(res.html);
-      const active = 6 - new Set((race.scratched_boats || []).map(Number).filter((n: number) => n >= 1 && n <= 6)).size;
-      if (active < 3) continue;
-      if (Object.keys(oddsMap).length < Math.min(100, active * (active - 1) * (active - 2))) continue;
-      const capturedAt = new Date().toISOString();
-      if (new Date(race.deadline).getTime() <= Date.now() + 60000) continue;
-      const previous = await sr.OddsSnapshot.filter({ race_id: race.id, stage: 'FINAL' }, '-captured_at', 1);
-      const prior = previous?.[0];
-      const changed = !prior || Object.entries(oddsMap).some(([key,value]) => Number(prior.odds_map?.[key]) !== Number(value));
-      const age = prior ? Date.now() - new Date(prior.captured_at).getTime() : Infinity;
-      // A fresh observation with identical prices must not retain an expired timestamp.
-      if (changed || !Number.isFinite(age) || age >= 180000) {
-        if (!prior) {
-          const early = await sr.OddsSnapshot.filter({ race_id: race.id, stage: 'EARLY' }, '-captured_at', 1);
-          if (!early.length) await sr.OddsSnapshot.create({race_id:race.id,stage:'EARLY',odds_map:oddsMap,captured_at:capturedAt,source:'LOCAL'});
-        }
-        await sr.OddsSnapshot.create({race_id:race.id,stage:'FINAL',odds_map:oddsMap,captured_at:capturedAt,source:'LOCAL'});
-        saved++;
-      }
-      if (race.exhibition_ready === true) ready.add(race.race_key);
-    } catch (e: any) { errors.push(`${race.race_key}: V8オッズ保存 ${e?.message || e}`); }
+  const budget = started + Math.max(5000, Math.min(25000, Number(timeBudgetMs) || 20000));
+  let lock: any = null;
+  try {
+    lock = await acquireLock(base44, 'V8_LIVE_ODDS_' + raceDate, 'runDailyAutoUpdate.odds_capture', 45000);
+    if (!lock) return { saved:0, ready_keys:[], deferred:true, partial:true, reason:'ODDS_COLLECTION_LEASE_UNAVAILABLE' };
+    const raw = await sr.Race.filter({ race_date:raceDate }, 'deadline', 500);
+    const rows = Array.isArray(raw) ? raw : raw?.items;
+    if (!Array.isArray(rows)) throw new Error('ODDS_RACE_READ_INVALID');
+    const allRaces = uniqueRacesByKey(rows);
+    const candidates = selectLiveInputRaces(allRaces, Date.now(), { horizonMinutes:25 });
+    const result = await collectLiveOddsObservations({
+      sr, raceDate, races:allRaces, candidates, budgetDeadline:budget, maxRequests:12,
+      fetchOdds:async (race: any, deadlineMs: number) => {
+        const sourceUrl = buildUrl('odds3t', raceDate, race.venue_code, race.race_number);
+        const res = await fetchHtml(sourceUrl, 0, { timeoutMs:6000, deadlineMs });
+        const fetchedAt = new Date().toISOString();
+        if (!res.ok) return { ok:false, reason:'ODDS_HTTP_' + String(res.status || res.error || 'FAILED') };
+        return { ok:true, odds_map:parseOdds3t(res.html), fetched_at:fetchedAt, source_url:sourceUrl };
+      },
+    });
+    const messages = (result.errors || []).map((error: any) => `${error.race_key}: ${error.slot} オッズ ${error.reason}`);
+    for (const message of messages) errors.push(message);
+    logs.push(`V8: 締切前オッズ ${result.saved}R保存・再利用${result.reused}・未完${result.incomplete}（HTTP取得${result.http_requests}）`);
+    // Per-race details live in V8ResearchDay; the shared status keeps the small
+    // day/run totals rather than copying every race's state on every run.
+    const { races: perRaceQuality, ...qualitySummary } = result.collection_quality || {};
+    return { ...result, errors:messages,
+      collection_quality:result.collection_quality ? qualitySummary : null };
+  } finally {
+    if (lock) await releaseLock(base44, lock).catch(() => {});
   }
-  logs.push(`V8: 締切前オッズ ${saved}R保存`);
-  return { saved, ready_keys: [...ready] };
 }
 
 async function autoUpdate(base44: any, today: string, tomorrow: string, timeBudgetMs: number, logs: string[], errors: string[]) {
@@ -920,6 +924,7 @@ async function autoUpdate(base44: any, today: string, tomorrow: string, timeBudg
   const remaining = () => Math.max(0, timeBudgetMs - (Date.now() - started));
   const jstHour = parseInt(nowJSTTime().split(':')[0], 10), steps: string[] = [];
   const phases: any[] = [];
+  let collectionQuality: any = null;
   const runPhase = async (phase: string, work: () => Promise<any>, fallback: any) => {
     if (remaining() <= 0) return {...fallback, deferred:true};
     const before = errors.length;
@@ -954,6 +959,7 @@ async function autoUpdate(base44: any, today: string, tomorrow: string, timeBudg
       ? await runPhase('live_odds', () => fetchLiveOdds(base44, today, Math.min(18000, remaining()), logs, errors), {saved:0,ready_keys:[]})
       : {saved:0,ready_keys:[]};
     steps.push(`live_odds: ${odds.failed ? '保留' : odds.saved + 'R'}`);
+    collectionQuality = odds.collection_quality || null;
     const keys = [...new Set([...exhibition.ready_keys, ...odds.ready_keys])];
     steps.push(`forecast_inputs_ready: ${keys.length}R`);
     // The independent five-minute V8 workflow owns forecast generation.
@@ -974,7 +980,7 @@ async function autoUpdate(base44: any, today: string, tomorrow: string, timeBudg
     steps.push(`tomorrow_card: ${r.failed ? '保留' : '+' + r.races + 'R/+' + r.entries + '艇'}`);
   }
   return {ok:errors.length===0,partial:errors.length>0 || remaining()<=0 || phases.some(row=>row.status==='PARTIAL'),
-    failed:phases.length>0 && phases.every(row=>row.status==='FAILED'),phases,steps,logs,errors};
+    failed:phases.length>0 && phases.every(row=>row.status==='FAILED'),phases,steps,logs,errors,collection_quality:collectionQuality};
 }
 
 // =====================================================
@@ -1028,11 +1034,18 @@ export default async function(req: Request) {
       case 'exhibition':
         result = await fetchAndSaveExhibition(base44, today, TIME_BUDGET, logs, errors);
         break;
+      case 'odds_capture': {
+        // Bounded input-only entry point. The existing five-minute workflow
+        // may miss the narrow T2 window; such slots remain explicitly missing.
+        result = await fetchLiveOdds(base44, today, 20000, logs, errors);
+        result.ok = result.failed === 0 && result.incomplete === 0 && result.deferred === 0;
+        break;
+      }
       case 'odds_final': {
         const started = Date.now();
         const odds = await fetchLiveOdds(base44, today, 25000, logs, errors);
         const forecasts = await runV8LiveGeneration(base44, {deadlineMs: started + TIME_BUDGET});
-        result = {odds_fetched: odds.saved, forecasts, ok: forecasts.ok};
+        result = {odds_fetched: odds.saved, forecasts, ok: forecasts.ok, collection_quality:odds.collection_quality || null};
         break;
       }
       case 'completeness':

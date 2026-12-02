@@ -11,10 +11,10 @@
 //     result_payout, research_return, research_stake, model_agreement, verification_key
 // A result only counts as complete when the trifecta, the payout and at least
 // three finishing boats are all present.
-import {buildTrifectaProbability,TRIFECTA_PROBABILITY_REVISION} from './v8TrifectaProbability.js';
+import {buildTrifectaProbability,buildScenarioHeadBaseline,TRIFECTA_PROBABILITY_REVISION} from './v8TrifectaProbability.js';
 import {buildClassPlacement,PLACEMENT_REVISION} from './v8ClassPlacement.js';
 
-export const RESEARCH_TABLE_REVISION = 'V8_RESEARCH_TABLE_2';
+export const RESEARCH_TABLE_REVISION = 'V8_RESEARCH_TABLE_3_JOINT_CONTEXT';
 const finite = value => typeof value === 'number' && Number.isFinite(value);
 const round = value => finite(value) ? Math.round(value * 1000) / 1000 : null;
 const time = value => {
@@ -42,10 +42,13 @@ const WEATHER_NOTES = {
  * saved: a complete FINAL, then FINAL, then PRE, then DAY_BEFORE. REPLAY is never
  * mixed into a LIVE row. A null record_mode is an older LIVE record.
  */
-export function selectResearchForecast(forecasts = [], raceId) {
+export function selectResearchForecast(forecasts = [], raceId, {stage = null} = {}) {
   const rows = (Array.isArray(forecasts) ? forecasts : [])
     .filter(row => row && row.race_id === raceId && (row.record_mode == null || row.record_mode === 'LIVE'))
-    .filter(row => row.forecast_key && row.generated_at && row.deadline && time(row.generated_at) < time(row.deadline))
+    .filter(row => (!stage||row.stage===stage)&&row.forecast_key&&time(row.generated_at)!==null
+      &&time(row.created_date)!==null&&time(row.deadline)!==null&&time(row.input_as_of)!==null
+      &&time(row.generated_at)<time(row.deadline)-60000&&time(row.created_date)<time(row.deadline)-60000
+      &&time(row.created_date)>=time(row.generated_at)&&time(row.input_as_of)<=time(row.generated_at))
     .sort((a, b) => (time(b.generated_at) || 0) - (time(a.generated_at) || 0));
   if (!rows.length) return null;
   const finalComplete = rows.find(row => row.stage === 'FINAL' && row.exhibition_complete === true);
@@ -69,10 +72,33 @@ export function resultComplete(result) {
  * arrives later, the version changes, so the row is rebuilt instead of being
  * skipped forever as "already exists". The source forecast stays untouched.
  */
-export function researchVersionKey({ researchKey, verification = null, result = null }) {
-  const verificationKey = verification?.verification_key || verification?.revision || 'NO_VERIFICATION';
-  const resultKey = result?.details_revision || result?.finished_at || (result ? 'RESULT_NO_VERSION' : 'NO_RESULT');
-  return `${researchKey}#${RESEARCH_TABLE_REVISION}#${verificationKey}|${resultKey}`;
+const contentHash=value=>{let n=2166136261;for(const c of JSON.stringify(value)){n^=c.charCodeAt(0);n=Math.imul(n,16777619);}return(n>>>0).toString(16);};
+const iso=value=>time(value)===null?null:new Date(time(value)).toISOString();
+const latestIso=(...values)=>{const known=values.map(time).filter(v=>v!==null);return known.length?new Date(Math.max(...known)).toISOString():null;};
+export function researchVersionKey({researchKey,verification=null,result=null,provenance=null,firstBuy=null}){
+  // Content changes (including corrected payouts / verification) create a new
+  // derived version, even if the provider reuses its original finish timestamp.
+  const v=x=>x?{key:x.verification_key,revision:x.revision,status:x.status,
+    research_hit:x.research_hit,buy_hit:x.buy_hit,buy_selected:x.buy_selected,
+    buy_stake:x.buy_stake,buy_return:x.buy_return,result_trifecta:x.result_trifecta,
+    result_payout:x.result_payout,model_agreement:x.model_agreement}:null;
+  const r=result?{trifecta:result.result_trifecta,payout:result.payout,finish_order:result.finish_order,
+    boats:result.boats,winning_method:result.winning_method,finished_at:result.finished_at,
+    details_revision:result.details_revision,status:result.status}:null;
+  const proof=provenance?{id:provenance.id,result_id:provenance.result_id,fetched_at:provenance.fetched_at,
+    created_date:provenance.created_date}:null;
+  return researchKey+'#'+RESEARCH_TABLE_REVISION+'#'+contentHash([v(verification),r,proof,
+    firstBuy?{forecast_id:firstBuy.forecast?.id,forecast_key:firstBuy.forecast?.forecast_key,
+      tickets:firstBuy.forecast?.decision?.tickets,verification:v(firstBuy.verification)}:null]);
+}
+function firstBuyEvidence(firstBuy){
+  const f=firstBuy?.forecast,v=firstBuy?.verification;
+  if(!f||f.decision?.status!=='BUY'||f.stage!=='FINAL'||!selectResearchForecast([f],f.race_id))return null;
+  return {forecast_id:f.id,forecast_key:f.forecast_key,generated_at:iso(f.generated_at),created_at:iso(f.created_date),
+    tickets:[...(f.decision.tickets||[])],status:'BUY',verification_id:v?.id||null,
+    settlement_status:v?.status||null,settled:typeof v?.buy_hit==='boolean',hit:typeof v?.buy_hit==='boolean'?v.buy_hit:null,
+    stake:finite(v?.buy_stake)?v.buy_stake:null,returned:finite(v?.buy_return)?v.buy_return:null,
+    excluded:v?.status==='EXCLUDED_REFUND',basis:'FIRST_CONFIRMED_LIVE_BUY_PER_PHYSICAL_RACE'};
 }
 
 function boatRow(boat, entry, placementRow, resultBoat, courseOf) {
@@ -108,6 +134,8 @@ function boatRow(boat, entry, placementRow, resultBoat, courseOf) {
     } : null,
     strength: placementRow?.strength ?? null,
     placement_order: placementRow?.order ?? null,
+    active:boat?.active!==false,
+    placement_adjustment:placementRow?.placement_adjustment??null,context_evidence:placementRow?.context_evidence||null,
     grade_adjustment: placementRow?.grade_adjustment ?? null,
     grade_adjustment_basis: placementRow?.grade_adjustment_basis ?? null,
     finish: resultBoat?.finish_order ?? resultBoat?.finish ?? null,
@@ -116,7 +144,7 @@ function boatRow(boat, entry, placementRow, resultBoat, courseOf) {
   };
 }
 
-export function buildResearchRow({ race, forecast = null, verification = null, result = null, provenance = null, entries = [] } = {}) {
+export function buildResearchRow({ race, forecast = null, verification = null, result = null, provenance = null, entries = [], firstBuy = null } = {}) {
   if (!race) return null;
   const complete = forecast?.exhibition_complete === true;
   const stage = forecast?.stage || null;
@@ -124,14 +152,17 @@ export function buildResearchRow({ race, forecast = null, verification = null, r
   // Forecasts saved before the placement and probability layers exist are read
   // with those layers derived from their own frozen boats. The row states which
   // one it holds, so a derived value is never mistaken for a stored prediction.
+  const placementBaseline=forecast?.placement_baseline||(forecast?.boats?.length
+    ?buildScenarioHeadBaseline({boats:forecast.boats,scenarios:forecast.scenarios||[]}):null);
   const placement = forecast?.class_placement || (forecast?.boats?.length
     ? buildClassPlacement({boats:forecast.boats,stage,exhibitionComplete:complete,
       venueProfile:forecast.venue_evidence?.profile||null,weatherEvidence:forecast.weather_evidence||null,
-      profile:forecast.placement_profile?.profile || null,asOf:forecast.input_as_of||forecast.generated_at||null})
+      profile:forecast.placement_profile?.profile || null,baseHead:placementBaseline,venueCode:race.venue_code,asOf:iso(forecast.generated_at)})
     : null);
   const probability = forecast?.probability_model || (forecast?.boats?.length
     ? buildTrifectaProbability({boats:forecast.boats,scenarios:forecast.scenarios||null,placement,stage,
-      exhibitionComplete:complete,researchTickets:forecast.research_tickets||[]}) : null);
+      exhibitionComplete:complete,researchTickets:forecast.research_tickets||[],
+      venueProfile:forecast.venue_evidence?.profile||null,venueSujiProfile:forecast.venue_evidence?.suji?.profile||null,asOf:iso(forecast.generated_at)}) : null);
   const placementByBoat = new Map((placement?.boats || []).map(row => [row.boat_number, row]));
   const resultBoats = new Map((result?.boats || []).map(row => [Number(row.boat_number), row]));
   const boatNumbers = [...new Set([
@@ -162,7 +193,7 @@ export function buildResearchRow({ race, forecast = null, verification = null, r
   const builtAt = new Date().toISOString();
   return {
     research_key: researchKey,
-    research_version_key: researchVersionKey({ researchKey, verification, result }),
+    research_version_key: researchVersionKey({ researchKey, verification, result, provenance, firstBuy }),
     race_key: race.race_key, race_id: race.id, race_date: race.race_date,
     venue_code: race.venue_code, venue_name: race.venue_name || race.venue || '', race_number: race.race_number,
     stage, forecast_id: forecast?.id || null, forecast_key: forecast?.forecast_key || null,
@@ -170,13 +201,15 @@ export function buildResearchRow({ race, forecast = null, verification = null, r
     record_mode: forecast?.record_mode || 'LIVE',
     record_mode_source: forecast ? (forecast.record_mode ? 'STORED' : 'LEGACY_NULL_AS_LIVE') : 'NO_FORECAST',
     snapshot: {
-      input_as_of: forecast?.input_as_of || null, generated_at: forecast?.generated_at || null,
-      deadline: forecast?.deadline || race.deadline || null, forecast_created_at: forecast?.created_date || null,
-      result_finished_at: result?.finished_at || null,
-      fetched_at: provenance?.fetched_at || null, available_at: provenance?.fetched_at || provenance?.created_date || null,
+      input_as_of: iso(forecast?.input_as_of), generated_at: iso(forecast?.generated_at),
+      deadline: iso(forecast?.deadline||race.deadline), forecast_created_at: iso(forecast?.created_date),
+      result_finished_at: iso(result?.finished_at),
+      fetched_at: iso(provenance?.fetched_at),
+      available_at: latestIso(provenance?.fetched_at,provenance?.created_date,result?.updated_date,result?.created_date),
     },
     environment: {
-      pre_race_weather: forecast?.conditions?.weather || null,
+      pre_race_weather: forecast?.conditions||null,
+      observed_at:iso(forecast?.conditions?.observed_at),fetched_at:iso(forecast?.conditions?.fetched_at),available_at:iso(forecast?.conditions?.available_at),
       wind_direction: forecast?.conditions?.wind_direction || null,
       wind_speed: forecast?.conditions?.wind_speed ?? null,
       wave_height: forecast?.conditions?.wave_height ?? null,
@@ -190,7 +223,7 @@ export function buildResearchRow({ race, forecast = null, verification = null, r
       note: weatherApplied ? WEATHER_NOTES.READY
         : WEATHER_NOTES[weatherStatus] || '環境補正は中立（理由を特定できず）',
     },
-    boats,
+    boats,placement_baseline:placementBaseline,first_buy:firstBuyEvidence(firstBuy),
     placement: placement ? {
       revision: placement.revision || PLACEMENT_REVISION, status: placement.status,
       source: forecast?.class_placement ? 'STORED' : 'DERIVED_FROM_FROZEN_INPUTS',
@@ -199,7 +232,12 @@ export function buildResearchRow({ race, forecast = null, verification = null, r
       profile: placement.profile || null,
     } : null,
     probability: probability ? {
-      revision: probability.revision || TRIFECTA_PROBABILITY_REVISION, status: probability.status,
+      revision: probability.revision || TRIFECTA_PROBABILITY_REVISION, status: probability.status, stage,
+      feature_revision:probability.feature_revision||null,head_temperature:probability.head_temperature??null,
+      role_temperature:probability.role_temperature??null,calibration_scope:probability.calibration_scope||null,
+      calibration_model:probability.calibration_model||null,
+      combinations:probability.combinations||[],base_head:probability.base_head||null,
+      base_combinations:probability.base_combinations||null,active_boat_numbers:probability.active_boat_numbers||null,
       source: forecast?.probability_model ? 'STORED' : 'DERIVED_FROM_FROZEN_INPUTS',
       calibration: probability.calibration || 'UNCALIBRATED', probability_calibrated: probability.probability_calibrated === true,
       head_basis: probability.head_basis || null, conditional_basis: probability.conditional_basis || null,
@@ -221,6 +259,7 @@ export function buildResearchRow({ race, forecast = null, verification = null, r
       buy_selected: verification.buy_selected === true, buy_hit: verification.buy_hit ?? null,
       result_trifecta: verification.result_trifecta || null, result_payout: verification.result_payout ?? null,
       research_return: verification.research_return ?? null, research_stake: verification.research_stake ?? null,
+      buy_stake:verification.buy_stake??null,buy_return:verification.buy_return??null,buy_tickets:verification.buy_tickets||[],
       model_agreement: verification.model_agreement || null,
     } : null,
     result: hasResult ? {
@@ -250,17 +289,18 @@ export function buildResearchRow({ race, forecast = null, verification = null, r
  */
 export function researchCoverage(rows = [], races = []) {
   const latest = new Map();
-  for (const row of [...rows].sort((a, b) => String(a.built_at).localeCompare(String(b.built_at)))) latest.set(row.race_key, row);
+  for (const row of [...rows].sort((a,b)=>(STAGE_ORDER[a.stage]||0)-(STAGE_ORDER[b.stage]||0)||(time(a.snapshot?.generated_at)||0)-(time(b.snapshot?.generated_at)||0)||String(a.built_at).localeCompare(String(b.built_at)))) latest.set(row.race_key,row);
   const values = [...latest.values()];
   const reasons = {};
   for (const row of values) for (const reason of row.missing || []) reasons[reason] = (reasons[reason] || 0) + 1;
   const firstBuy = new Map();
-  for (const row of [...rows].filter(item => item.decision?.status === 'BUY' && item.forecast_key)
-    .sort((a, b) => String(a.snapshot?.generated_at).localeCompare(String(b.snapshot?.generated_at)))) {
-    if (!firstBuy.has(row.race_key)) firstBuy.set(row.race_key, row);
+  for(const row of [...rows].sort((a,b)=>String(a.built_at).localeCompare(String(b.built_at)))){
+    const value=row.first_buy;
+    if(!value?.forecast_key)continue;
+    const old=firstBuy.get(row.race_key);
+    if(!old||value.generated_at<old.generated_at||value.forecast_key===old.forecast_key)firstBuy.set(row.race_key,value);
   }
-  const buys = [...firstBuy.values()];
-  const settled = buys.filter(row => row.verification?.buy_hit != null);
+  const buys=[...firstBuy.values()],settled=buys.filter(row=>row.settled&&!row.excluded);
   return {
     revision: RESEARCH_TABLE_REVISION,
     expected_races: Array.isArray(races) ? races.length : null,
@@ -277,9 +317,10 @@ export function researchCoverage(rows = [], races = []) {
     buy_accounting: {
       unit: 'FIRST_CONFIRMED_PRE_DEADLINE_BUY_PER_RACE',
       races: buys.length, settled: settled.length,
-      hits: settled.filter(row => row.verification.buy_hit === true).length,
-      stake: settled.reduce((sum, row) => sum + Number(row.verification?.research_stake || 0), 0) || null,
-      returned: settled.reduce((sum, row) => sum + Number(row.verification?.research_return || 0), 0) || null,
+      hits: settled.filter(row => row.hit === true).length,
+      excluded:buys.filter(row=>row.excluded).length,
+      stake:settled.every(row=>finite(row.stake))?settled.reduce((n,r)=>n+r.stake,0):null,
+      returned:settled.every(row=>finite(row.returned))?settled.reduce((n,r)=>n+r.returned,0):null,
     },
   };
 }

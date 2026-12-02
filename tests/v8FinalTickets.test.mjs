@@ -69,7 +69,7 @@ function threeHeadFixture(){
 
 test('official venue evidence is saved in PRE with role comparisons and provisional 6-12 point selection',()=>{
   const source=profile(),before=structuredClone(source),record=pre({venueProfile:source});
-  assert.equal(FORECAST_REVISION,'V8_FORECAST_11_COURSE_FIRST');assert.deepEqual(source,before);
+  assert.equal(record.revision,FORECAST_REVISION);assert.deepEqual(source,before);
   assert.equal(record.venue_evidence.status,'READY');assert.equal(record.venue_evidence.source_basis,'CURRENT_SNAPSHOT');
   assert.equal(record.venue_evidence.profile.sample_size,null);assert.equal(record.venue_evidence.profile.published_at,null);
   assert.equal(record.venue_evidence.inside_favored,true);assert.equal(record.venue_evidence.inside_first_rate,59.2);
@@ -79,8 +79,8 @@ test('official venue evidence is saved in PRE with role comparisons and provisio
   assert.equal(record.research_tickets.length,8);assert.ok(record.scenarios.every(row=>row.tickets.length===8));
   assert.ok(record.final_selection.ranked_tickets.every((row,index)=>row.rank===index+1&&row.ticket===record.final_selection.tickets[index]));
   assert.equal(record.final_selection.probability_calibrated,false);
-  assert.equal(record.final_selection.policy_revision,FINAL_BUY_POLICY_REVISION);assert.equal(record.final_selection.rank_label,'選抜内の評価順');
-  assert.ok(record.final_selection.ranked_tickets.every(row=>row.probability===undefined&&row.expected_value===undefined));
+  assert.equal(record.final_selection.policy_revision,FINAL_BUY_POLICY_REVISION);assert.equal(record.final_selection.rank_label,'全120通りの確率モデル順位');
+  assert.ok(record.final_selection.ranked_tickets.every(row=>Number.isFinite(row.probability)&&row.probability>=0&&row.probability<=1&&row.expected_value===undefined));
 });
 
 test('empirical scenario venue prior applies course first-place frequency once without multiplying method evidence again',()=>{

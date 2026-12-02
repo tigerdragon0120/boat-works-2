@@ -7,6 +7,8 @@ import { selectLiveInputRaces, isSavedExhibitionComplete } from '../base44/share
 import { fetchOriginalExhibition } from '../base44/shared/originalExhibition.js';
 import { readV8Rows } from '../base44/shared/v8Repository.js';
 import { buildCommittedExhibitionKey } from '../base44/shared/exhibitionInputKey.js';
+import { acquireLock, releaseLock } from '../base44/shared/concurrencyLock.js';
+import { collectLiveOddsObservations } from '../base44/shared/v8OddsCollection.js';
 
 const source = readFileSync(new URL('../base44/functions/runDailyAutoUpdate/entry.ts', import.meta.url), 'utf8');
 const NOW = Date.parse('2026-11-22T10:20:00Z');
@@ -191,13 +193,28 @@ test('failed original data collection preserves normal exhibition saving and for
 
 test('an elapsed cutoff skips the earliest race without starving the later live odds candidate', async t => {
   t.mock.timers.enable({ apis: ['Date'], now: NOW });
-  const rows = [makeRace('race-1', 90.5, { exhibition_ready: true }), makeRace('race-2', 300, { exhibition_ready: true })];
-  const fetched = [], saved = [];
+  // The slot collector's hard LIVE cutoff is one minute. The first race has
+  // passed it by the time the selected input work begins; the second is live.
+  const rows = [makeRace('race-1', 60.5, { exhibition_ready: true }), makeRace('race-2', 300, { exhibition_ready: true })];
+  const fetched = [], tables = { OddsSnapshot: [], V8ResearchDay: [], ProcessLock: [] };
+  let serial = 0;
+  const memoryEntity = name => ({
+    filter: async query => structuredClone(tables[name].filter(row => Object.entries(query).every(([key, value]) => row[key] === value))),
+    create: async doc => {
+      const row = { ...structuredClone(doc), id: name + '-' + (++serial), created_date: new Date().toISOString() };
+      tables[name].push(row); return structuredClone(row);
+    },
+    update: async (id, patch) => {
+      const row = tables[name].find(item => item.id === id); assert.ok(row);
+      Object.assign(row, structuredClone(patch)); return structuredClone(row);
+    },
+  });
   const oddsMap = {};
   for (let a = 1; a <= 6; a++) for (let b = 1; b <= 6; b++) for (let c = 1; c <= 6; c++) {
     if (new Set([a, b, c]).size === 3) oddsMap[`${a}-${b}-${c}`] = 12;
   }
   const run = bindFunction('fetchLiveOdds', {
+    acquireLock, releaseLock, collectLiveOddsObservations,
     uniqueRacesByKey: list => list,
     selectLiveInputRaces: (...args) => { const selected = selectLiveInputRaces(...args); t.mock.timers.tick(1000); return selected; },
     buildUrl: (_type, _date, _venue, number) => String(number),
@@ -206,12 +223,26 @@ test('an elapsed cutoff skips the earliest race without starving the later live 
   });
   const client = { asServiceRole: { entities: {
     Race: { filter: async () => rows },
-    OddsSnapshot: { filter: async () => [], create: async doc => { saved.push(doc); return { id: 'quote-' + saved.length, ...doc }; } },
+    OddsSnapshot: memoryEntity('OddsSnapshot'),
+    V8ResearchDay: memoryEntity('V8ResearchDay'),
+    ProcessLock: memoryEntity('ProcessLock'),
   } } };
   const errors = [], result = await run(client, TODAY, 18000, [], errors);
   assert.deepEqual(fetched, ['11']);
   assert.equal(result.saved, 1);
+  assert.equal(result.http_requests, 1);
   assert.deepEqual(result.ready_keys, [rows[1].race_key]);
-  assert.ok(saved.every(doc => doc.race_id === 'race-2'));
+  assert.equal(tables.OddsSnapshot.length, 2, 'one immutable FINAL observation and its initial EARLY anchor');
+  assert.ok(tables.OddsSnapshot.every(doc => doc.race_id === 'race-2'));
+  const final = tables.OddsSnapshot.find(doc => doc.stage === 'FINAL');
+  assert.equal(final.observation_slot, 'T5');
+  assert.equal(final.valid_combinations, 120);
+  assert.equal(final.captured_at, new Date(NOW + 1000).toISOString());
+  assert.equal(final.fetched_at, final.captured_at);
+  assert.equal(final.available_at, final.captured_at);
+  const quality = tables.V8ResearchDay[0].odds_collection_quality;
+  assert.equal(quality.races[rows[0].race_key].T2.status, 'missed');
+  assert.equal(quality.races[rows[1].race_key].T5.status, 'complete');
+  assert.equal(tables.ProcessLock[0].status, 'released');
   assert.deepEqual(errors, []);
 });
