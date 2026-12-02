@@ -4,6 +4,73 @@
 // settled races so result corrections and later verifications are not lost.
 import {readV8Rows,groupBy} from './v8Repository.js';
 import {selectResearchForecast,buildResearchRow,researchCoverage,researchVersionKey,RESEARCH_TABLE_REVISION} from './v8ResearchTable.js';
+import {acquireLock,releaseLock} from './concurrencyLock.js';
+
+const activeResearchRuns=new Set();
+const LEASE_TTL_MS=120000;
+
+// Shared by every caller, including the scheduled workflow and manual handler.
+// The existing lease API is best-effort, so confirm that no competing active
+// lease was created during acquisition. Never release an uncertain write early.
+export async function withResearchLease(sr,key,{budgetMs,fnName,minWorkMs=5000},work){
+  const started=Date.now(),end=started+budgetMs,client={asServiceRole:{entities:sr}};
+  if(activeResearchRuns.has(key))return {ok:false,status:'DEFERRED',reason:'RESEARCH_LOCKED',lease_key:key,retry:'NEXT_RUN'};
+  activeResearchRuns.add(key);
+  let lock=null,uncertainMutation=false,response=null;
+  const acquiredIds=new Set();
+  const fail=reason=>{const error=new Error(reason);error.research_deferred=true;return error;};
+  const guard={
+    remaining:()=>Math.max(0,end-Date.now()-750),
+    check(reserve=0){
+      if(uncertainMutation)throw fail('WRITE_COMPLETION_UNKNOWN');
+      if(end-Date.now()-750<=reserve)throw fail('PROCESSING_BUDGET_EXHAUSTED');
+    },
+    async call(operation,label,mutation=false){
+      guard.check();
+      const wait=Math.max(1,Math.min(8000,guard.remaining()));
+      let timer;
+      const pending=Promise.resolve().then(operation);
+      if(label==='LOCK_ACQUIRE')pending.then(id=>{if(id)acquiredIds.add(id);},()=>{});
+      try{
+        return await Promise.race([pending,new Promise((_,reject)=>{
+          timer=setTimeout(()=>{if(mutation)uncertainMutation=true;reject(fail(label+'_TIMEOUT'));},wait);
+        })]);
+      }finally{clearTimeout(timer);}
+    },
+  };
+  try{
+    lock=await guard.call(()=>acquireLock(client,key,fnName,LEASE_TTL_MS),'LOCK_ACQUIRE',true);
+    if(!lock)response={ok:false,status:'DEFERRED',reason:'RESEARCH_LOCKED',retry:'NEXT_RUN'};
+    else{
+      const current=await guard.call(()=>sr.ProcessLock.filter({lock_key:key,status:'active'},'-acquired_at',100),'LOCK_CONFIRM');
+      if(!Array.isArray(current))throw fail('LOCK_STATE_UNCONFIRMED');
+      const live=current.filter(row=>Number.isFinite(Date.parse(row.expires_at))&&Date.parse(row.expires_at)>Date.now());
+      if(!live.some(row=>row.id===lock)||live.some(row=>row.id!==lock)){
+        response={ok:false,status:'DEFERRED',reason:'CONCURRENT_LEASE_DETECTED',retry:'NEXT_RUN'};
+      }else{
+        guard.check(minWorkMs);
+        response=await work(guard);
+      }
+    }
+  }catch(error){
+    response={ok:false,status:'DEFERRED',reason:error?.research_deferred?error.message:'RESEARCH_LEASE_OR_WORK_FAILED',
+      retry:'NEXT_RUN'};
+  }finally{
+    // Promise.race does not cancel SDK writes. Retain the lease until expiry
+    // when a write/acquisition is unconfirmed, including a late lock create.
+    if(!uncertainMutation){
+      if(lock)acquiredIds.add(lock);
+      const cleanup=Promise.allSettled([...acquiredIds].map(id=>releaseLock(client,id)));
+      let timer;
+      try{await Promise.race([cleanup,new Promise(resolve=>{timer=setTimeout(resolve,Math.max(1,Math.min(750,end-Date.now())));})]);}
+      finally{clearTimeout(timer);}
+    }
+    activeResearchRuns.delete(key);
+  }
+  return {...response,...(uncertainMutation?{ok:false,status:'DEFERRED',reason:'WRITE_COMPLETION_UNKNOWN',
+    uncertain_write:true,lease_release:'EXPIRY_AFTER_UNCONFIRMED_WRITE'}:{}),
+    lease_key:key,duration_ms:Date.now()-started};
+}
 
 const STAGES=['FINAL','PRE','DAY_BEFORE'];
 const STAGE_ORDER={FINAL:3,PRE:2,DAY_BEFORE:1};
@@ -84,10 +151,19 @@ async function readDayState(sr,date,budget){
 
 /** max_rows bounds new versions; only research_table_cursor is updated in day state. */
 export async function buildResearchRows(sr,date,options={}){
-  const started=Date.now(),deadline=started+Math.max(5000,Math.min(40000,Number(options.budgetMs)||25000));
+  if(options.dry_run===true)return buildResearchRowsUnlocked(sr,date,options);
+  const budgetMs=Math.max(5000,Math.min(40000,Number(options.budgetMs)||25000));
+  return {date,...await withResearchLease(sr,'V8_RESEARCH_TABLE_'+date,
+    {budgetMs,fnName:'buildResearchRows',minWorkMs:2500},guard=>buildResearchRowsUnlocked(sr,date,
+      {...options,budgetMs:guard.remaining(),_lease:guard}))};
+}
+
+async function buildResearchRowsUnlocked(sr,date,options={}){
+  const started=Date.now(),deadline=started+Math.max(options._lease?2500:5000,Math.min(40000,Number(options.budgetMs)||25000));
   const readBudget=deadline-WRITE_RESERVE_MS;
   const maxRows=Math.max(1,Math.min(120,Math.floor(Number(options.max_rows)||40)));
   const dryRun=options.dry_run===true;
+  const write=(operation,label)=>options._lease?options._lease.call(operation,label,true):operation();
   const summary={ok:true,date,races:0,selected:0,created:0,skipped:0,no_forecast:0,errors:0,
     remaining:0,scanned_units:0,total_units:0,cursor_saved:false,already:0,already_with_result:0,
     rejected_forecasts:0,failed_units:0,dry_run:dryRun};
@@ -118,9 +194,9 @@ export async function buildResearchRows(sr,date,options={}){
   const seenKeys=new Map();
   if(!state&&!dryRun){
     try{
-      state=await sr.V8ResearchDay.create({race_date:date,status:'PENDING',
+      state=await write(()=>sr.V8ResearchDay.create({race_date:date,status:'PENDING',
         research_table_cursor:{revision:RESEARCH_TABLE_REVISION,next_race_key:units[index].race.race_key,
-          next_stage:units[index].stage,cycles,failed_units:[]}});
+          next_stage:units[index].stage,cycles,failed_units:[]}}),'RESEARCH_DAY_CREATE');
       if(!state?.id)throw new Error('STATE_CREATE_UNCONFIRMED');
     }catch{return {...summary,ok:false,error:'RESEARCH_CURSOR_UNAVAILABLE',duration_ms:Date.now()-started};}
   }
@@ -227,7 +303,7 @@ export async function buildResearchRows(sr,date,options={}){
           if(summary.preview.length<3)summary.preview.push(row);
           summary.dry_run_count=(summary.dry_run_count||0)+1;
         }else{
-          const saved=await sr.V8RaceResearch.create(row);
+          const saved=await write(()=>sr.V8RaceResearch.create(row),'RESEARCH_ROW_CREATE');
           if(!saved?.id)throw new Error('RESEARCH_SAVE_UNCONFIRMED');
           summary.created++;existingByKey.set(row.research_key,{...row,id:saved.id});
         }
@@ -257,7 +333,7 @@ export async function buildResearchRows(sr,date,options={}){
   if(!dryRun){
     try{
       // Do not overwrite odds/recovery fields another collector changed.
-      const saved=await sr.V8ResearchDay.update(state.id,{research_table_cursor:cursor});
+      const saved=await write(()=>sr.V8ResearchDay.update(state.id,{research_table_cursor:cursor}),'RESEARCH_CURSOR_SAVE');
       if(!saved?.id)throw new Error('CURSOR_SAVE_UNCONFIRMED');
       summary.cursor_saved=true;
     }catch{summary.ok=false;summary.errors++;summary.error='RESEARCH_CURSOR_SAVE_FAILED';}

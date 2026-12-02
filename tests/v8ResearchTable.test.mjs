@@ -99,3 +99,21 @@ test('result corrections with the same finished time and late saves cannot silen
   assert.equal(selectResearchForecast([forecast({created_date:'2026-12-01T03:01:00Z'})],'r1'),null);
   assert.equal(selectResearchForecast([forecast({input_as_of:'2026-12-01T01:01:00Z'})],'r1'),null);
 });
+
+test('a confirmed trifecta and payout remain visible when boat-level details are pending',()=>{
+  const summary={...result,result_trifecta:'1-4-3',payout:4670,finish_order:[],boats:[],winning_method:null};
+  const row=buildResearchRow({race,forecast:forecast(),result:summary});
+  assert.equal(row.result.trifecta,'1-4-3');
+  assert.equal(row.result.payout,4670);
+  assert.deepEqual(row.result.finish_order,[]);
+  assert.equal(row.result.refund,null,'unknown refunds must not become confirmed false');
+  assert.equal(row.coverage.has_result_summary,true);
+  assert.equal(row.coverage.has_result,false,'incomplete details stay out of detail-dependent learning');
+  assert.equal(row.result.details_complete,false);
+  assert.ok(row.missing.includes('RESULT_DETAILS_PENDING'));
+  assert.ok(!row.missing.includes('RESULT_PENDING'));
+  const coverage=researchCoverage([row],[race]);
+  assert.equal(coverage.with_result,1);
+  assert.equal(coverage.with_result_details,0);
+  assert.equal(coverage.rows,1);
+});

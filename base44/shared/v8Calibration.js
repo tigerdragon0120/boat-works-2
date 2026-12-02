@@ -3,6 +3,7 @@ import {readV8Rows,jstDate,dateValid} from './v8Repository.js';
 import {buildPlacementProfile,validatePlacementProfile,PLACEMENT_PROFILE_REVISION} from './v8ClassPlacement.js';
 import {buildJointCalibration,validateJointCalibration,JOINT_MODEL_ID,JOINT_CALIBRATION_REVISION} from './v8JointCalibration.js';
 import {TRIFECTA_PROBABILITY_REVISION} from './v8TrifectaProbability.js';
+import {withResearchLease} from './v8ResearchTableStore.js';
 export const CALIBRATION_REVISION=JOINT_CALIBRATION_REVISION;
 export const CALIBRATION_MODEL_ID=JOINT_MODEL_ID;
 export const PLACEMENT_PROFILE_ENGINE='V8_PLACEMENT_CONTEXT';
@@ -52,22 +53,30 @@ export async function loadCalibration(sr,options={}){
   const value=await loadLearningInputs(sr,options);
   return {record:value.calibration,check:value.calibrationCheck};
 }
-async function saveRecord(sr,payload){
-  const existing=list(await sr.EngineCalibration.filter({engine:payload.engine,calibration_key:payload.calibration_key},
-    {sort:'-computed_at',limit:8}));
+async function saveRecord(sr,payload,guard){
+  guard.check(1000);
+  const existing=list(await guard.call(()=>sr.EngineCalibration.filter({engine:payload.engine,calibration_key:payload.calibration_key},
+    {sort:'-computed_at',limit:8}),'LEARNING_RECORD_LOOKUP'));
   const same=existing.find(row=>row.sample_key===payload.sample_key&&row.status===payload.status
     &&row.revision===payload.revision&&hash(row.reasons||[])===hash(payload.reasons||[])
     &&hash([row.selection,row.retry_conditions,row.configuration,row.train_period,row.eval_period,row.metrics])
       ===hash([payload.selection,payload.retry_conditions,payload.configuration,payload.train_period,payload.eval_period,payload.metrics]));
   if(same)return {created:false,id:same.id,status:same.status};
-  const saved=await sr.EngineCalibration.create(payload);
+  guard.check(500);
+  const saved=await guard.call(()=>sr.EngineCalibration.create(payload),'LEARNING_RECORD_CREATE',true);
   if(!saved?.id)throw new Error('LEARNING_SAVE_NOT_CONFIRMED');
   cache=null;
   return {created:true,id:saved.id,status:payload.status};
 }
 export async function refreshV8Learning(client,{date=null,days=MAX_LOOKBACK_DAYS,budgetMs=30000}={}){
+  const budget=Math.max(6000,Math.min(45000,Number(budgetMs)||30000));
+  return withResearchLease(client.asServiceRole.entities,'V8_DATA_LEARNING_REFRESH',
+    {budgetMs:budget,fnName:'refreshV8Learning',minWorkMs:5000},
+    guard=>refreshV8LearningUnlocked(client,{date,days,guard}));
+}
+async function refreshV8LearningUnlocked(client,{date,days,guard}){
   const sr=client.asServiceRole.entities,started=Date.now(),now=new Date(started).toISOString();
-  const end=started+Math.max(6000,Math.min(45000,Number(budgetMs)||30000));
+  const end=started+guard.remaining();
   const day=dateValid(date)?date:jstDate(-1),maximum=Math.max(1,Math.min(MAX_LOOKBACK_DAYS,Number(days)||MAX_LOOKBACK_DAYS));
   const rows=[],readDays=[],deferredDays=[];
   // Read only complete days, newest first; a transport-truncated day is excluded.
@@ -96,23 +105,34 @@ export async function refreshV8Learning(client,{date=null,days=MAX_LOOKBACK_DAYS
   const conflicts=new Set([...labels].filter(([,values])=>values.size>1).map(([key])=>key));
   const trainingRows=[...latest.values()].filter(row=>!conflicts.has(row.race_key));
   const profiles=[],calibrations=[];
-  for(const stage of ['FINAL','PRE','DAY_BEFORE']){
+  try{for(const stage of ['FINAL','PRE','DAY_BEFORE']){
+    guard.check(2500);
     const stageRows=trainingRows.filter(row=>row.stage===stage);
     const profile={...buildPlacementProfile({rows:stageRows,asOf:now}),stage};
+    guard.check(1500);
     const saved=await saveRecord(sr,{engine:PLACEMENT_PROFILE_ENGINE,
       calibration_key:[PLACEMENT_PROFILE_ENGINE,PLACEMENT_PROFILE_REVISION,stage].join('|'),
       revision:profile.revision,stage,status:profile.status,sample_key:profile.sample_key,
       sample_count:profile.race_count||0,computed_at:now,available_at:now,lookback_days:readDays.length,
-      profile,reasons:profile.reasons||[]});
+      profile,reasons:profile.reasons||[]},guard);
     profiles.push({stage,status:profile.status,races:profile.race_count,boat_samples:profile.sample_size,
       profile_id:profile.profile_id,saved:saved.created,reasons:profile.reasons,rejections:profile.rejections});
     if(stage==='DAY_BEFORE')continue;
+    guard.check(3000);
     const calibration=buildJointCalibration({rows:stageRows,now,stage,modelRevision:TRIFECTA_PROBABILITY_REVISION});
+    guard.check(1500);
     const stored=await saveRecord(sr,{engine:CALIBRATION_MODEL_ID,...calibration,lookback_days:readDays.length,
-      sample_count:(calibration.train_period?.count||0)+(calibration.eval_period?.count||0)});
+      sample_count:(calibration.train_period?.count||0)+(calibration.eval_period?.count||0)},guard);
     calibrations.push({stage,status:calibration.status,version:calibration.version,reasons:calibration.reasons,
       train:calibration.train_period,eval:calibration.eval_period,metrics:calibration.metrics,
       retry_conditions:calibration.retry_conditions,selection:calibration.selection,saved:stored.created});
+  }}catch(error){
+    return {ok:false,status:'DEFERRED',date:day,reason:error?.research_deferred?error.message:'LEARNING_SAVE_OR_FIT_FAILED',
+      retry:'NEXT_SCHEDULED_REFRESH',partial:true,read_days:readDays,deferred_days:deferredDays,
+      profile:profiles.find(p=>p.stage==='FINAL')||null,profiles,
+      calibration:calibrations.find(c=>c.stage==='FINAL')||null,calibrations,
+      confirmed_created:profiles.filter(p=>p.saved).length+calibrations.filter(c=>c.saved).length,
+      duration_ms:Date.now()-started};
   }
   return {ok:true,date:day,rows:rows.length,latest_rows:trainingRows.length,label_conflict_races:conflicts.size,read_days:readDays,deferred_days:deferredDays,
     profile:profiles.find(p=>p.stage==='FINAL'),profiles,calibration:calibrations.find(c=>c.stage==='FINAL'),

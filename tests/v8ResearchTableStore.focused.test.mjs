@@ -7,6 +7,7 @@ import {readFile} from 'node:fs/promises';
 const uri=source=>'data:text/javascript;base64,'+Buffer.from(source).toString('base64');
 const repository=uri(
   "export async function readV8Rows(entity,query,options){return entity.read(query,options);}\n"+
+  "export const jstDate=()=> '2026-11-20';export const dateValid=value=>/^\\d{4}-\\d{2}-\\d{2}$/.test(value||'');\n"+
   "export function groupBy(rows,key){const out=new Map();for(const row of rows||[]){const k=row[key];if(k==null)continue;const a=out.get(k)||[];a.push(row);out.set(k,a);}return out;}"
 );
 const table=uri(
@@ -19,7 +20,18 @@ const table=uri(
 let source=await readFile(new URL('../base44/shared/v8ResearchTableStore.js',import.meta.url),'utf8');
 source=source.replace("from './v8Repository.js'","from '"+repository+"'");
 source=source.replace("from './v8ResearchTable.js'","from '"+table+"'");
-const {buildResearchRows,readResearchRows}=await import(uri(source));
+const lockModule=uri(await readFile(new URL('../base44/shared/concurrencyLock.js',import.meta.url),'utf8'));
+source=source.replace("from './concurrencyLock.js'","from '"+lockModule+"'");
+const {buildResearchRows,readResearchRows,withResearchLease}=await import(uri(source));
+const placement=uri("export const PLACEMENT_PROFILE_REVISION='TEST_PLACEMENT';export const validatePlacementProfile=()=>({ok:true});export function buildPlacementProfile({rows}){return {revision:PLACEMENT_PROFILE_REVISION,status:'INSUFFICIENT',sample_key:JSON.stringify(rows),race_count:rows.length,sample_size:rows.length*6,reasons:['INSUFFICIENT']};}");
+const joint=uri("export const JOINT_MODEL_ID='TEST_JOINT',JOINT_CALIBRATION_REVISION='TEST_JOINT_1';export const validateJointCalibration=()=>({ok:false});export function buildJointCalibration({rows,stage,now,modelRevision}){return {revision:JOINT_CALIBRATION_REVISION,model_revision:modelRevision,stage,calibration_key:'TEST_JOINT|'+stage,status:'INSUFFICIENT',sample_key:JSON.stringify(rows),computed_at:now,available_at:now,reasons:['INSUFFICIENT']};}");
+let learningSource=await readFile(new URL('../base44/shared/v8Calibration.js',import.meta.url),'utf8');
+learningSource=learningSource.replace("from './v8Repository.js'","from '"+repository+"'")
+  .replace("from './v8ResearchTableStore.js'","from '"+uri(source)+"'")
+  .replace("from './v8ClassPlacement.js'","from '"+placement+"'")
+  .replace("from './v8JointCalibration.js'","from '"+joint+"'")
+  .replace("from './v8TrifectaProbability.js'","from '"+uri("export const TRIFECTA_PROBABILITY_REVISION='TEST_PROBABILITY';")+"'");
+const {refreshV8Learning}=await import(uri(learningSource));
 const DATE='2026-11-20';
 const iso=ms=>new Date(ms).toISOString();
 const clone=value=>structuredClone(value);
@@ -41,6 +53,8 @@ class Entity{
     this.rows.push(row);this.log.push({operation:'create',entity:this.name,payload:clone(payload)});
     return clone(row);
   }
+  async filter(query,options={},limit){return this.read(query,typeof options==='string'?{sort:options,limit}:options);}
+  async deleteMany(query){this.rows=this.rows.filter(row=>!matches(row,query));}
   async update(id,patch){
     const row=this.rows.find(row=>row.id===id);if(!row)throw new Error('NOT_FOUND');
     Object.assign(row,clone(patch));
@@ -70,6 +84,8 @@ function fixture(count=1){
   const proof=results.map(result=>({id:'proof-'+result.id,race_id:result.race_id,result_id:result.id,
     evidence_type:'LIVE',fetched_at:result.created_date,created_date:result.created_date}));
   const sr={
+    ProcessLock:new Entity('ProcessLock',[],log),
+    EngineCalibration:new Entity('EngineCalibration',[],log),
     Race:new Entity('Race',races,log),V8RaceForecast:new Entity('V8RaceForecast',forecasts,log),
     RaceResult:new Entity('RaceResult',results,log),ResultProvenance:new Entity('ResultProvenance',proof,log),
     V8ForecastVerification:new Entity('V8ForecastVerification',[],log),
@@ -228,4 +244,81 @@ test('latest FINAL WATCH still exposes the first BUY hit through the separate ac
   assert.equal(read.rows[0].decision_status,'WATCH');
   assert.equal(read.rows[0].first_buy.forecast_id,buy.id);
   assert.equal(read.rows[0].buy_hit,true);
+});
+
+const deferred=()=>{let resolve;const promise=new Promise(done=>{resolve=done;});return {promise,resolve};};
+
+test('same-day builds are serialized across all callers and release the lease on success',async()=>{
+  const {sr}=fixture(),entered=deferred(),resume=deferred();
+  sr.Race.hook=async(query,options,rows)=>{entered.resolve();await resume.promise;return rows;};
+  const first=buildResearchRows(sr,DATE);
+  await entered.promise;
+  const second=await buildResearchRows(sr,DATE);
+  assert.equal(second.status,'DEFERRED');assert.equal(second.reason,'RESEARCH_LOCKED');
+  assert.equal(sr.V8RaceResearch.rows.length,0);
+  resume.resolve();assert.equal((await first).created,1);
+  assert.equal(sr.ProcessLock.rows.filter(row=>row.status==='active').length,0);
+});
+
+test('a preexisting worker lease and a confirmed acquisition race both defer before work',async()=>{
+  const {sr}=fixture();let ran=false;
+  sr.ProcessLock.rows.push({id:'other',lock_key:'existing',status:'active',expires_at:iso(Date.now()+120000)});
+  const existing=await withResearchLease(sr,'existing',{budgetMs:10000,fnName:'test'},async()=>{ran=true;return {ok:true};});
+  assert.equal(existing.status,'DEFERRED');assert.equal(ran,false);
+  const originalCreate=sr.ProcessLock.create.bind(sr.ProcessLock);
+  sr.ProcessLock.create=async payload=>{
+    const own=await originalCreate(payload);
+    sr.ProcessLock.rows.push({...own,id:'racing-other'});return own;
+  };
+  const conflict=await withResearchLease(sr,'race',{budgetMs:10000,fnName:'test'},async()=>{ran=true;return {ok:true};});
+  assert.equal(conflict.reason,'CONCURRENT_LEASE_DETECTED');assert.equal(ran,false);
+  assert.equal(sr.ProcessLock.rows.find(row=>row.id==='racing-other').status,'active');
+});
+
+test('a write timeout keeps its remote lease until expiry and prevents the next writer',async()=>{
+  const {sr}=fixture(),pending=deferred();
+  const result=await withResearchLease(sr,'uncertain',{budgetMs:900,fnName:'test',minWorkMs:0},
+    guard=>guard.call(()=>pending.promise,'LATE_WRITE',true));
+  assert.equal(result.status,'DEFERRED');assert.equal(result.uncertain_write,true);
+  assert.equal(result.lease_release,'EXPIRY_AFTER_UNCONFIRMED_WRITE');
+  assert.equal(sr.ProcessLock.rows[0].status,'active');
+  const next=await withResearchLease(sr,'uncertain',{budgetMs:10000,fnName:'test'},async()=>({ok:true}));
+  assert.equal(next.reason,'RESEARCH_LOCKED');
+  pending.resolve({id:'late-write'});
+});
+
+test('a read timeout or ordinary failure releases only its own lease',async()=>{
+  const {sr}=fixture(),pending=deferred();
+  const result=await withResearchLease(sr,'read-timeout',{budgetMs:900,fnName:'test',minWorkMs:0},
+    guard=>guard.call(()=>pending.promise,'READ_ONLY'));
+  assert.equal(result.reason,'READ_ONLY_TIMEOUT');
+  assert.equal(sr.ProcessLock.rows[0].status,'released');pending.resolve([]);
+  const failed=await withResearchLease(sr,'error',{budgetMs:10000,fnName:'test'},async()=>{throw new Error('test');});
+  assert.equal(failed.status,'DEFERRED');assert.equal(sr.ProcessLock.rows.at(-1).status,'released');
+});
+
+test('learning refresh is globally serialized even for different dates, and deduplicates retries',async()=>{
+  const {sr}=fixture(),entered=deferred(),resume=deferred(),client={asServiceRole:{entities:sr}};
+  sr.V8RaceResearch.hook=async(query,options,rows)=>{entered.resolve();await resume.promise;return rows;};
+  const first=refreshV8Learning(client,{date:DATE,days:1});await entered.promise;
+  const second=await refreshV8Learning(client,{date:'2026-11-19',days:1});
+  assert.equal(second.status,'DEFERRED');assert.equal(second.reason,'RESEARCH_LOCKED');
+  resume.resolve();const done=await first;
+  assert.equal(done.ok,true);assert.equal(sr.EngineCalibration.rows.length,5);
+  assert.equal(sr.ProcessLock.rows[0].status,'released');
+  const retry=await refreshV8Learning(client,{date:DATE,days:1});
+  assert.equal(retry.ok,true);assert.equal(sr.EngineCalibration.rows.length,5);
+});
+
+test('learning reports confirmed partial writes when remaining fit budget is exhausted',async()=>{
+  const originalNow=Date.now;let now=Date.parse('2026-12-02T01:00:00Z');Date.now=()=>now;
+  try{
+    const {sr}=fixture(),client={asServiceRole:{entities:sr}};
+    const originalCreate=sr.EngineCalibration.create.bind(sr.EngineCalibration);
+    sr.EngineCalibration.create=async payload=>{const row=await originalCreate(payload);now+=27000;return row;};
+    const result=await refreshV8Learning(client,{date:DATE,days:1,budgetMs:30000});
+    assert.equal(result.status,'DEFERRED');assert.equal(result.reason,'PROCESSING_BUDGET_EXHAUSTED');
+    assert.equal(result.partial,true);assert.equal(result.confirmed_created,1);
+    assert.equal(sr.EngineCalibration.rows.length,1);assert.equal(sr.ProcessLock.rows[0].status,'released');
+  }finally{Date.now=originalNow;}
 });

@@ -56,11 +56,14 @@ export function selectResearchForecast(forecasts = [], raceId, {stage = null} = 
   return [...rows].sort((a, b) => (STAGE_ORDER[b.stage] || 0) - (STAGE_ORDER[a.stage] || 0))[0];
 }
 
-/** A result is usable only when the trifecta, the payout and the finish order exist. */
+/** Keep the official paid outcome visible while separately checking detail completeness. */
+export function resultSummaryAvailable(result) {
+  return !!result && legalTicket(result.result_trifecta) && finite(result.payout) && result.payout > 0;
+}
+
+/** Detailed learning still requires the trifecta, payout and a recorded finish order. */
 export function resultComplete(result) {
-  if (!result) return false;
-  if (!legalTicket(result.result_trifecta)) return false;
-  if (!finite(result.payout) || result.payout <= 0) return false;
+  if (!resultSummaryAvailable(result)) return false;
   const finishes = Array.isArray(result.finish_order) ? result.finish_order.filter(value => Number.isInteger(Number(value))) : [];
   const boats = (Array.isArray(result.boats) ? result.boats : [])
     .filter(row => Number.isInteger(Number(row?.finish_order ?? row?.finish)));
@@ -85,6 +88,8 @@ export function researchVersionKey({researchKey,verification=null,result=null,pr
   const r=result?{trifecta:result.result_trifecta,payout:result.payout,finish_order:result.finish_order,
     boats:result.boats,winning_method:result.winning_method,finished_at:result.finished_at,
     details_revision:result.details_revision,status:result.status}:null;
+  // Revisit previously hidden summary-only outcomes without rewriting complete rows.
+  if(r&&resultSummaryAvailable(result)&&!resultComplete(result))r.summary_revision='V8_RESULT_SUMMARY_1';
   const proof=provenance?{id:provenance.id,result_id:provenance.result_id,fetched_at:provenance.fetched_at,
     created_date:provenance.created_date}:null;
   return researchKey+'#'+RESEARCH_TABLE_REVISION+'#'+contentHash([v(verification),r,proof,
@@ -178,6 +183,7 @@ export function buildResearchRow({ race, forecast = null, verification = null, r
     courseOf,
   ));
   const hasResult = resultComplete(result);
+  const hasResultSummary = resultSummaryAvailable(result);
   const weatherStatus = forecast?.weather_evidence?.status || (forecast ? 'UNAVAILABLE' : null);
   const weatherApplied = forecast?.weather_evidence?.applied === true;
   const missing = [...new Set([
@@ -186,8 +192,9 @@ export function buildResearchRow({ race, forecast = null, verification = null, r
     ...(boats.some(row => row.course_first_basis === 'UNAVAILABLE' || row.course_first_basis == null) ? ['PLACEMENT_COURSE_FIRST_UNAVAILABLE'] : []),
     ...(probability && probability.status !== 'READY' ? ['PROBABILITY_UNAVAILABLE'] : []),
     ...(!verification ? ['VERIFICATION_PENDING'] : []),
-    ...(!hasResult ? ['RESULT_PENDING'] : []),
-    ...(hasResult && !verification ? ['VERIFICATION_MISSING_FOR_RESULT'] : []),
+    ...(!hasResultSummary ? ['RESULT_PENDING'] : []),
+    ...(hasResultSummary && !hasResult ? ['RESULT_DETAILS_PENDING'] : []),
+    ...(hasResultSummary && !verification ? ['VERIFICATION_MISSING_FOR_RESULT'] : []),
   ])];
   const researchKey = `${race.race_key}|${stage || 'NONE'}|${forecast?.forecast_key || 'NO_FORECAST'}`;
   const builtAt = new Date().toISOString();
@@ -262,16 +269,18 @@ export function buildResearchRow({ race, forecast = null, verification = null, r
       buy_stake:verification.buy_stake??null,buy_return:verification.buy_return??null,buy_tickets:verification.buy_tickets||[],
       model_agreement: verification.model_agreement || null,
     } : null,
-    result: hasResult ? {
+    result: hasResultSummary ? {
       trifecta: result.result_trifecta || null, payout: result.payout ?? null,
       finish_order: result.finish_order || [], winning_method: result.winning_method || null,
-      refund: (result.boats || []).some(row => row?.f_flag === 'F' || row?.f_flag === 'L') || false,
+      details_complete: hasResult,
+      refund: result.boats?.length ? result.boats.some(row => row?.f_flag === 'F' || row?.f_flag === 'L') : null,
       boats: (result.boats || []).map(row => ({ boat_number: row.boat_number, finish: row.finish_order ?? row.finish ?? null,
         course: row.course ?? null, st: row.st ?? null, winning_method: row.winning_method || null, f_flag: row.f_flag || null })),
       source: result.source || null,
     } : null,
     missing,
-    coverage: { has_forecast: !!forecast, has_verification: !!verification, has_result: hasResult },
+    coverage: { has_forecast: !!forecast, has_verification: !!verification, has_result: hasResult,
+      has_result_summary: hasResultSummary, has_result_details: hasResult },
     revisions: {
       forecast: forecast?.revision || null, placement: placement?.revision || null,
       probability: probability?.revision || null, settlement: verification?.revision || null,
@@ -307,7 +316,8 @@ export function researchCoverage(rows = [], races = []) {
     rows: values.length,
     with_forecast: values.filter(row => row.coverage?.has_forecast).length,
     without_forecast: values.filter(row => !row.coverage?.has_forecast).length,
-    with_result: values.filter(row => row.coverage?.has_result).length,
+    with_result: values.filter(row => row.coverage?.has_result_summary || row.coverage?.has_result).length,
+    with_result_details: values.filter(row => row.coverage?.has_result).length,
     with_verification: values.filter(row => row.coverage?.has_verification).length,
     probability_ready: values.filter(row => row.probability?.status === 'READY').length,
     probability_calibrated: values.filter(row => row.probability?.probability_calibrated === true).length,
