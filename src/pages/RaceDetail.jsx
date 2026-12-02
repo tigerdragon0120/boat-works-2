@@ -14,6 +14,7 @@ import {
   getV65Stages, generateV65PredictionForRace,
 } from "@/lib/predictionService";
 import PredictionPanel from "@/components/race/PredictionPanel";
+import RaceFlowSimulation from "@/components/race/RaceFlowSimulation";
 import EntryTable from "@/components/race/EntryTable";
 import { getRaceResult } from "@/lib/raceResultService";
 import { useAuth } from "@/lib/AuthContext";
@@ -327,6 +328,8 @@ export default function RaceDetail() {
       </Link>
 
 
+
+      <RaceFlowSimulation entries={entries} activePred={activePred} activeBoats={activeBoats} />
 
       {/* 統合V7試験予想：既存データ読取のみ、購入判定・旧エンジン・履歴を変更しない
           終了後は締切前に保存された予想（判定・買い目）と結果を表示する */}
