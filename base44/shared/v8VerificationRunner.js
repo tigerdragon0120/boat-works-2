@@ -43,8 +43,9 @@ export async function runV8VerifyForecasts(client    ,options    ={}){
     const source=canonicalForecasts(allForecasts),replays=canonicalReplayForecasts(allForecasts);
     const liveStages=source.rows.filter(row=>row.stage!=='FINAL'||isCompleteFinalForecast(row));
     const replayStages=replays.rows.filter(row=>row.stage!=='FINAL'||isCompleteFinalForecast(row));
-    const selected=new Map([...latestForecasts(liveStages),...firstBuyForecasts(liveStages)].map(row=>[row.id,{kind:'FORECAST',row}]));
-    for(const row of latestForecasts(replayStages))selected.set(row.id,{kind:'REPLAY',row});
+    // Display model precedence must not change the historical settlement cohort.
+    const selected=new Map([...latestForecasts(liveStages,{preferModelRevision:false}),...firstBuyForecasts(liveStages)].map(row=>[row.id,{kind:'FORECAST',row}]));
+    for(const row of latestForecasts(replayStages,{preferModelRevision:false}))selected.set(row.id,{kind:'REPLAY',row});
     const sourceById=new Map([...source.rows,...replays.rows].map(row=>[row.id,row]));
     for(const item of [...selected.values()]){const row=sourceById.get(item.row.comparison?.baseline_id);if(row&&['DAY_BEFORE','PRE'].includes(row.stage))selected.set(row.id,{kind:row.record_mode==='REPLAY'?'REPLAY':'FORECAST',row});}
     for(const records of groupBy(external,'record_key').values())if(records.length===1&&records[0].verification_eligible===true)selected.set(records[0].id,{kind:'EXTERNAL',row:records[0]});

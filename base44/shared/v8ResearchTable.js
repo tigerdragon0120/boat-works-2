@@ -158,7 +158,8 @@ export function buildResearchRow({ race, forecast = null, verification = null, r
   // with those layers derived from their own frozen boats. The row states which
   // one it holds, so a derived value is never mistaken for a stored prediction.
   const placementBaseline=forecast?.placement_baseline||(forecast?.boats?.length
-    ?buildScenarioHeadBaseline({boats:forecast.boats,scenarios:forecast.scenarios||[]}):null);
+    ?buildScenarioHeadBaseline({boats:forecast.boats,scenarios:forecast.scenarios||[],stage,
+      exhibitionComplete:complete,venueProfile:forecast.venue_evidence?.profile||null}):null);
   const placement = forecast?.class_placement || (forecast?.boats?.length
     ? buildClassPlacement({boats:forecast.boats,stage,exhibitionComplete:complete,
       venueProfile:forecast.venue_evidence?.profile||null,weatherEvidence:forecast.weather_evidence||null,

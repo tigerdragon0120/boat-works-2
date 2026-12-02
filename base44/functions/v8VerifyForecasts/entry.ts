@@ -1,3 +1,4 @@
+// V8_FORECAST_14_COURSE_MIXTURE: synchronize the shared model version for research and verification.
 import {createClientFromRequest} from 'npm:@base44/sdk@0.8.60';
 import {runV8VerifyForecasts} from '../../shared/v8VerificationRunner.js';
 

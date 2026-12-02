@@ -53,6 +53,15 @@ test('latest selection is independent per race and stage, not per generated row 
   assert.deepEqual(new Set(selected.filter(item=>item.race_id===race.id).map(item=>item.stage)),new Set(['DAY_BEFORE','PRE','FINAL']));
   assert.equal(selected.find(item=>item.race_id===race.id&&item.stage==='FINAL').id,'skip-later');
 });
+test('display model precedence leaves first BUY and historical chronological selection unchanged',()=>{
+  const original=earlyBuy();
+  const current=row('new-model','FINAL','2026-11-22T04:32:00Z','WATCH',{revision:'V8_FORECAST_14_COURSE_MIXTURE'});
+  const oldLate=row('old-later','FINAL','2026-11-22T04:37:00Z','SKIP',{revision:'V8_FORECAST_11_COURSE_FIRST'});
+  const records=canonicalForecasts([oldLate,original,current],NOW).rows;
+  assert.equal(latestForecasts(records)[0].id,'new-model');
+  assert.equal(latestForecasts(records,{preferModelRevision:false})[0].id,'old-later');
+  assert.equal(firstBuyForecasts(records)[0].id,'buy-first');
+});
 test('ambiguous forecast keys are held rather than selected by insertion order', () => {
   const a=earlyBuy(), duplicate={...a,id:'same-logical-key-2'};
   const result=canonicalForecasts([a,duplicate,lateSkip()], NOW);

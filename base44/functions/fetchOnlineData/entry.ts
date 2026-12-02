@@ -194,7 +194,7 @@ async function processExhibition(base44: any, race: any, parsed: any, source: an
 
   // Save V8's own forecast immediately after this race's exhibition is saved.
   const forecasts = sourceCommitted
-    ? await runV8LiveGeneration(base44, { race_keys: [race.race_key], timeBudgetMs: 30000 })
+    ? await runV8LiveGeneration(base44, { race_keys: [race.race_key], timeBudgetMs: 30000, generation_origin: 'FETCH_ONLINE_DATA' })
     : null;
 
   return {
@@ -226,7 +226,7 @@ async function processOdds(base44: any, race: any, parsed: any) {
 
   // Legacy predictions are retired. V8 reads the persisted quote as reference.
   const forecasts = race.exhibition_ready
-    ? await runV8LiveGeneration(base44, { race_keys: [race.race_key], timeBudgetMs: 30000 })
+    ? await runV8LiveGeneration(base44, { race_keys: [race.race_key], timeBudgetMs: 30000, generation_origin: 'FETCH_ONLINE_DATA' })
     : null;
   return { odds_count: oddsCount, forecasts };
 }
@@ -469,4 +469,3 @@ export default async function(req: Request) {
     return Response.json({ error: error.message }, { status: 500 });
   }
 }
-

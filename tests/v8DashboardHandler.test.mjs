@@ -68,6 +68,19 @@ async function exercise(t,{body={mode:'race',race_id:race.id},raceRows=[race],fo
   return {response,body:await response.json(),calls};
 }
 
+for(const mode of ['race','day','verification'])test(`${mode} route keeps its intended display/history cohort when a stale producer appends an old model`,async t=>{
+  const make=(id,revision,at,status)=>({...forecast(),id,revision,forecast_key:id,generated_at:at,created_date:at,decision:{status}});
+  const buy=make('first-buy','V8_FORECAST_13_CONTEXT_JOINT','2026-11-23T05:10:00Z','BUY');
+  const current=make('current','V8_FORECAST_14_COURSE_MIXTURE','2026-11-23T05:20:00Z','WATCH');
+  const stale=make('old-later','V8_FORECAST_11_COURSE_FIRST','2026-11-23T05:25:00Z','SKIP');
+  const out=await exercise(t,{body:{mode,race_id:race.id,race_date:race.race_date,days:1},forecasts:[stale,buy,current],projectFields:true,admin:mode==='verification'});
+  assert.equal(out.response.status,200);
+  assert.deepEqual(out.body.forecasts.map(row=>row.id),[mode==='verification'?'old-later':'current']);
+  assert.equal(out.body.forecasts[0].revision,mode==='verification'?stale.revision:current.revision);
+  assert.deepEqual(out.body.buy_forecasts.map(row=>row.id),['first-buy']);
+  assert.equal(out.body.race_progress[0].final.forecast_id,mode==='verification'?'old-later':'current');
+});
+
 test('valid DAY_BEFORE and PRE API records render exhibition-waiting rather than recheck-waiting',async(t)=>{
   const out=await exercise(t,{forecasts:[forecast('DAY_BEFORE'),forecast('PRE')]});
   assert.equal(out.response.status,200);

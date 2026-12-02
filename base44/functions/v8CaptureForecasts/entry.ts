@@ -8,6 +8,6 @@ export default async function(req:Request):Promise<Response>{
   const client=createClientFromRequest(req);let user:any=null;
   try{user=await client.auth.me()}catch{}
   if(user?.role!=='admin')return Response.json({ok:false,error:'Forbidden'},{status:403});
-  const summary=await persistLiveStatus(client,await runV8LiveCapture(client));
+  const summary=await persistLiveStatus(client,await runV8LiveCapture(client,{generation_origin:'CAPTURE_HTTP'}));
   return Response.json(summary,{status:liveResponseStatus(summary)});
 }

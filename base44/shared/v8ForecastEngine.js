@@ -14,7 +14,8 @@ import {validateVenueWeatherProfile,compactVenueWeatherProfile,matchVenueWeather
 import {buildClassPlacement,PLACEMENT_REVISION} from './v8ClassPlacement.js';
 import {buildTrifectaProbability,buildScenarioHeadBaseline,TRIFECTA_PROBABILITY_REVISION} from './v8TrifectaProbability.js';
 import {computeExpectedRecovery,describeBuyWithExpectedValue,applyExpectedValueBuyGate,EXPECTED_VALUE_REVISION} from './v8ExpectedValue.js';
-export const FORECAST_REVISION = 'V8_FORECAST_13_CONTEXT_JOINT';
+import {buildHeadAlternatives,HEAD_ALTERNATIVES_REVISION} from './v8HeadAlternatives.js';
+export const FORECAST_REVISION = 'V8_FORECAST_14_COURSE_MIXTURE';
 export const FINAL_ODDS_MAX_AGE_MS = 5 * 60 * 1000;
 const CUTOFF_MS = 60000;
 const STAGES = ['DAY_BEFORE', 'PRE', 'FINAL'];
@@ -535,7 +536,8 @@ function buildForecast({ race, entries = [], stage, now: nowText, baseline = nul
   const baseScenarios=applyVenueWeatherToScenarios({scenarios:venueScenarios,boats:allEvaluated,
     evidence:weatherEvidence,stage,exhibitionComplete:complete});
   const conditions = conditionsSnapshot(race, weatherEvidence.current_weather&&!replay?weather:null, stage, now, missing);
-  const placementBaseline=buildScenarioHeadBaseline({boats:allEvaluated,scenarios:baseScenarios});
+  const placementBaseline=buildScenarioHeadBaseline({boats:allEvaluated,scenarios:baseScenarios,stage,
+    exhibitionComplete:complete,venueProfile:venueEvidence.profile});
   const classPlacement=buildClassPlacement({boats:allEvaluated,stage,exhibitionComplete:complete,
     venueProfile:venueEvidence.profile,venueCode:race.venue_code,
     weatherEvidence:{...weatherEvidence,current_weather:conditions},
@@ -656,20 +658,25 @@ function buildForecast({ race, entries = [], stage, now: nowText, baseline = nul
   if(probabilityModel.status==='READY'){
     const prior=new Map(modelTickets.improved.map(row=>[row.ticket,row]));
     const jointEvidence=new Map();
-    for(const source of probabilityModel.conditional_evidence||[]){
-      const scenario=scenarios.find(row=>row.key===source.scenario_key);
-      if(scenario)for(const row of rankScenarioTicketCandidates({scenario,boats:allEvaluated,stage,exhibitionComplete:complete,
-        venueSujiProfile:venueEvidence.suji.profile,venueProfile:venueEvidence.profile}))jointEvidence.set(row.ticket,row);
+    for(const scenario of scenarios){
+      for(const row of rankScenarioTicketCandidates({scenario,boats:allEvaluated,stage,exhibitionComplete:complete,
+        venueSujiProfile:venueEvidence.suji.profile,venueProfile:venueEvidence.profile})){
+        if(probabilityModel.ticket_method_evidence?.[row.ticket]?.representative_scenario_key===scenario.key)
+          jointEvidence.set(row.ticket,row);
+      }
     }
     const headProbabilities=new Map(probabilityModel.head.map(row=>[row.boat_number,row.probability]));
     modelTickets.improved=probabilityModel.combinations.map((row,index)=>({...jointEvidence.get(row.ticket),
       ticket:row.ticket,probability:row.probability,rank:index+1,score_type:'JOINT_PROBABILITY_RANK_INDEX',
       probability_calibrated:probabilityModel.probability_calibrated===true,ranking_basis:'JOINT_TRIFECTA_PROBABILITY',
       legacy_score:prior.get(row.ticket)?.score??null,legacy_ranking_components:prior.get(row.ticket)?.ranking_components||null,
-      ranking_components:{rule:'P(HEAD)*P(SECOND_THIRD_GIVEN_HEAD)',
+      method_mixture:probabilityModel.ticket_method_evidence?.[row.ticket]||null,
+      ranking_components:{rule:'P(HEAD)*SUM[P(METHOD_GIVEN_HEAD)*P(PAIR_GIVEN_HEAD_METHOD)]',
         head_probability:headProbabilities.get(Number(row.ticket[0])),
         conditional_probability:headProbabilities.get(Number(row.ticket[0]))>0?row.probability/headProbabilities.get(Number(row.ticket[0])):0,
-        scenario_key:jointEvidence.get(row.ticket)?.scenario_key||null},
+        probability_basis:probabilityModel.probability_calibrated?'AFTER_JOINT_CALIBRATION':'RAW_JOINT_MODEL',
+        representative_scenario_key:jointEvidence.get(row.ticket)?.scenario_key||null,
+        representative_only:true},
       score:round(100+7*Math.log(Math.max(row.probability,1e-300)/probabilityModel.combinations[0].probability))}));
   }
   // The saved research tickets stay the improved model's top eight; the top
@@ -693,7 +700,7 @@ function buildForecast({ race, entries = [], stage, now: nowText, baseline = nul
     ticketConsistency.probability_calibrated=probabilityModel.probability_calibrated===true;
     ticketConsistency.conditional_advantage=null;
     ticketConsistency.ranking_basis='JOINT_TRIFECTA_PROBABILITY';
-    ticketConsistency.explanation='頭の展開分布と、その頭が勝つ場合の2・3着の条件付き分布を掛け合わせ、全120通りを順位付け';
+    ticketConsistency.explanation='コース率と非コース要因から各艇の1着比重を求め、差し・まくりなど各勝ち方の2・3着候補を実績シェアで混合して全120通りを順位付け';
     ticketConsistency.probability_top=probabilityModel.top;
     ticketConsistency.per_head=ticketConsistency.per_head.map(row=>({...row,
       best_ticket_probability:probabilityModel.combinations.find(item=>item.ticket===row.best_ticket)?.probability??null}));
@@ -717,8 +724,10 @@ function buildForecast({ race, entries = [], stage, now: nowText, baseline = nul
   if(buyGate.decision)Object.assign(decision,buyGate.decision);
   // The screen and settlement consume both objects, so they must agree after EV.
   Object.assign(finalSelection,{status:decision.status,reasons:[...(decision.reasons||[])],
-    probability_calibrated:decision.probability_calibrated===true,expected_value_used:decision.expected_value_used===true,
+    probability_calibrated:probabilityModel.probability_calibrated===true,expected_value_used:decision.expected_value_used===true,
     expected_value_gate:decision.expected_value_gate||null});
+  const headAlternatives=buildHeadAlternatives({race,stage,generatedAt:nowText,probabilityModel,
+    selection:finalSelection,oddsSnapshot:odds});
   const placementProfileKey=classPlacement.profile?.valid?placementProfile?.sample_key||null:null;
   const calibrationKey=calibration?`${calibration.calibration_key||''}@${calibration.version??'unversioned'}`:null;
   const expectedValueRecord={...expectedValue,
@@ -781,7 +790,8 @@ function buildForecast({ race, entries = [], stage, now: nowText, baseline = nul
     venue_weather_profile:weatherProfile.value,weather_evidence:weatherEvidence,
     placement_profile:{key:placementProfileKey,status:placementProfile?.status||'UNAVAILABLE',
       sample_size:Number(placementProfile?.sample_size||0)||null,revision:placementProfile?.revision||null},
-    placement_baseline:placementBaseline,class_placement:classPlacement,probability_model:probabilityModel,expected_value:expectedValueRecord,
+    placement_baseline:placementBaseline,class_placement:classPlacement,probability_model:probabilityModel,
+    head_alternatives:headAlternatives,expected_value:expectedValueRecord,
     score_type: 'UNCALIBRATED_RESEARCH_SCORE', model_label: '展開仮説 V8',
     gender_model: race.is_womens === true ? 'WOMENS' : race.is_womens === false ? 'OPEN' : 'UNKNOWN',
     provenance: {
@@ -812,7 +822,8 @@ function buildForecast({ race, entries = [], stage, now: nowText, baseline = nul
       ticket_consistency_revision:ticketConsistency?.revision||null,
       ticket_consistency_explanation:ticketConsistency?.explanation||null,
       ticket_scenario_weight:null,ticket_conditional_weight:null,
-      ticket_combination_rule:'P(HEAD)*P(SECOND_THIRD_GIVEN_HEAD)',
+      ticket_combination_rule:'P(HEAD)*SUM[P(METHOD_GIVEN_HEAD)*P(PAIR_GIVEN_HEAD_METHOD)]',
+      head_alternatives_revision:HEAD_ALTERNATIVES_REVISION,
       racer_parameters_revision:racerEvidence.revision,racer_parameters_used:evaluated.racer_parameters_used,
       recent_lane_revision:recentEvidence.revision,recent_lane_used:recentEvidence.boats.some(row=>row.scoring.used),
       venue_revision:venueEvidence.revision,venue_snapshot_id:venueEvidence.profile?.snapshot_id||null,venue_used:venueEvidence.used,

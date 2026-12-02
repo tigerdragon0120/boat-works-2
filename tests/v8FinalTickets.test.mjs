@@ -192,11 +192,14 @@ test('a strong outside PRE head can be selected without impossible exhibition-su
   const priorEntries=entries().map((row,index)=>({...row,national_win_rate:values[index],local_win_rate:values[index],
     national_2rate:values[index]*8,motor_2rate:values[index]*8,avg_st:.16,section_points:values[index]}));
   const saved={...pre({entries:priorEntries}),id:'outside-top-pre',created_date:'2026-11-26T01:00:00.100Z'};
-  assert.equal(saved.scenarios.find(row=>row.key===saved.top_scenario_key).leader,3);assert.deepEqual(saved.final_selection.head_boats,[3]);
+  assert.equal(saved.scenarios.find(row=>row.key===saved.top_scenario_key).leader,3);
+  assert.ok(saved.final_selection.head_boats.includes(3));
+  assert.deepEqual(saved.final_selection.tickets,saved.probability_model.combinations.slice(0,saved.final_selection.ticket_count).map(row=>row.ticket));
   assert.equal(saved.final_selection.head_allocations[0].kind,'MAIN');
   assert.equal(saved.final_selection.head_allocations[0].boat_number,3);
   assert.equal(saved.final_selection.role_evidence.find(row=>row.boat_number===3).reverse_support.length,0);
-  assert.ok(saved.final_selection.tickets.every(ticket=>ticket.startsWith('3-')));
+  assert.ok(saved.final_selection.tickets.some(ticket=>ticket.startsWith('3-')));
+  assert.equal(saved.final_selection.policy.forced_head_slots,false);
   assert.equal(saved.decision.status,'WATCH');
 });
 
@@ -212,6 +215,18 @@ test('PRE candidate head metadata must match saved tickets, while legacy PRE may
   const record=final({baseline:legacy}),check=record.final_selection.gate_checks.find(row=>row.key==='PRE_COMPARISON');
   assert.equal(check.passed,true);assert.equal(check.baseline_basis,'LEGACY_TOP_SCENARIO');
   assert.equal(record.decision.status,'BUY');
+});
+
+test('policy-6 PRE keeps its saved candidate heads after the course-mixture policy revision',()=>{
+  const saved=baseline();
+  saved.revision='V8_FORECAST_13_JOINT_CONTEXT';
+  saved.final_selection.policy_revision='V8_RULE_BUY_6_JOINT_CONTEXT';
+  const before=structuredClone(saved),record=final({baseline:saved});
+  const check=record.final_selection.gate_checks.find(row=>row.key==='PRE_COMPARISON');
+  assert.equal(record.final_selection.policy_revision,'V8_RULE_BUY_7_COURSE_MIXTURE');
+  assert.equal(check.baseline_basis,'SAVED_FINAL_SELECTION');
+  assert.deepEqual(check.baseline_saved_head_boats,[...saved.final_selection.head_boats].sort((a,b)=>a-b));
+  assert.deepEqual(saved,before,'an older stored prediction is never recalculated or rewritten');
 });
 
 test('legacy close 3 and 4 heads retain two tickets each without changing the saved old scoring rules',()=>{

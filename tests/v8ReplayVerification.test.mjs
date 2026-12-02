@@ -84,6 +84,19 @@ test('actual worker batches result reads and reruns without duplicating complete
   const second=await env.runV8VerifyForecasts(env.client,{dates:[race.race_date],budgetMs:10000,max_created:10});
   assert.equal(second.created,0);assert.equal(env.data.V8ForecastVerification.length,2);
 });
+test('settlement worker retains chronological selection after display starts preferring model generations',async t=>{
+  t.mock.timers.enable({apis:['Date'],now:NOW});
+  const env=makeProvider();
+  const current=forecast('PRE',{id:'current-model',forecast_key:'current-model',revision:'V8_FORECAST_14_COURSE_MIXTURE_REPLAY_1',
+    generated_at:'2026-11-22T10:54:00Z',created_date:'2026-11-22T10:54:00.100Z'});
+  const stale=forecast('PRE',{id:'old-later',forecast_key:'old-later',revision:'V8_FORECAST_11_COURSE_FIRST_REPLAY_1'});
+  env.data.V8RaceForecast.splice(0,env.data.V8RaceForecast.length,current,stale,forecast('FINAL'));
+  const before=JSON.stringify(env.data.V8RaceForecast);
+  const out=await env.runV8VerifyForecasts(env.client,{dates:[race.race_date],budgetMs:10000,max_created:10});
+  assert.equal(out.created,2);
+  assert.deepEqual(new Set(env.data.V8ForecastVerification.map(row=>row.forecast_id)),new Set(['old-later','replay-FINAL']));
+  assert.equal(JSON.stringify(env.data.V8RaceForecast),before);
+});
 test('worker budget batch size resumes pending stages on a later call',async(t)=>{
   t.mock.timers.enable({apis:['Date'],now:NOW});const env=makeProvider();
   const first=await env.runV8VerifyForecasts(env.client,{dates:[race.race_date],max_created:1});assert.equal(first.created,1);assert.equal(first.remaining_sources,1);

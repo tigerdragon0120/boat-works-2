@@ -13,7 +13,7 @@ const { computeExpectedRecovery, applyExpectedValueBuyGate, describeBuyWithExpec
   EXPECTED_VALUE_REVISION, MAX_ODDS_AGE_MS, DEADLINE_BUFFER_MS } = await import(
   'data:text/javascript;base64,' + Buffer.from(evSource).toString('base64'));
 
-const REV = 'V8_TRIFECTA_PROB_3_JOINT', STAGE = 'FINAL';
+const REV = 'V8_TRIFECTA_PROB_4_JOINT', STAGE = 'FINAL';
 const TRAINED_AT = '2026-11-01T00:00:00.000Z';
 const NOW = '2026-12-02T01:00:00.000Z';
 const iso = ms => new Date(ms).toISOString();
@@ -34,7 +34,7 @@ function rawModel() {
   const combinations = allTickets.map((ticket, index) => ({ ticket,
     probability: (index < 20 ? .65 : .07) * (index % 20 === 0 ? .55 : .45 / 19) }));
   return { revision: REV, stage: STAGE, status: 'READY', source: 'STORED',
-    feature_revision: 'V8_CONTEXT_JOINT_1|STRICT_EV_TEST', head_temperature: 7, role_temperature: 10,
+    feature_revision: 'V8_CONTEXT_JOINT_2|STRICT_EV_TEST', head_temperature: 7, role_temperature: 10,
     calibration: 'UNCALIBRATED', probability_calibrated: false, combinations, head: headOf(combinations),
     active_boat_numbers: [1, 2, 3, 4, 5, 6] };
 }
@@ -118,6 +118,30 @@ test('calibration identity, version, feature, scales and availability must match
   assert.equal(resultFor(value => { value.probabilities.head_temperature = 8; }).reason, 'CALIBRATION_APPLICATION_INVALID');
   assert.equal(resultFor(value => { value.stage = 'PRE'; }).reason, 'PROBABILITY_STAGE_MISMATCH');
   assert.equal(resultFor(value => { value.modelRevision = 'old'; }).reason, 'PROBABILITY_REVISION_MISMATCH');
+});
+
+test('validated V3 calibration cannot certify V4 expected value or enable its calibrated BUY flags', () => {
+  const legacyRevision = 'V8_TRIFECTA_PROB_3_JOINT';
+  const legacyRows = clone(trainingRows);
+  for (const row of legacyRows) {
+    row.probability.revision = legacyRevision;
+    row.probability.feature_revision = 'V8_CONTEXT_JOINT_1|STRICT_EV_TEST';
+  }
+  const legacyCalibration = buildJointCalibration({ rows: legacyRows, now: TRAINED_AT,
+    stage: STAGE, modelRevision: legacyRevision });
+  assert.equal(legacyCalibration.status, 'VALIDATED');
+  assert.equal(validateJointCalibration(legacyCalibration, {
+    asOf: NOW, stage: STAGE, modelRevision: legacyRevision,
+  }).ok, true, 'the old artifact is valid for its own model, not forged');
+  const result = resultFor(value => { value.calibration = legacyCalibration; });
+  assert.equal(result.status, 'UNVALIDATED');
+  assert.equal(result.reason, 'CALIBRATION_NOT_VALIDATED');
+  assert.ok(result.reasons.includes('PROBABILITY_MODEL_REVISION_MISMATCH'));
+  assert.equal(result.expected_recovery, null);
+  const gated = applyExpectedValueBuyGate({ decision: { status: 'BUY', reasons: [] }, expectedValue: result });
+  assert.equal(gated.applied, false);
+  assert.equal(gated.decision.probability_calibrated, false);
+  assert.equal(gated.decision.expected_value_used, false);
 });
 
 test('the current 120 probabilities must equal calibration reapplied to the saved raw joint distribution', () => {

@@ -1,6 +1,6 @@
 // Public study views keep the saved-in-time and reconstructed cohorts distinct.
+import {preferredV8Forecast} from '../../../base44/shared/v8ForecastPreference.js';
 export const isReplay = row => row?.record_mode === 'REPLAY';
-const at = row => Date.parse(row?.generated_at || row?.created_date || '') || 0;
 const raceKey = row => row?.race_key || row?.race_id || row?.id;
 const sameSavedRow = (a, b) => {
   if (Object.is(a, b)) return true;
@@ -11,7 +11,7 @@ const sameSavedRow = (a, b) => {
 };
 export const completeStudyFinal = row => row?.stage === 'FINAL' && row.exhibition_complete === true && Array.isArray(row.research_tickets) && row.research_tickets.length > 0;
 export function latestStudyStage(rows, stage) {
-  return (rows || []).filter(row => row?.stage === stage && (stage !== 'FINAL' || completeStudyFinal(row))).sort((a,b) => at(b)-at(a) || String(b.id).localeCompare(String(a.id)))[0] || null;
+  return preferredV8Forecast((rows || []).filter(row => row?.stage === stage && (stage !== 'FINAL' || completeStudyFinal(row))));
 }
 export function studyStageLabel(row) {
   if (!row) return '未保存';

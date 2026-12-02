@@ -312,7 +312,9 @@ test('the research ticket list keeps the head gap and records its divergence', (
   // One row per ticket: a boat's second winning method cannot count twice.
   assert.equal(new Set(rows.map(row => row.ticket)).size, rows.length);
   for (const row of rows) {
-    assert.equal(row.ranking_components.rule,'P(HEAD)*P(SECOND_THIRD_GIVEN_HEAD)');
+    assert.equal(row.ranking_components.rule,'P(HEAD)*SUM[P(METHOD_GIVEN_HEAD)*P(PAIR_GIVEN_HEAD_METHOD)]');
+    assert.equal(row.method_mixture.basis,'RAW_CONDITIONAL_METHOD_MIXTURE');
+    assert.equal(row.ranking_components.representative_scenario_key,row.method_mixture.representative_scenario_key);
     assert.ok(Math.abs(row.probability-row.ranking_components.head_probability*row.ranking_components.conditional_probability)<1e-12);
     assert.equal(row.score,Math.round((100+7*Math.log(row.probability/record.probability_model.top.probability))*1000)/1000);
     assert.equal(row.legacy_ranking_components.previous_rule.scenario_weight,.58);
@@ -323,6 +325,13 @@ test('the research ticket list keeps the head gap and records its divergence', (
   assert.equal(consistency.ranking_basis,'JOINT_TRIFECTA_PROBABILITY');
   assert.ok(consistency.previous_score_audit.explanation);
   assert.ok(consistency.per_head.every(row => record.probability_model.combinations.some(ticket=>ticket.ticket===row.best_ticket)));
+  assert.equal(record.head_alternatives.status,'READY');
+  assert.equal(record.head_alternatives.heads.length,6);
+  assert.deepEqual(record.head_alternatives.selected_tickets,record.final_selection.tickets);
+  for(const head of record.head_alternatives.heads){
+    assert.equal(head.tickets.length,2);
+    assert.equal(head.tickets[0].ticket,record.probability_model.combinations.find(row=>Number(row.ticket[0])===head.boat_number).ticket);
+  }
   assert.equal(record.provenance.ticket_consistency_revision, consistency.revision);
   assert.equal(record.provenance.ticket_scenario_weight, null);
 });

@@ -70,7 +70,9 @@ async function hydrateBaseline(entity,index,race,budget){
 const compatiblePreviousBaseline=row=>{
   const plan=row.final_selection;
   const compatiblePolicy={'V8_FORECAST_6_FINAL_SELECTION':'V8_RULE_BUY_1','V8_FORECAST_7_HEAD_COVERAGE':'V8_RULE_BUY_2',
-    'V8_FORECAST_8_VENUE_SUJI':'V8_RULE_BUY_3_VENUE_SUJI','V8_FORECAST_9_VENUE_WEATHER':'V8_RULE_BUY_4_VENUE_WEATHER'}[row.revision];
+    'V8_FORECAST_8_VENUE_SUJI':'V8_RULE_BUY_3_VENUE_SUJI','V8_FORECAST_9_VENUE_WEATHER':'V8_RULE_BUY_4_VENUE_WEATHER',
+    'V8_FORECAST_10_EMPIRICAL_ENTRY':'V8_RULE_BUY_5_EMPIRICAL','V8_FORECAST_11_COURSE_FIRST':'V8_RULE_BUY_5_EMPIRICAL',
+    'V8_FORECAST_12_PLACEMENT_CALIBRATED':'V8_RULE_BUY_5_EMPIRICAL','V8_FORECAST_13_CONTEXT_JOINT':'V8_RULE_BUY_6_JOINT_CONTEXT'}[row.revision];
   if(!compatiblePolicy||row.record_mode==='REPLAY'||!['DAY_BEFORE','PRE'].includes(row.stage)
     ||plan?.revision!=='V8_FINAL_SELECTION_1'||plan.policy_revision!==compatiblePolicy||plan.stage!==row.stage
     ||!Array.isArray(plan.tickets)||plan.tickets.length<6||plan.tickets.length>12||plan.ticket_count!==plan.tickets.length
@@ -407,6 +409,8 @@ export async function runV8LiveCapture(client,options={}){
           output.record.provenance.exhibition_committed_at=new Date(committedAt).toISOString();
           output.record.input_as_of=new Date(Math.max(utcMs(output.record.input_as_of),committedAt)).toISOString();
         }
+        output.record.provenance.generation_origin=['SCHEDULED_HTTP','CAPTURE_HTTP','FETCH_ONLINE_DATA','DAILY_AUTO_UPDATE']
+          .includes(options.generation_origin)?options.generation_origin:'SHARED_CAPTURE';
         output.record.provenance.empirical_read_key=historyReadKey;
         output.record.provenance.racer_term_evidence=racerEvidence.provenance;
         output.record.provenance.recent_lane_snapshot_id=recentSnapshotId;

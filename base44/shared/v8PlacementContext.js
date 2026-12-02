@@ -2,8 +2,8 @@
 // Each target is observed first-place (0/1) minus that model's head probability.
 // This learns a model error conditional on the field, rather than adding a
 // second unconditional grade / course / ability bonus. It is NOT calibration.
-export const CONTEXT_PROFILE_REVISION = 'V8_PLACEMENT_CONTEXT_1';
-export const PLACEMENT_BASELINE_REVISION = 'V8_PLACEMENT_BASELINE_1';
+export const CONTEXT_PROFILE_REVISION = 'V8_PLACEMENT_CONTEXT_2';
+export const PLACEMENT_BASELINE_REVISION = 'V8_PLACEMENT_BASELINE_2';
 export const CONTEXT_HEAD_TEMPERATURE = 7;
 export const CONTEXT_SCORE_CAP = 4;
 

@@ -1,7 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {buildClassPlacement,PLACEMENT_REVISION} from '../base44/shared/v8ClassPlacement.js';
-import {buildTrifectaProbability,validateTrifectaDistribution,TRIFECTA_PROBABILITY_REVISION} from '../base44/shared/v8TrifectaProbability.js';
+import {buildTrifectaProbability,buildScenarioHeadBaseline,validateTrifectaDistribution,TRIFECTA_PROBABILITY_REVISION,
+  PROBABILITY_FEATURE_REVISION,HEAD_BASELINE_REVISION} from '../base44/shared/v8TrifectaProbability.js';
+import {PLACEMENT_BASELINE_REVISION} from '../base44/shared/v8PlacementContext.js';
 import {computeExpectedRecovery} from '../base44/shared/v8ExpectedValue.js';
 
 const boat=(number,score,extra={})=>({boat_number:number,registration_number:String(4000+number),player_class:extra.grade||'B1',
@@ -71,6 +73,21 @@ test('120 combinations sum to one and head marginals match',()=>{
   assert.ok(Math.abs(sum-1)<1e-6);
   for(const head of model.head) assert.ok(Math.abs(head.probability-head.marginal)<1e-6);
   assert.ok(model.combinations.every(row=>new Set(row.ticket.split('-')).size===3));
+});
+
+test('course-anchored model and placement baseline use a distinct revision cohort',()=>{
+  const model=buildTrifectaProbability({boats:boats(),stage:'PRE'});
+  const baseline=buildScenarioHeadBaseline({boats:boats(),stage:'PRE'});
+  assert.equal(model.revision,'V8_TRIFECTA_PROB_4_JOINT');
+  assert.equal(model.feature_revision,PROBABILITY_FEATURE_REVISION);
+  assert.ok(model.feature_revision.startsWith('V8_CONTEXT_JOINT_2|'));
+  assert.equal(baseline.revision,'V8_PLACEMENT_BASELINE_2');
+  assert.equal(baseline.revision,HEAD_BASELINE_REVISION);
+  assert.equal(baseline.revision,PLACEMENT_BASELINE_REVISION);
+  for(const item of baseline.head){
+    const live=model.head.find(row=>row.boat_number===item.boat_number);
+    assert.ok(Math.abs(live.probability-item.probability)<1e-12);
+  }
 });
 
 test('six boats with a scratch produce the matching combination count',()=>{

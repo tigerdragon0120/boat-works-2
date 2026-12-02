@@ -1,3 +1,4 @@
+// V8_FORECAST_14_COURSE_MIXTURE: synchronize the shared model version for research and verification.
 // Read/build the one-row-per-race research table from data that is already
 // saved. No external collection, no new integration credit, and no write to an
 // existing prediction, verification or result record.

@@ -2,6 +2,7 @@
 import {fetchAllPaged} from './pagedFetch.js';
 import {utcMs} from './v7FeatureObservation.js';
 import {validateResearchRace} from './v8ResearchRaceDeadline.js';
+import {preferredV8ForecastRows} from './v8ForecastPreference.js';
 
 // Reuse ICU's formatter: verification checks dates for every immutable row,
 // and constructing thousands of identical formatters retains substantial memory.
@@ -97,7 +98,9 @@ export function canonicalForecasts(rows,now=Date.now()){
 // A saved partial hypothesis is history, not a completed exhibition stage.
 export const isCompleteFinalForecast=row=>row?.stage==='FINAL'&&row.exhibition_complete===true
   &&Array.isArray(row.research_tickets)&&row.research_tickets.length>0;
-export function latestForecasts(rows){
+export function latestForecasts(rows,{preferModelRevision=true}={}){
+  if(preferModelRevision)return preferredV8ForecastRows(rows,row=>row.race_key+':'+row.stage,chronological);
+  // Historical settlement keeps its original chronological selection policy.
   const out=new Map();
   for(const row of [...rows].sort(chronological))out.set(row.race_key+':'+row.stage,row);
   return [...out.values()];
@@ -128,10 +131,10 @@ export function canonicalReplayForecasts(rows,now=Date.now()){
 }
 // One row per race keeps acquisition, prediction and settlement gaps visible.
 // Consumers choose the live stage when present and a replay only as its fallback.
-export function buildRaceProgress({races,forecasts=[],replayForecasts=[],verifications=[],replayVerifications=[],results=[],now=Date.now()}){
+export function buildRaceProgress({races,forecasts=[],replayForecasts=[],verifications=[],replayVerifications=[],results=[],now=Date.now(),preferModelRevision=true}){
   const liveAll=canonicalForecasts(forecasts,now).rows,replayAll=canonicalReplayForecasts(replayForecasts,now).rows;
   const completedStages=rows=>rows.filter(row=>row.stage!=='FINAL'||isCompleteFinalForecast(row));
-  const live=latestForecasts(completedStages(liveAll)),replay=latestForecasts(completedStages(replayAll)),byId=new Map([...liveAll,...replayAll].map(row=>[row.id,row]));
+  const live=latestForecasts(completedStages(liveAll),{preferModelRevision}),replay=latestForecasts(completedStages(replayAll),{preferModelRevision}),byId=new Map([...liveAll,...replayAll].map(row=>[row.id,row]));
   const liveByRace=groupBy(live,'race_id'),replayByRace=groupBy(replay,'race_id'),resultsByRace=groupBy(results,'race_id');
   const verified=new Map();
   const uniqueVerifications=[...groupBy([...verifications,...replayVerifications],'verification_key').values()].filter(group=>group.length===1).map(group=>group[0]);

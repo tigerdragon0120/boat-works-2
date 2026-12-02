@@ -43,6 +43,7 @@ export async function runV8LiveGeneration(client, options = {}) {
         // Keep a small part of the existing invocation budget for durable status.
         deadlineMs:Math.max(Date.now(),deadlineMs-4000),
         race_keys: options.race_keys,
+        generation_origin: options.generation_origin,
         timeBudgetMs: Math.max(0, deadlineMs - Date.now()),
       });
     }

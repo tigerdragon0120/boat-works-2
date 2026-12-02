@@ -4,6 +4,7 @@ import {base44} from '@/api/base44Client';
 import {isReplay} from './v8StudyView';
 import {dashboardPollInterval} from './v8Polling';
 import {formatDashboardReadError} from './v8ReadErrors';
+import {preferredV8ForecastRows} from '../../../base44/shared/v8ForecastPreference.js';
 
 export const STAGES = {DAY_BEFORE:'前日', PRE:'当日・展示前', FINAL:'展示後'};
 export const VENUES = ['','桐生','戸田','江戸川','平和島','多摩川','浜名湖','蒲郡','常滑','津','三国','びわこ','住之江','尼崎','鳴門','丸亀','児島','宮島','徳山','下関','若松','芦屋','福岡','唐津','大村'];
@@ -43,7 +44,7 @@ export function latestRows(rows, keyFn) {
   }
   return [...selected.values()];
 }
-export function latestStage(rows, stage) { return latestRows((rows||[]).filter(row=>row.stage===stage),row=>row.race_key || row.race_id)[0] || null; }
+export function latestStage(rows, stage) { return preferredV8ForecastRows((rows||[]).filter(row=>row.stage===stage),row=>row.race_key || row.race_id)[0] || null; }
 export function displayDecision(forecast, now=Date.now(), race=null) {
   const sourceDeadline=timeMs(forecast?.deadline),currentDeadline=timeMs(race?.deadline);
   const deadline=sourceDeadline!=null&&currentDeadline!=null?Math.min(sourceDeadline,currentDeadline):currentDeadline ?? sourceDeadline;

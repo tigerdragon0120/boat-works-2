@@ -720,7 +720,7 @@ async function fetchAndSaveExhibition(base44: any, raceDate: string, timeBudgetM
   // Manual exhibition collection uses only its remaining budget for saved V8 forecasts.
   let v8: any = null;
   if (forecastReadyKeys.size && !options.deferForecasts) {
-    v8 = await runV8LiveGeneration(base44, {
+    v8 = await runV8LiveGeneration(base44, {generation_origin: 'DAILY_AUTO_UPDATE', 
       race_keys: [...forecastReadyKeys], deadlineMs: startTime + timeBudgetMs,
     });
     logs.push(`V8: 展示後予想 ${Number(v8?.v8?.final || 0)}R保存`);
@@ -1028,7 +1028,7 @@ export default async function(req: Request) {
         if (body.race_date && ![today, tomorrow].includes(body.race_date)) {
           return Response.json({ok:false,error:'過去日の予想は全レース検証の再現処理を使用してください。'}, {status:400});
         }
-        result = await runV8LiveGeneration(base44, {timeBudgetMs: TIME_BUDGET});
+        result = await runV8LiveGeneration(base44, {generation_origin: 'DAILY_AUTO_UPDATE', timeBudgetMs: TIME_BUDGET});
         logs.push('V8の事前・展示後予想を保存');
         break;
       case 'exhibition':
@@ -1044,7 +1044,7 @@ export default async function(req: Request) {
       case 'odds_final': {
         const started = Date.now();
         const odds = await fetchLiveOdds(base44, today, 25000, logs, errors);
-        const forecasts = await runV8LiveGeneration(base44, {deadlineMs: started + TIME_BUDGET});
+        const forecasts = await runV8LiveGeneration(base44, {generation_origin: 'DAILY_AUTO_UPDATE', deadlineMs: started + TIME_BUDGET});
         result = {odds_fetched: odds.saved, forecasts, ok: forecasts.ok, collection_quality:odds.collection_quality || null};
         break;
       }

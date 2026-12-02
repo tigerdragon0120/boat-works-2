@@ -89,6 +89,43 @@ test('identical frozen input sets keep a stable profile key across refresh times
   assert.notEqual(first.available_at, second.available_at);
 });
 
+test('baseline1 residual history is excluded from the baseline2 cohort', () => {
+  const current = Array.from({ length: 20 }, (_, index) => row(index));
+  const legacy = Array.from({ length: 20 }, (_, index) => {
+    const value = row(index + 20, { strong: false });
+    value.placement_baseline.revision = 'V8_PLACEMENT_BASELINE_1';
+    return value;
+  });
+  const expected = buildPlacementContextProfile({ rows: current, asOf: AS_OF });
+  const mixed = buildPlacementContextProfile({ rows: [...current, ...legacy], asOf: AS_OF });
+  assert.equal(mixed.baseline_revision, 'V8_PLACEMENT_BASELINE_2');
+  assert.equal(mixed.race_count, current.length);
+  assert.equal(mixed.rejections.BASELINE_REVISION_MISMATCH, legacy.length);
+  assert.deepEqual(mixed.cells, expected.cells);
+  assert.equal(mixed.sample_key, expected.sample_key);
+  const oldOnly = buildPlacementContextProfile({ rows: legacy, asOf: AS_OF });
+  assert.equal(oldOnly.race_count, 0);
+  assert.equal(oldOnly.status, 'UNAVAILABLE');
+});
+
+test('legacy context profiles and mismatched baseline revisions cannot apply a residual correction', () => {
+  const profile = buildPlacementContextProfile({
+    rows: Array.from({ length: 20 }, (_, index) => row(index)), asOf: AS_OF,
+  });
+  assert.ok(evaluate(profile).boats.some(boat => boat.score_adjustment !== 0));
+  for (const [legacy, reason] of [
+    [{ ...profile, revision: 'V8_PLACEMENT_CONTEXT_1', baseline_revision: 'V8_PLACEMENT_BASELINE_1' },
+      'PROFILE_REVISION_MISMATCH'],
+    [{ ...profile, baseline_revision: 'V8_PLACEMENT_BASELINE_1' }, 'PROFILE_BASELINE_MISMATCH'],
+  ]) {
+    const result = evaluate(legacy);
+    assert.equal(result.status, 'NEUTRAL');
+    assert.ok(result.reasons.includes(reason));
+    assert.ok(result.boats.every(boat => boat.score_adjustment === 0));
+    assert.equal(result.applied, false);
+  }
+});
+
 test('a finished result acquired after asOf cannot enter the profile', () => {
   const future = row(0);
   future.snapshot.available_at = '2026-12-03T00:00:00Z';

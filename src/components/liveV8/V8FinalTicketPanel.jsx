@@ -1,5 +1,6 @@
 import React from 'react';
 import TicketList from './V8TicketList';
+import V8HeadAlternativesPanel from './V8HeadAlternativesPanel';
 import {formatTime} from './v8Client';
 import {finalSelectionView, finalSelectionDecision, finalSelectionOdds, finalSelectionResultView} from './v8FinalTicketsView';
 
@@ -65,7 +66,10 @@ export default function V8FinalTicketPanel({forecast, baseline, verification, ra
         <TicketList tickets={view.tickets} rankedRows={view.ranked} oddsView={odds} race={race} now={now}/>
         {Array.isArray(plan.gate_checks)&&plan.gate_checks.length>0&&<details className="rounded-xl border border-slate-200 px-3 py-3 sm:px-4"><summary className="cursor-pointer text-xs font-bold text-slate-700">保存時のBUY・保留の判断理由</summary><ul className="mt-3 space-y-2">{plan.gate_checks.map((check,index)=><li key={check.key||index} className="flex items-start gap-2 text-[11px] leading-5"><span className={`shrink-0 rounded px-1.5 py-0.5 font-semibold ${check.status==='PASS'?'bg-emerald-50 text-emerald-700':check.status==='BLOCK'?'bg-rose-50 text-rose-700':'bg-amber-50 text-amber-800'}`}>{check.status==='PASS'?'確認済':check.status==='BLOCK'?'見送り':'保留'}</span><span><strong className="text-slate-800">{check.label}</strong>{typeof check.detail==='string'&&<span className="block text-slate-500">{check.detail}</span>}</span></li>)}</ul></details>}
       </>}
-      <p className="text-[10px] leading-5 text-slate-500">展開評価と買い目の評価順は未校正の比較評価です。発生確率・的中確率を表すものではありません。</p>
+      <V8HeadAlternativesPanel forecast={forecast}/>
+      <p className="text-[10px] leading-5 text-slate-500">{view.probability_calibrated
+        ?'買い目の比重は検証済みの共同校正を適用したモデル推定です。展開スコアとは別の指標で、的中や回収を保証するものではありません。'
+        :'展開評価と買い目の比重は未校正の比較評価です。実測の発生確率・的中確率を表すものではありません。'}</p>
       <div className="border-t border-slate-100 pt-4"><h5 className="text-sm font-bold text-slate-900">4. 最終選抜の結果検証</h5><div className="mt-3 rounded-xl bg-slate-50 p-3"><p className={`text-base font-black ${result.hit?'text-emerald-700':'text-slate-700'}`}>{!final?'展示後の最終選抜を保存後に照合':result.status==='SETTLED'?result.hit?'的中':'不的中':RESULT_LABEL[result.status]||'結果照合待ち'}</p>{final&&result.status==='SETTLED'&&<><p className="mt-1 text-[11px] leading-5 text-slate-600">最終 {result.count}点 · 検証額 {yen(result.result.stake)} / 払戻 {yen(result.result.return)} · 各100円</p>{result.hit&&<p className="mt-1 text-[11px] font-semibold text-emerald-700">{view.empirical_rank?(view.global_top_rank?'全120通り中':'保存時の評価'):view.head_balanced?'選抜内':'推定'} {result.result.hit_rank}位の買い目が的中</p>}<p className="mt-1 text-[10px] text-slate-500">保存時の判定：{result.result.decision_status} · {result.result.buy_selected?'BUY対象の記録':'最終候補全点の検証'}</p></>}{final&&view.available&&result.status==='PENDING'&&<p className="mt-1 text-[11px] leading-5 text-slate-500">最終候補 {view.count}点を各100円、合計{yen(view.count*100)}で照合します。</p>}</div><p className="mt-2 text-[10px] leading-5 text-slate-500">最終選抜全点・BUY判定の成績は、総合研究8点・各展開8点の成績と分けて集計します。</p></div>
     </div>
   </section>;

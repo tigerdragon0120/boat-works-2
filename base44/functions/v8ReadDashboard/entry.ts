@@ -123,9 +123,12 @@ export default async function(req:Request):Promise<Response>{
     phase='SELECT_FORECASTS';
     const canonical=canonicalForecasts(raw.filter(f=>validRaceIds.has(f.race_id)),now);
     const liveStages=canonical.rows.filter(row=>row.stage!=='FINAL'||isCompleteFinalForecast(row));
-    const latest=latestForecasts(liveStages),buys=firstBuyForecasts(liveStages);
+    // The main race/day display prefers the current model. Historical
+    // verification keeps the original chronological cohort and first BUY.
+    const preferModelRevision=mode!=='verification';
+    const latest=latestForecasts(liveStages,{preferModelRevision}),buys=firstBuyForecasts(liveStages);
     const replayCanonical=canonicalReplayForecasts(raw.filter(f=>validRaceIds.has(f.race_id)),now);
-    const replayLatest=latestForecasts(replayCanonical.rows.filter(row=>row.stage!=='FINAL'||isCompleteFinalForecast(row)));
+    const replayLatest=latestForecasts(replayCanonical.rows.filter(row=>row.stage!=='FINAL'||isCompleteFinalForecast(row)),{preferModelRevision});
     const byId=new Map([...canonical.rows,...replayCanonical.rows].map(r=>[r.id,r]));
     const selected=new Map(latest.map(r=>[r.id,r]));
     const replaySelected=new Map(replayLatest.map(r=>[r.id,r]));
@@ -150,7 +153,7 @@ export default async function(req:Request):Promise<Response>{
     const raceKeys=allRaceKeys;
     const captured=new Set([...latest,...replayLatest].map(r=>r.race_key));
     phase='BUILD_PROGRESS';
-    const progress=buildRaceProgress({races,forecasts:[...selected.values()],replayForecasts:[...replaySelected.values()],verifications:verified,replayVerifications:replayVerified,now});
+    const progress=buildRaceProgress({races,forecasts:[...selected.values()],replayForecasts:[...replaySelected.values()],verifications:verified,replayVerifications:replayVerified,now,preferModelRevision});
     phase='BUILD_RESPONSE';
     const publicForecast=(f:any)=>({...publicOverview('V8RaceForecast',f),effective_status:currentDecision(f,racesById.get(f.race_id),now)});
     const publicVerification=(v:any)=>publicOverview('V8ForecastVerification',v);

@@ -6,6 +6,17 @@ const race={id:'r1',race_key:'2026-11-22_24_10',race_date:'2026-11-22',venue_cod
 const forecast=(id,stage,mode='LIVE',time='2026-11-22T10:00:00Z')=>({id,race_id:race.id,race_key:race.race_key,stage,record_mode:mode,generated_at:time,...(stage==='FINAL'?{exhibition_complete:true,research_tickets:['1-2-3']}:{} )});
 const settled=(id,hit,mode='FORECAST')=>({forecast_id:id,source_kind:mode,status:'SETTLED',research_hit:hit,research_stake:800,research_return:hit?2100:0,research_tickets:['1-2-3','1-3-2','1-2-4','1-4-2','1-2-5','1-5-2','1-2-6','1-6-2']});
 
+test('study main display prefers current model but retains its actual linked baseline',()=>{
+ const baseline={...forecast('old-pre','PRE','LIVE','2026-11-22T08:00:00Z'),revision:'V8_FORECAST_11_COURSE_FIRST'};
+ const currentPre={...forecast('new-pre','PRE','LIVE','2026-11-22T09:00:00Z'),revision:'V8_FORECAST_14_COURSE_MIXTURE'};
+ const current={...forecast('current','FINAL','LIVE','2026-11-22T10:00:00Z'),revision:'V8_FORECAST_14_COURSE_MIXTURE',comparison:{baseline_id:baseline.id}};
+ const stale={...forecast('old-later','FINAL','LIVE','2026-11-22T10:10:00Z'),revision:'V8_FORECAST_11_COURSE_FIRST'};
+ assert.equal(latestStudyStage([stale,current],'FINAL').id,'current');
+ const [selected]=buildStudyRows({races:[race],forecasts:[baseline,currentPre,stale,current]});
+ assert.equal(selected.final.id,'current');assert.equal(selected.pre.id,'old-pre');
+ assert.equal(latestStudyStage([{...current,exhibition_complete:false},stale],'FINAL').id,'old-later');
+});
+
 test('newer replay cannot replace an existing saved-in-time stage',()=>{
  const pre=forecast('lp','PRE'),final=forecast('lf','FINAL');
  const rows=buildStudyRows({races:[race],forecasts:[pre,final],replay_forecasts:[forecast('rp','PRE','REPLAY','2026-11-22T12:00:00Z'),forecast('rf','FINAL','REPLAY','2026-11-22T12:00:00Z')]});

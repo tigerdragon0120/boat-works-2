@@ -94,13 +94,23 @@ function checkSameRanking(record) {
   assert.equal(model.agreement.same_model, true);
   assert.equal(record.ticket_consistency.ranking_basis, 'JOINT_TRIFECTA_PROBABILITY');
   for (const row of [...record.research_ticket_rankings, ...selection.ranked_tickets]) {
-    const source = model.conditional_evidence.find(item => item.boat_number === Number(row.ticket[0]));
-    assert.equal(row.scenario_key, source.scenario_key, row.ticket);
-    assert.equal(row.method, source.method, row.ticket);
+    const source = model.ticket_method_evidence[row.ticket];
+    assert.ok(source, row.ticket);
+    assert.equal(row.scenario_key, source.representative_scenario_key, row.ticket);
+    assert.equal(row.method, source.representative_method, row.ticket);
+    assert.deepEqual(row.method_mixture.components, source.components);
+    assert.equal(row.method_mixture.probability_basis, 'BEFORE_JOINT_CALIBRATION');
     assert.equal(row.ranking_basis, 'JOINT_TRIFECTA_PROBABILITY');
     approx(row.probability, model.combinations.find(item => item.ticket === row.ticket).probability);
-    if (row.ranking_components) assert.equal(row.ranking_components.scenario_key, source.scenario_key);
-    if (row.scenario_sources) assert.deepEqual(row.scenario_sources.map(item => item.scenario_key), [source.scenario_key]);
+    if (row.ranking_components) {
+      assert.equal(row.ranking_components.representative_scenario_key, source.representative_scenario_key);
+      assert.equal(row.ranking_components.representative_only, true);
+    }
+    if (row.scenario_sources) {
+      assert.deepEqual(row.scenario_sources.map(item => item.scenario_key), [source.representative_scenario_key]);
+      assert.equal(row.method_role, 'REPRESENTATIVE_OF_MIXTURE');
+      assert.equal(row.method_mixture.representative_only, true);
+    }
   }
   for (const row of selection.ranked_tickets) {
     assert.equal(row.global_rank, ranked.indexOf(row.ticket) + 1);
@@ -114,20 +124,31 @@ test('engine research, comparison and final selection preserve the same 120-outc
   assert.equal(ordinary.probability_model.calibration, 'UNCALIBRATED');
   assert.equal(ordinary.final_selection.policy.forced_head_slots, false);
   assert.equal(ordinary.final_selection.policy.forced_suji_slots, false);
-  // Each head includes all twenty follower pairs, including pairs omitted from
-  // the eight presentation tickets. Verify every joint value from its source.
+  // Every supported method contributes a normalized distribution of twenty
+  // followers. Verify the joint weights from all of them, including pairs that
+  // the eight presentation tickets omit.
   for (const source of ordinary.probability_model.conditional_evidence) {
-    const scenario = ordinary.scenarios.find(row => row.key === source.scenario_key);
-    assert.equal(scenario.ticket_rankings.length, 8);
-    const full = rankScenarioTicketCandidates({ scenario, boats: ordinary.boats, stage: 'FINAL', exhibitionComplete: true,
-      venueProfile: ordinary.venue_evidence.profile, venueSujiProfile: ordinary.venue_evidence.suji.profile });
-    assert.equal(full.length, 20);
-    const maximum = Math.max(...full.map(row => row.conditional_score));
-    const denominator = full.reduce((sum, row) => sum + Math.exp((row.conditional_score - maximum) / 10), 0);
+    const expected = new Map();
+    approx(source.method_components.reduce((sum, row) => sum + row.weight, 0), 1);
+    for (const method of source.method_components) {
+      const scenario = ordinary.scenarios.find(row => row.key === method.scenario_key);
+      assert.equal(scenario.ticket_rankings.length, 8);
+      const full = rankScenarioTicketCandidates({ scenario, boats: ordinary.boats, stage: 'FINAL', exhibitionComplete: true,
+        venueProfile: ordinary.venue_evidence.profile, venueSujiProfile: ordinary.venue_evidence.suji.profile });
+      assert.equal(full.length, 20);
+      const maximum = Math.max(...full.map(row => row.conditional_score));
+      const denominator = full.reduce((sum, row) => sum + Math.exp((row.conditional_score - maximum) / 10), 0);
+      for (const candidate of full) {
+        const weighted = method.weight * Math.exp((candidate.conditional_score - maximum) / 10) / denominator;
+        expected.set(candidate.ticket, (expected.get(candidate.ticket) || 0) + weighted);
+      }
+    }
     const head = ordinary.probability_model.head.find(row => row.boat_number === source.boat_number).probability;
-    for (const candidate of full) {
-      const joint = ordinary.probability_model.combinations.find(row => row.ticket === candidate.ticket);
-      approx(joint.probability, head * Math.exp((candidate.conditional_score - maximum) / 10) / denominator);
+    assert.equal(expected.size, 20);
+    for (const [ticket, conditional] of expected) {
+      const joint = ordinary.probability_model.combinations.find(row => row.ticket === ticket);
+      approx(joint.probability, head * conditional);
+      approx(ordinary.probability_model.ticket_method_evidence[ticket].conditional_probability, conditional);
     }
   }
 });
@@ -156,7 +177,8 @@ test('learned placement preserves the pre-adjustment baseline and is applied exa
   assert.equal(changed.provenance.placement_context_used, true);
   assert.equal(changed.placement_profile.key, profile.sample_key);
   assert.deepEqual(changed.placement_baseline, ordinary.placement_baseline);
-  assert.deepEqual(changed.placement_baseline, buildScenarioHeadBaseline({ boats: changed.boats, scenarios: changed.scenarios }));
+  assert.deepEqual(changed.placement_baseline, buildScenarioHeadBaseline({ boats: changed.boats, scenarios: changed.scenarios,
+    stage: 'FINAL', exhibitionComplete: true, venueProfile: changed.venue_evidence.profile }));
   assert.deepEqual(changed.boats.map(row => row.score), ordinary.boats.map(row => row.score), 'placement does not also change boat ability');
   assert.ok(changed.class_placement.boats.some(row => row.placement_adjustment !== 0));
   for (const scenario of changed.scenarios) {
@@ -166,15 +188,20 @@ test('learned placement preserves the pre-adjustment baseline and is applied exa
     approx(scenario.score, Math.round(Math.max(0, Math.min(100, before.score + adjustment)) * 1000) / 1000, .000001);
     approx(scenario.placement_adjustment, adjustment);
   }
-  const best = changed.probability_model.conditional_evidence.map(source => changed.scenarios.find(row => row.key === source.scenario_key));
-  const maximum = Math.max(...best.map(row => row.score));
-  const denominator = best.reduce((sum, row) => sum + Math.exp((row.score - maximum) / 7), 0);
-  for (const scenario of best) {
-    const role = changed.final_selection.role_evidence.find(row => row.boat_number === scenario.leader);
+  // The learned residual is a single odds multiplier on the frozen course-
+  // anchored head model; applying it twice would square this multiplier.
+  const weighted = ordinary.placement_baseline.head.map(row => ({
+    boat_number: row.boat_number,
+    weight: row.probability * Math.exp(changed.class_placement.boats.find(boat => boat.boat_number === row.boat_number).placement_adjustment / 7),
+  }));
+  const denominator = weighted.reduce((sum, row) => sum + row.weight, 0);
+  for (const row of weighted) {
+    const role = changed.final_selection.role_evidence.find(boat => boat.boat_number === row.boat_number);
+    const scenario = changed.scenarios.find(item => item.key === role.scenario_key);
     assert.equal(role.head_score_source, 'ADOPTED_SCENARIO_ONCE');
     assert.equal(role.first_score, scenario.score);
-    approx(changed.probability_model.head.find(row => row.boat_number === scenario.leader).probability,
-      Math.exp((scenario.score - maximum) / 7) / denominator);
+    approx(changed.probability_model.head.find(boat => boat.boat_number === row.boat_number).probability,
+      row.weight / denominator);
   }
   checkSameRanking(changed);
 });
@@ -210,9 +237,11 @@ test('missing scores on active entries cannot silently produce a five-boat sixty
   assert.ok(scratch.combinations.every(row => !row.ticket.split('-').includes('6')));
 });
 
-test('a strongest boat-2 scenario retains its own method metadata when another method has better follower pairs', () => {
+test('per-ticket mixture representatives may differ from the head overview without losing any of the 120 candidates', () => {
   const scores = [75, 85, 70, 30, 25, 20];
-  const boats = ordinary.boats.map((row, index) => ({ ...row, score: scores[index] }));
+  const courseRates = [20, 45, 15, 10, 7, 3];
+  const boats = ordinary.boats.map((row, index) => ({ ...row, score: scores[index],
+    course_first_evidence: { course_first_score: courseRates[index] } }));
   // Deliberately distinct method-conditioned distributions. These are supported
   // frozen scenarios passed through the same production probability/selection
   // functions as the engine. No scorer or production import is mocked.
@@ -221,7 +250,8 @@ test('a strongest boat-2 scenario retains its own method metadata when another m
     { key: '2_MAKURI', leader: 2, method: 'MAKURI', score: 85 },
     { key: '2_SASHI', leader: 2, method: 'SASHI', score: 84.9 },
     ...[3, 4, 5, 6].map(leader => ({ key: leader + '_MAKURI', leader, method: 'MAKURI', score: 30 - leader })),
-  ].map(row => ({ ...row, score_before_placement: row.score, placement_adjustment: 0, head_model_basis: 'JOINT_SCENARIO_HEAD' }));
+  ].map(row => ({ ...row, score_before_placement: row.score, placement_adjustment: 0, head_model_basis: 'JOINT_SCENARIO_HEAD',
+    empirical_evidence: { course_first_score: courseRates[row.leader - 1], method_share: row.leader === 2 ? .5 : 1 } }));
   const options = { boats, scenarios, stage: 'FINAL', exhibitionComplete: true };
   const model = buildTrifectaProbability(options);
   assert.equal(model.head[0].boat_number, 2);
@@ -234,15 +264,30 @@ test('a strongest boat-2 scenario retains its own method metadata when another m
   assert.equal(selection.candidate_count, 120);
   assert.deepEqual(selection.tickets, model.combinations.slice(0, selection.ticket_count).map(row => row.ticket));
   assert.ok(selection.ranked_tickets.some(row => row.covered_head === 2));
+  assert.ok(selection.ranked_tickets.some(row => row.covered_head === 2 && row.scenario_key === '2_SASHI'),
+    'a pair represented by the other method must not be discarded by the head overview');
   for (const row of selection.ranked_tickets.filter(row => row.covered_head === 2)) {
-    assert.equal(row.scenario_key, '2_MAKURI');
-    assert.equal(row.method, 'MAKURI');
-    assert.deepEqual(row.scenario_sources.map(source => source.scenario_key), ['2_MAKURI']);
-    approx(row.conditional_score, chosen.find(item => item.ticket === row.ticket).conditional_score);
+    const evidence = model.ticket_method_evidence[row.ticket];
+    const candidates = evidence.representative_method === 'MAKURI' ? chosen : alternate;
+    assert.equal(row.scenario_key, evidence.representative_scenario_key);
+    assert.equal(row.method, evidence.representative_method);
+    assert.deepEqual(row.scenario_sources.map(source => source.scenario_key), [row.scenario_key]);
+    assert.deepEqual(row.method_mixture.components, evidence.components);
+    assert.equal(row.method_mixture.representative_only, true);
+    approx(row.conditional_score, candidates.find(item => item.ticket === row.ticket).conditional_score);
   }
+  assert.equal(selection.policy.method_mixture, true);
+  const reversed = buildFinalTicketSelection({ ...options, scenarios: [...scenarios].reverse(),
+    venueEvidence: ordinary.venue_evidence, probabilityModel: model });
+  assert.deepEqual(reversed, selection, 'input scenario order must not pick the representative');
+  const broken = clone(model);
+  delete broken.ticket_method_evidence['2-1-3'];
+  const missing = buildFinalTicketSelection({ ...options, venueEvidence: ordinary.venue_evidence, probabilityModel: broken });
+  assert.equal(missing.selection_code, 'JOINT_METHOD_EVIDENCE_INCOMPLETE');
+  assert.equal(missing.ticket_count, 0);
 });
 
-test('engine research metadata follows the chosen boat-2 method even when legacy ticket maximization chooses the other method', () => {
+test('engine preserves every method contribution and the correct representative for venue-conditioned follower pairs', () => {
   const points = [1, 9, 7, 4, 3, 2], top2 = [3, 95, 65, 25, 15, 10];
   const source = entries.map((row, index) => ({ ...row, national_win_rate: points[index], local_win_rate: points[index],
     national_2rate: top2[index], motor_f2_rate: top2[index], avg_st: [.27, .09, .14, .2, .22, .24][index],
@@ -269,7 +314,8 @@ test('engine research metadata follows the chosen boat-2 method even when legacy
     exhibition_st: row.boat_number === 2 ? .08 : row.boat_number === 1 ? .27 : row.exhibition_st }));
   const record = forecast(args), selected = record.probability_model.conditional_evidence.find(row => row.boat_number === 2);
   assert.equal(record.scenarios[0].leader, 2);
-  assert.equal(selected.scenario_key, '2_MAKURI');
+  assert.ok(selected.method_components.some(row => row.scenario_key === '2_MAKURI' && row.weight > 0));
+  assert.ok(selected.method_components.some(row => row.scenario_key === '2_SASHI' && row.weight > 0));
   const scorer = { boats: record.boats, scenarios: record.scenarios, stage: 'FINAL', exhibitionComplete: true,
     venueProfile: record.venue_evidence.profile, venueSujiProfile: record.venue_evidence.suji.profile };
   const legacy = modelTicketRankings({ ...scorer, limit: 120 });
@@ -277,10 +323,13 @@ test('engine research metadata follows the chosen boat-2 method even when legacy
     'fixture must exercise the old per-ticket method maximization');
   const researched = record.research_ticket_rankings.find(row => row.ticket === '2-3-4');
   assert.ok(researched, 'the contrasting ticket is actually in the saved research set');
-  assert.equal(researched.scenario_key, '2_MAKURI');
-  assert.equal(researched.method, 'MAKURI');
-  assert.equal(researched.ranking_components.scenario_key, '2_MAKURI');
-  assert.equal(researched.venue_suji_evidence.method, 'MAKURI');
+  const evidence = record.probability_model.ticket_method_evidence[researched.ticket];
+  assert.equal(researched.scenario_key, evidence.representative_scenario_key);
+  assert.equal(researched.method, evidence.representative_method);
+  assert.equal(researched.ranking_components.representative_scenario_key, evidence.representative_scenario_key);
+  assert.equal(researched.venue_suji_evidence.method, evidence.representative_method);
+  assert.deepEqual(researched.method_mixture.components, evidence.components);
+  assert.ok(evidence.components.filter(row => row.weighted_conditional_probability > 0).length >= 2);
   checkSameRanking(record);
 });
 
@@ -322,6 +371,16 @@ test('validated EV PASS/BLOCK propagates the final status and flags consistently
   assert.deepEqual(high.final_selection.expected_value_gate, high.decision.expected_value_gate);
   assert.equal(high.expected_value.buy.expected_value_used, true);
   checkSameRanking(high);
+  const missingQuoteArgs = makeArgs({ source, venueProfile: venue, calibration, price: 100 });
+  missingQuoteArgs.odds = null;
+  const missingQuotes = forecast(missingQuoteArgs);
+  assert.equal(missingQuotes.probability_model.probability_calibrated, true);
+  assert.equal(missingQuotes.final_selection.probability_calibrated, true,
+    'missing prices do not turn an already calibrated ranking back into an uncalibrated one');
+  assert.equal(missingQuotes.decision.expected_value_used, false);
+  assert.notEqual(missingQuotes.decision.status, 'BUY');
+  assert.deepEqual(missingQuotes.probability_model.combinations, high.probability_model.combinations);
+  assert.deepEqual(missingQuotes.final_selection.tickets, high.final_selection.tickets);
   // Prices barely above ticket count satisfy the existing composite-odds gate,
   // but can still fail equal-stake expected return. This exercises a real BUY
   // downgrade inside the engine, after selection has already been constructed.

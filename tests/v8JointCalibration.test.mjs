@@ -10,7 +10,8 @@ const {
   buildJointCalibration, validateJointCalibration, applyJointCalibration,
 } = await import('data:text/javascript;base64,' + Buffer.from(source).toString('base64'));
 
-const REV = 'V8_TRIFECTA_PROB_3';
+const REV = 'V8_TRIFECTA_PROB_4_JOINT';
+const FEATURE = 'V8_CONTEXT_JOINT_2|STRICT_JOINT_TEST';
 const NOW = '2026-11-01T00:00:00.000Z';
 const OPT = { now: NOW, stage: 'FINAL', modelRevision: REV };
 const VALIDATE = { asOf: NOW, stage: 'FINAL', modelRevision: REV };
@@ -38,7 +39,7 @@ function model() {
   });
   return {
     revision: REV, stage: 'FINAL', status: 'READY', source: 'STORED',
-    feature_revision: 'SCENARIO_PLACEMENT_3',
+    feature_revision: FEATURE,
     head_temperature: 7, role_temperature: 10,
     probability_calibrated: false, calibration: 'UNCALIBRATED',
     combinations, head: headOf(combinations),
@@ -113,6 +114,24 @@ test('source, stage and revision are never relabelled by calibration', () => {
   assert.equal(reasonFor(mislabeled), 'PROBABILITY_STAGE_MISMATCH');
   const noId = clone(row); noId.forecast_id = null;
   assert.equal(reasonFor(noId), 'STORED_FORECAST_IDENTITY_MISSING');
+});
+
+test('V3 forecasts cannot enter V4 calibration even when their stored joint distributions are valid', () => {
+  const rows = fixture(4);
+  const current = rows[0];
+  for (const row of rows.slice(1)) {
+    row.probability.revision = 'V8_TRIFECTA_PROB_3_JOINT';
+    row.probability.feature_revision = 'V8_CONTEXT_JOINT_1|STRICT_JOINT_TEST';
+  }
+  const selected = selectJointCalibrationSamples(rows, OPT);
+  assert.equal(selected.accepted_races, 1);
+  assert.equal(selected.samples[0].forecast_id, current.forecast_id);
+  assert.equal(selected.rejection_counts.MODEL_REVISION_MISMATCH, 3);
+  assert.equal(selected.feature_revision, FEATURE);
+  const oldOnly = buildJointCalibration({ rows: rows.slice(1), ...OPT });
+  assert.equal(oldOnly.status, 'INSUFFICIENT_DATA');
+  assert.equal(oldOnly.selection.accepted_races, 0);
+  assert.equal(oldOnly.parameter, null);
 });
 
 test('all relevant clocks are required and must be usable before the cutoffs', () => {
@@ -338,6 +357,25 @@ test('rejected or mismatched calibration returns raw uncalibrated probabilities'
   const mismatch = applyJointCalibration(changed, calibrated, VALIDATE).model;
   assert.equal(mismatch.probability_calibrated, false);
   assert.ok(mismatch.calibration_check.reasons.includes('MODEL_FEATURE_OR_PARAMETERS_MISMATCH'));
+});
+
+test('V4 calibration never relabels a V3 model or a feature1 distribution as feature2', () => {
+  const old = model();
+  old.revision = 'V8_TRIFECTA_PROB_3_JOINT';
+  old.feature_revision = 'V8_CONTEXT_JOINT_1|STRICT_JOINT_TEST';
+  const rejected = applyJointCalibration(old, calibrated, VALIDATE);
+  assert.equal(rejected.ok, false);
+  assert.ok(rejected.reasons.includes('MODEL_REVISION_MISMATCH'));
+  assert.equal(rejected.model.revision, old.revision);
+  assert.equal(rejected.model.feature_revision, old.feature_revision);
+  assert.equal(rejected.model.probability_calibrated, false);
+  const oldFeatures = model();
+  oldFeatures.feature_revision = old.feature_revision;
+  const featureRejected = applyJointCalibration(oldFeatures, calibrated, VALIDATE);
+  assert.equal(featureRejected.ok, false);
+  assert.ok(featureRejected.reasons.includes('MODEL_FEATURE_OR_PARAMETERS_MISMATCH'));
+  assert.equal(featureRejected.model.feature_revision, oldFeatures.feature_revision);
+  assert.equal(featureRejected.model.probability_calibrated, false);
 });
 
 test('identical data at a later refresh has the same stable sample and artifact version', () => {

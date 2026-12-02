@@ -1,3 +1,5 @@
+import {validateTrifectaDistribution} from '../../../base44/shared/v8TrifectaProbability.js';
+
 export const FINAL_SELECTION_REVISION = 'V8_FINAL_SELECTION_1';
 const finite = value => typeof value === 'number' && Number.isFinite(value);
 const bound = (value, min, max) => finite(value) && value >= min && value <= max ? value : null;
@@ -12,12 +14,102 @@ const time = value => {
 const boat = value => Number.isInteger(value) && value >= 1 && value <= 6;
 const ROLE_LABELS = {INSIDE_AXIS: '1着の軸', WIN_CANDIDATE: '1着候補', FOLLOWER_FOCUS: '2・3着を中心に評価', SUPPORT_CANDIDATE: '相手候補'};
 const EMPIRICAL_RANK_POLICY = 'V8_RULE_BUY_5_EMPIRICAL';
+const JOINT_RANK_POLICIES = new Map([
+  ['V8_RULE_BUY_6_JOINT_CONTEXT','V8_TRIFECTA_PROB_3_JOINT'],
+  ['V8_RULE_BUY_7_COURSE_MIXTURE','V8_TRIFECTA_PROB_4_JOINT'],
+]);
 const VENUE_SUJI_POLICIES = new Set(['V8_RULE_BUY_3_VENUE_SUJI','V8_RULE_BUY_4_VENUE_WEATHER']);
 const HEAD_BALANCE_POLICIES = new Set(['V8_RULE_BUY_2',EMPIRICAL_RANK_POLICY,...VENUE_SUJI_POLICIES]);
 const HEAD_KINDS = {MAIN: '本線', COUNTER: '対抗'};
-const selectionBasis = (value, policy) => HEAD_BALANCE_POLICIES.has(policy)
+const selectionBasis = (value, policy) => JOINT_RANK_POLICIES.has(policy) ? value === 'SCORE_RANK' ? value : null : HEAD_BALANCE_POLICIES.has(policy)
   && (['SCORE_RANK', 'HEAD_COVERAGE'].includes(value) || VENUE_SUJI_POLICIES.has(policy) && value === 'SUJI_COVERAGE') ? value : null;
 const globalRank = value => Number.isInteger(value) && value >= 1 && value <= 120 ? value : null;
+const close = (a,b,tolerance=1e-9) => finite(a) && finite(b) && Math.abs(a-b) <= tolerance;
+
+// Receipt/statistics validation intentionally needs no probability model. A
+// projected overview can verify saved tickets, order and money without claiming
+// that a model ranking or calibration has been authenticated.
+function basicFinalSelection(forecast) {
+  const plan=forecast?.final_selection;
+  const empty=kind=>({kind,available:false,plan:plan||null,tickets:[],ranked:[],count:0});
+  if(!plan)return empty('LEGACY');
+  if(plan.revision!==FINAL_SELECTION_REVISION||!['BUY','WATCH','WAIT','SKIP','REPLAY'].includes(plan.status)
+    ||!['DAY_BEFORE','PRE','FINAL'].includes(forecast.stage)||plan.stage!==forecast.stage)return empty('INVALID');
+  if(Array.isArray(plan.tickets)&&!plan.tickets.length&&plan.ticket_count===0&&Array.isArray(plan.ranked_tickets)
+    &&!plan.ranked_tickets.length&&['WAIT','SKIP','REPLAY'].includes(plan.status))return empty(plan.status==='REPLAY'?'REPLAY':'WAIT');
+  const tickets=plan.tickets,ranked=plan.ranked_tickets;
+  if(!Array.isArray(tickets)||tickets.length<6||tickets.length>12||plan.ticket_count!==tickets.length
+    ||!tickets.every(ticketValid)||new Set(tickets).size!==tickets.length||!Array.isArray(ranked)||ranked.length!==tickets.length
+    ||!ranked.every(row=>row&&Number.isInteger(row.rank)))return empty('INVALID');
+  const sorted=[...ranked].sort((a,b)=>a.rank-b.rank);
+  if(!sorted.every((row,index)=>row.rank===index+1&&row.ticket===tickets[index]))return empty('INVALID');
+  return {kind:'SAVED',available:true,plan,tickets:[...tickets],ranked:sorted,count:tickets.length};
+}
+
+const calibrationConfigurationKey = model => {
+  let value=14695981039346656037n;
+  const configuration={feature_revision:model.feature_revision,head_temperature:model.head_temperature,role_temperature:model.role_temperature};
+  for(const char of JSON.stringify(configuration)){
+    value^=BigInt(char.charCodeAt(0));value=BigInt.asUintN(64,value*1099511628211n);
+  }
+  return value.toString(16).padStart(16,'0');
+};
+
+function jointCalibrationMatches(forecast,model) {
+  const proof=model.calibration_model,check=model.calibration_check,parameter=check?.parameter;
+  const generated=time(forecast.generated_at),available=time(proof?.available_at);
+  const scales=[.6,.8,1,1.25,1.6];
+  if(model.calibration!=='CALIBRATED_MODEL_APPLIED'||model.calibration_scope!=='TRIFECTA_JOINT'
+    ||model.score_type!=='CALIBRATED_TRIFECTA_JOINT_PROBABILITY'
+    ||proof?.model_id!=='V8_TRIFECTA_JOINT'||proof.revision!=='V8_JOINT_CALIBRATION_1'
+    ||proof.scope!=='TRIFECTA_JOINT'||proof.model_revision!==model.revision||proof.stage!==forecast.stage
+    ||typeof model.feature_revision!=='string'||!model.feature_revision||proof.feature_revision!==model.feature_revision
+    ||!finite(model.head_temperature)||model.head_temperature<=0||!finite(model.role_temperature)||model.role_temperature<=0
+    ||typeof proof.version!=='string'||!/^1\.[a-f0-9]{16}$/.test(proof.version)
+    ||generated===null||available===null||available>generated
+    ||check?.ok!==true||check.scope!=='TRIFECTA_JOINT'||!Array.isArray(check.reasons)||check.reasons.length
+    ||parameter?.transform!=='HEAD_AND_WITHIN_HEAD_POWER_1'||parameter.conditional_scope!=='ORDERED_SECOND_THIRD_GIVEN_HEAD'
+    ||!scales.includes(parameter.head_scale)||!scales.includes(parameter.conditional_scale)
+    ||proof.parameter?.head_scale!==parameter.head_scale||proof.parameter?.conditional_scale!==parameter.conditional_scale)return false;
+  const key=['V8_TRIFECTA_JOINT',model.revision,forecast.stage,model.feature_revision,calibrationConfigurationKey(model)].join('|');
+  if(proof.calibration_key!==key||forecast.provenance?.calibration_key!==key+'@'+proof.version
+    ||forecast.provenance?.calibration_status!=='VALIDATED')return false;
+  const base={...model,combinations:model.base_combinations,head:model.base_head};
+  if(!validateTrifectaDistribution(base).ok||base.combinations.length!==120)return false;
+  // Reapply the saved head/within-head power transform to the preserved raw
+  // distribution. A calibrated flag or matching identifier alone is not proof.
+  const rawSum=base.combinations.reduce((sum,row)=>sum+row.probability,0);
+  const heads=base.head.map(row=>({...row,weight:Math.pow(row.probability/rawSum,parameter.head_scale)}));
+  const headTotal=heads.reduce((sum,row)=>sum+row.weight,0),actual=new Map(model.combinations.map(row=>[row.ticket,row.probability]));
+  const transformed=[];
+  for(const head of heads){
+    const own=base.combinations.filter(row=>Number(row.ticket[0])===head.boat_number);
+    if(head.probability===0){transformed.push(...own.map(row=>({ticket:row.ticket,probability:0})));continue;}
+    const weights=own.map(row=>({ticket:row.ticket,weight:Math.pow(row.probability/head.probability,parameter.conditional_scale)}));
+    const total=weights.reduce((sum,row)=>sum+row.weight,0);
+    transformed.push(...weights.map(row=>({ticket:row.ticket,probability:head.weight/headTotal*row.weight/total})));
+  }
+  const total=transformed.reduce((sum,row)=>sum+row.probability,0);
+  return transformed.length===120&&finite(total)&&total>0&&transformed.every(row=>close(row.probability/total,actual.get(row.ticket)));
+}
+
+function jointSelectionMatches(forecast,plan,ranked) {
+  const model=forecast.probability_model;
+  if(!model||model.revision!==JOINT_RANK_POLICIES.get(plan.policy_revision)||model.stage!==forecast.stage
+    ||plan.probability_revision!==model.revision||plan.probability_calibrated!==model.probability_calibrated
+    ||typeof model.probability_calibrated!=='boolean'||!validateTrifectaDistribution(model).ok||model.combinations.length!==120
+    ||plan.candidate_count!==120||plan.score_type!=='JOINT_PROBABILITY_RANK_INDEX'
+    ||plan.policy?.ranking_basis!=='JOINT_TRIFECTA_PROBABILITY'
+    ||plan.policy.forced_head_slots!==false||plan.policy.forced_suji_slots!==false)return false;
+  if(model.probability_calibrated){if(!jointCalibrationMatches(forecast,model))return false;}
+  else if(model.calibration!=='UNCALIBRATED'||model.calibration_model!=null||model.calibration_scope!=null)return false;
+  const full=[...model.combinations].sort((a,b)=>b.probability-a.probability||a.ticket.localeCompare(b.ticket));
+  const best=full[0].probability;
+  return ranked.every((row,index)=>row.ticket===full[index].ticket&&row.global_rank===index+1
+    &&row.selection_basis==='SCORE_RANK'&&row.ranking_basis==='JOINT_TRIFECTA_PROBABILITY'
+    &&close(row.probability,full[index].probability)
+    &&close(row.score,100+7*Math.log(Math.max(row.probability,1e-300)/best),.00051));
+}
 
 // Ticket heads are the source of truth for counts. Optional explanatory metadata
 // must not create or relabel a head that is absent from the saved selection.
@@ -32,6 +124,7 @@ function headAllocationView(plan, tickets, ranked) {
     label: null, summary: `${boat_number}号艇頭 ${ticket_count}点`}));
   const saved = plan.head_allocations;
   const fallback = status => ({head_allocations: derived, head_allocation_status: status, head_allocation_basis: 'TICKETS'});
+  if (JOINT_RANK_POLICIES.has(plan.policy_revision)) return fallback('DERIVED');
   if (saved == null) return fallback('MISSING');
   if (!HEAD_BALANCE_POLICIES.has(plan.policy_revision)) return fallback('UNSUPPORTED_POLICY');
   if (!Array.isArray(saved) || saved.length !== counts.size || new Set(saved.map(row => row?.boat_number)).size !== counts.size
@@ -115,24 +208,21 @@ function roleQualificationView(row, policy) {
 export function finalSelectionView(forecast) {
   const plan = forecast?.final_selection;
   const headBalanced = HEAD_BALANCE_POLICIES.has(plan?.policy_revision), sujiPolicy = VENUE_SUJI_POLICIES.has(plan?.policy_revision);
-  const empiricalRank = plan?.policy_revision === EMPIRICAL_RANK_POLICY;
+  const jointRank = JOINT_RANK_POLICIES.has(plan?.policy_revision);
+  const empiricalRank = plan?.policy_revision === EMPIRICAL_RANK_POLICY || jointRank;
   const fallbackRankLabel = empiricalRank ? '保存した評価順' : headBalanced ? '選抜内の評価順' : '推定順位';
   const empty = kind => ({kind, available: false, plan: plan || null, tickets: [], ranked: [], roles: [], count: 0,
-    head_balanced: headBalanced, empirical_rank: empiricalRank, global_top_rank: false,
+    head_balanced: headBalanced, empirical_rank: empiricalRank, joint_rank: false, global_top_rank: false,
+    probability_calibrated:false,probability_label:jointRank?'モデルの保存内容を確認中':'未校正の比較評価',
     suji_policy:sujiPolicy, rank_label: fallbackRankLabel, head_allocations: [], head_allocation_status: 'MISSING',
     head_allocation_basis: 'TICKETS', coverage_count: null, head_coverage_count:null, suji_coverage_count:null,
     suji_families:[],suji_status:'MISSING'});
   if (!plan) return empty('LEGACY');
-  if (plan.revision !== FINAL_SELECTION_REVISION || !['BUY', 'WATCH', 'WAIT', 'SKIP', 'REPLAY'].includes(plan.status)
-    || !['DAY_BEFORE', 'PRE', 'FINAL'].includes(forecast.stage) || plan.stage !== forecast.stage || plan.probability_calibrated !== false) return empty('INVALID');
-  if (Array.isArray(plan.tickets) && !plan.tickets.length && plan.ticket_count === 0 && Array.isArray(plan.ranked_tickets)
-    && !plan.ranked_tickets.length && ['WAIT', 'SKIP', 'REPLAY'].includes(plan.status)) return empty(plan.status === 'REPLAY' ? 'REPLAY' : 'WAIT');
-  const tickets = plan.tickets, ranked = plan.ranked_tickets;
-  if (!Array.isArray(tickets) || tickets.length < 6 || tickets.length > 12 || plan.ticket_count !== tickets.length
-    || !tickets.every(ticketValid) || new Set(tickets).size !== tickets.length || !Array.isArray(ranked) || ranked.length !== tickets.length
-    || !ranked.every(row => row && Number.isInteger(row.rank))) return empty('INVALID');
-  const sorted = [...ranked].sort((a, b) => a.rank - b.rank);
-  if (!sorted.every((row, index) => row?.rank === index + 1 && row.ticket === tickets[index] && finite(row.score))) return empty('INVALID');
+  if (!jointRank && plan.probability_calibrated !== false) return empty('INVALID');
+  const basic=basicFinalSelection(forecast);
+  if(!basic.available)return empty(basic.kind);
+  const tickets=basic.tickets,sorted=basic.ranked;
+  if(!sorted.every(row=>finite(row.score))||jointRank&&!jointSelectionMatches(forecast,plan,sorted))return empty('INVALID');
   const ranks = sorted.map(row => globalRank(row.global_rank));
   const validGlobalRanks = ranks.every(value => value !== null) && new Set(ranks).size === ranks.length
     && ranks.every((value, index) => index === 0 || value > ranks[index - 1]);
@@ -140,18 +230,20 @@ export function finalSelectionView(forecast) {
   // all 120 combinations. Legacy or incomplete metadata keeps a neutral label.
   const globalTopRank = empiricalRank && plan.candidate_count === 120 && validGlobalRanks
     && sorted.every((row, index) => row.global_rank === index + 1 && row.selection_basis === 'SCORE_RANK');
-  const rankLabel = globalTopRank ? '全120通りの評価順' : fallbackRankLabel;
+  const rankLabel = jointRank ? '全120通りのモデル順位' : globalTopRank ? '全120通りの評価順' : fallbackRankLabel;
   const rows = sorted.map(row => ({...row, reasons: strings(row.reasons), reason: strings(row.reasons).slice(0, 2).join('。'),
     global_rank: validGlobalRanks ? row.global_rank : null, selection_basis: selectionBasis(row.selection_basis,plan.policy_revision),
-    ...(headBalanced ? {label: rankLabel} : plan.policy_revision && plan.policy_revision !== 'V8_RULE_BUY_1' ? {label:null} : {})}));
+    ...(headBalanced || jointRank ? {label: rankLabel} : plan.policy_revision && plan.policy_revision !== 'V8_RULE_BUY_1' ? {label:null} : {})}));
   const heads = headAllocationView(plan, tickets, rows);
   const suji = sujiFamiliesView(plan,tickets,rows);
-  const coverageCount = headBalanced && rows.every(row => row.selection_basis !== null)
+  const coverageCount = jointRank ? 0 : headBalanced && rows.every(row => row.selection_basis !== null)
     ? rows.filter(row => ['HEAD_COVERAGE','SUJI_COVERAGE'].includes(row.selection_basis)).length : null;
   const roles = (Array.isArray(plan.role_evidence) ? plan.role_evidence : []).filter(row => boat(row?.boat_number)
     && Object.hasOwn(ROLE_LABELS, row.role)).map(row => {
     const allocation = heads.head_allocation_basis === 'SAVED' ? heads.head_allocations.find(item => item.boat_number === row.boat_number) : null;
-    const label = empiricalRank && allocation ? '選抜した買い目の1着候補'
+    const jointSelected = jointRank && tickets.some(ticket=>Number(ticket[0])===row.boat_number);
+    const label = jointRank ? jointSelected ? '選抜した買い目の1着候補' : '2・3着を中心に比較'
+      : empiricalRank && allocation ? '選抜した買い目の1着候補'
       : headBalanced && allocation ? `${allocation.label}の1着候補`
       : headBalanced && row.role === 'INSIDE_AXIS' ? '内側の1着候補' : ROLE_LABELS[row.role];
     return {...row, label, reasons: strings(row.reasons),...roleQualificationView(row,plan.policy_revision),
@@ -159,7 +251,9 @@ export function finalSelectionView(forecast) {
       reverse_support: Array.isArray(row.reverse_support) ? row.reverse_support.filter(item => typeof item?.label === 'string') : []};
   });
   return {kind: 'SAVED', available: true, plan, tickets: [...tickets], ranked: rows, roles, count: tickets.length,
-    head_balanced: headBalanced, empirical_rank: empiricalRank, global_top_rank: globalTopRank,
+    head_balanced: headBalanced, empirical_rank: empiricalRank, joint_rank: jointRank, global_top_rank: globalTopRank,
+    probability_calibrated:jointRank&&plan.probability_calibrated===true,
+    probability_label:jointRank?(plan.probability_calibrated?'共同校正を確認済みのモデル順位':'未校正のモデル順位'):'未校正の比較評価',
     suji_policy:sujiPolicy, rank_label: rankLabel, coverage_count: coverageCount,
     head_coverage_count:coverageCount===null?null:rows.filter(row=>row.selection_basis==='HEAD_COVERAGE').length,
     suji_coverage_count:coverageCount===null?null:rows.filter(row=>row.selection_basis==='SUJI_COVERAGE').length,...heads,...suji};
@@ -219,7 +313,7 @@ export function finalSelectionDecision(forecast, race, now = Date.now(), {blocke
 }
 
 export function finalSelectionResultView(forecast, verification) {
-  const selection = finalSelectionView(forecast), result = verification?.final_selection_result;
+  const selection = basicFinalSelection(forecast), result = verification?.final_selection_result;
   const empty = status => ({status, available: false, result: null, hit: null, count: selection.count});
   if (!selection.available) return empty(['LEGACY', 'REPLAY', 'WAIT'].includes(selection.kind) ? 'NOT_RECORDED' : 'INVALID');
   if (!result) return empty('PENDING');
@@ -238,7 +332,7 @@ export function finalSelectionStats(forecasts = [], settlementMap = new Map(), {
   const rows = [...new Map(forecasts.filter(row => row?.stage === 'FINAL' && row.record_mode !== 'REPLAY' && row.id).map(row => [row.id, row])).values()];
   const summary = {saved: 0, pending: 0, excluded: 0, invalid: 0, legacy: 0, unselected: 0, n: 0, hits: 0, stake: 0, returns: 0};
   for (const forecast of rows) {
-    const selection = finalSelectionView(forecast);
+    const selection = basicFinalSelection(forecast);
     if (buyOnly && forecast.decision?.status !== 'BUY') continue;
     if (!selection.available) { summary[selection.kind === 'LEGACY' ? 'legacy' : ['WAIT', 'REPLAY'].includes(selection.kind) ? 'unselected' : 'invalid']++; continue; }
     if (buyOnly && (selection.plan.status !== 'BUY' || !sameTickets(forecast.decision.tickets, selection.tickets))) { summary.invalid++; continue; }

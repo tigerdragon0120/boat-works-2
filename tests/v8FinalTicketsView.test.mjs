@@ -4,6 +4,8 @@ import {readFileSync} from 'node:fs';
 import {finalSelectionView, finalSelectionOdds, finalSelectionDecision, finalSelectionResultView, finalSelectionStats} from '../src/components/liveV8/v8FinalTicketsView.js';
 import * as study from '../src/components/liveV8/v8StudyView.js';
 import {buildFinalTicketSelection} from '../base44/shared/v8FinalTickets.js';
+import {buildJointCalibration,applyJointCalibration} from '../base44/shared/v8JointCalibration.js';
+import {buildRaceForecast} from '../base44/shared/v8ForecastEngine.js';
 
 const NOW = Date.parse('2026-11-26T04:07:30Z');
 const race = {id: 'race-a', race_key: '2026-11-26_08_07', venue_code: '08', race_number: 7, race_date: '2026-11-26', deadline: '2026-11-26T04:11:00Z', status: 'scheduled'};
@@ -70,6 +72,139 @@ function sujiForecast() {
   ];
   return row;
 }
+
+function jointForecast({policy='V8_RULE_BUY_7_COURSE_MIXTURE',calibrated=false}={}) {
+  const row=forecast(6),revision=policy==='V8_RULE_BUY_6_JOINT_CONTEXT'?'V8_TRIFECTA_PROB_3_JOINT':'V8_TRIFECTA_PROB_4_JOINT';
+  const combinations=[];
+  for(let first=1;first<=6;first++)for(let second=1;second<=6;second++)for(let third=1;third<=6;third++){
+    if(new Set([first,second,third]).size!==3)continue;
+    combinations.push({ticket:`${first}-${second}-${third}`,probability:(first===3?80:first===2?35:first===1?10:5)+(7-second)*.1+(7-third)*.01});
+  }
+  const total=combinations.reduce((sum,item)=>sum+item.probability,0);
+  combinations.forEach(item=>{item.probability/=total;});
+  combinations.sort((a,b)=>b.probability-a.probability||a.ticket.localeCompare(b.ticket));
+  const head=Array.from({length:6},(_,index)=>({boat_number:index+1,
+    probability:combinations.filter(item=>Number(item.ticket[0])===index+1).reduce((sum,item)=>sum+item.probability,0)}));
+  let model={revision,feature_revision:'JOINT_UI_FIXTURE_1',status:'READY',stage:'FINAL',
+    head_temperature:7,role_temperature:10,active_boat_numbers:[1,2,3,4,5,6],
+    combinations,head,base_combinations:structuredClone(combinations),base_head:structuredClone(head),
+    probability_calibrated:false,calibration:'UNCALIBRATED',calibration_scope:null,score_type:'RESEARCH_CONDITIONAL_PROBABILITY'};
+  if(calibrated){
+    const iso=value=>new Date(value).toISOString();
+    const rows=Array.from({length:120},(_,index)=>{
+      const generated=Date.parse('2026-11-01T02:00:00Z')+Math.floor(index/12)*86400000+index%12*600000;
+      const deadline=generated+180000,finished=deadline+180000,date=iso(generated).slice(0,10);
+      const key=`${date}_01_${String(index%12+1).padStart(2,'0')}`;
+      return {race_key:key,race_date:date,venue_code:'01',stage:'FINAL',record_mode:'LIVE',forecast_id:'history-'+index,
+        forecast_key:key+'|FINAL',forecast_revision:'V8_FORECAST_14_COURSE_MIXTURE',built_at:iso(finished+7000),coverage:{has_result:true},
+        probability:{...structuredClone(model),source:'STORED'},
+        snapshot:{generated_at:iso(generated),input_as_of:iso(generated-1000),forecast_created_at:iso(generated+500),
+          deadline:iso(deadline),result_finished_at:iso(finished),fetched_at:iso(finished+1000),available_at:iso(finished+1000)},
+        result:{trifecta:model.combinations[0].ticket,payout:1000}};
+    });
+    const calibration=buildJointCalibration({rows,now:'2026-11-21T02:00:00Z',stage:'FINAL',modelRevision:revision});
+    assert.equal(calibration.status,'VALIDATED',JSON.stringify(calibration.reasons));
+    const applied=applyJointCalibration(model,calibration,{asOf:row.generated_at,stage:'FINAL',modelRevision:revision});
+    assert.equal(applied.ok,true,JSON.stringify(applied.reasons));model=applied.model;
+    row.provenance={calibration_key:calibration.calibration_key+'@'+calibration.version,calibration_status:'VALIDATED'};
+  }
+  row.probability_model=model;
+  const selected=model.combinations.slice(0,6),tickets=selected.map(item=>item.ticket),best=model.combinations[0].probability;
+  const odds=Object.fromEntries(tickets.map((ticket,index)=>[ticket,20+index]));
+  Object.assign(row.final_selection,{policy_revision:policy,probability_revision:revision,probability_calibrated:calibrated,
+    score_type:'JOINT_PROBABILITY_RANK_INDEX',candidate_count:120,ticket_count:6,tickets,odds,
+    policy:{ranking_basis:'JOINT_TRIFECTA_PROBABILITY',forced_head_slots:false,forced_suji_slots:false,min_tickets_per_head:0},
+    ranked_tickets:selected.map((item,index)=>({...item,rank:index+1,global_rank:index+1,
+      score:Math.round((100+7*Math.log(item.probability/best))*1000)/1000,
+      selection_basis:'SCORE_RANK',ranking_basis:'JOINT_TRIFECTA_PROBABILITY',reasons:['保存モデルの比較']})),
+    // Deliberately retain obsolete score-head metadata. It must never relabel
+    // the joint-model selection as an inside MAIN or reserved counter slot.
+    head_allocations:[{boat_number:1,kind:'MAIN',ticket_count:6,first_score:99}],
+    role_evidence:[{boat_number:1,role:'INSIDE_AXIS',reasons:[]},{boat_number:3,role:'WIN_CANDIDATE',reasons:[]}]});
+  row.decision.tickets=[...tickets];row.decision.odds={...odds};
+  return row;
+}
+
+for(const policy of ['V8_RULE_BUY_6_JOINT_CONTEXT','V8_RULE_BUY_7_COURSE_MIXTURE']){
+  test(`${policy} verifies full-model rank while keeping uncalibrated wording and ticket-derived heads`,()=>{
+    const row=jointForecast({policy}),before=structuredClone(row),view=finalSelectionView(row);
+    assert.equal(view.available,true);assert.equal(view.joint_rank,true);assert.equal(view.global_top_rank,true);
+    assert.equal(view.rank_label,'全120通りのモデル順位');assert.equal(view.probability_calibrated,false);
+    assert.equal(view.probability_label,'未校正のモデル順位');assert.equal(view.head_balanced,false);
+    assert.equal(view.coverage_count,0);assert.equal(view.suji_coverage_count,0);assert.deepEqual(view.suji_families,[]);
+    assert.equal(view.head_allocation_basis,'TICKETS');assert.equal(view.head_allocation_status,'DERIVED');
+    assert.deepEqual(view.head_allocations.map(head=>head.summary),['3号艇頭 6点']);
+    assert.ok(view.head_allocations.every(head=>head.kind===null&&head.first_score===null&&head.reason===null));
+    assert.equal(view.roles.find(role=>role.boat_number===1).label,'2・3着を中心に比較');
+    assert.equal(view.roles.find(role=>role.boat_number===3).label,'選抜した買い目の1着候補');
+    assert.ok(view.ranked.every(item=>item.label==='全120通りのモデル順位'&&item.selection_basis==='SCORE_RANK'));
+    assert.deepEqual(row,before);
+  });
+  test(`${policy} accepts a genuinely applied joint calibration with matching saved evidence`,()=>{
+    const row=jointForecast({policy,calibrated:true}),view=finalSelectionView(row);
+    assert.equal(view.available,true);assert.equal(view.probability_calibrated,true);
+    assert.equal(view.probability_label,'共同校正を確認済みのモデル順位');
+    assert.equal(finalSelectionDecision(row,race,NOW).key,'BUY');
+  });
+}
+
+test('joint policy metadata alone cannot authenticate an absent, incomplete or inconsistent model rank',()=>{
+  const changes=[row=>{delete row.probability_model;},row=>{row.probability_model.combinations.pop();},
+    row=>{row.probability_model.combinations[0].ticket=row.probability_model.combinations[1].ticket;},
+    row=>{row.probability_model.head[0].probability+=.01;},row=>{row.probability_model.stage='PRE';},
+    row=>{row.final_selection.probability_revision='V8_TRIFECTA_PROB_999_FAKE';},
+    row=>{row.final_selection.ranked_tickets[0].probability+=.001;},row=>{row.final_selection.ranked_tickets[0].score-=1;},
+    row=>{row.final_selection.ranked_tickets[0].global_rank=20;},row=>{row.final_selection.candidate_count=119;},
+    row=>{row.final_selection.ranked_tickets[0].selection_basis='HEAD_COVERAGE';},
+    row=>{row.final_selection.policy.forced_head_slots=true;},row=>{row.final_selection.probability_calibrated=true;}];
+  for(const change of changes){const row=jointForecast();change(row);assert.equal(finalSelectionView(row).kind,'INVALID',String(change));}
+});
+test('calibration flags, mismatched identities and an untransformed raw model are never accepted as calibrated',()=>{
+  const valid=jointForecast({calibrated:true});
+  const changes=[row=>{delete row.probability_model.calibration_model;},row=>{row.probability_model.calibration_scope='HEAD';},
+    row=>{row.probability_model.calibration_check.ok=false;},row=>{row.probability_model.calibration_check.reasons=['FAILED'];},
+    row=>{row.probability_model.calibration_model.stage='PRE';},row=>{row.probability_model.calibration_model.feature_revision='OTHER';},
+    row=>{row.probability_model.calibration_model.parameter.head_scale=.8;},row=>{row.provenance.calibration_key+='wrong';},
+    row=>{row.probability_model.calibration_model.available_at='2026-11-27T00:00:00Z';},
+    row=>{row.probability_model.base_combinations[0].probability+=.001;row.probability_model.base_combinations[1].probability-=.001;},
+    row=>{row.probability_model.base_combinations=structuredClone(row.probability_model.combinations);row.probability_model.base_head=structuredClone(row.probability_model.head);}];
+  for(const change of changes){const row=structuredClone(valid);change(row);assert.equal(finalSelectionView(row).kind,'INVALID',String(change));}
+});
+test('projected joint forecasts still verify saved money and first-BUY results without authenticating probabilities',()=>{
+  const full=jointForecast({calibrated:true}),receipt=settlement(full),row=structuredClone(full);
+  delete row.probability_model;delete row.provenance;
+  row.final_selection.ranked_tickets=row.final_selection.ranked_tickets.map(({rank,ticket,score})=>({rank,ticket,score}));
+  assert.equal(finalSelectionView(row).kind,'INVALID');
+  assert.equal(finalSelectionResultView(row,receipt).status,'SETTLED');
+  assert.deepEqual(finalSelectionStats([row],new Map([[row.id,receipt]])),
+    {saved:1,pending:0,excluded:0,invalid:0,legacy:0,unselected:0,n:1,hits:1,stake:600,returns:2800});
+  assert.equal(finalSelectionStats([row],new Map([[row.id,receipt]]),{buyOnly:true}).n,1);
+  for(const change of [value=>{value.final_selection_result.source_forecast_id='other';},
+    value=>{value.final_selection_result.tickets.reverse();},value=>{value.final_selection_result.unit_stake=200;},
+    value=>{value.final_selection_result.stake=700;}]){
+    const invalid=structuredClone(receipt);change(invalid);assert.equal(finalSelectionResultView(row,invalid).status,'INVALID');
+  }
+});
+
+test('the actual V14 engine output passes the strict model-ranking UI boundary',()=>{
+  const source=Array.from({length:6},(_,index)=>({id:'entry-'+index,race_id:race.id,race_key:race.race_key,
+    race_date:race.race_date,boat_number:index+1,registration_number:String(4501+index),player_name:'試験選手'+index,
+    player_class:index===2?'A1':'B1',national_win_rate:6-index*.1,national_2rate:40-index,
+    local_win_rate:6,avg_st:.14+index*.01,motor_f2_rate:40,section_finishes:'2-3-2',
+    updated_date:'2026-11-26T02:00:00Z'}));
+  const observedRace={...race,updated_date:'2026-11-26T02:00:00Z'};
+  const before=buildRaceForecast({race:observedRace,entries:source,stage:'PRE',now:'2026-11-26T03:00:00Z'});
+  assert.equal(before.ok,true,before.reason);
+  const baseline={...before.record,id:'pre-for-ui',created_date:'2026-11-26T03:00:00.100Z'};
+  const entries=source.map((row,index)=>({...row,exhibition_course:index+1,exhibition_st:.12+index*.01,
+    exhibition_time:6.7+index*.01,updated_date:'2026-11-26T04:05:00Z'}));
+  const output=buildRaceForecast({race:observedRace,entries,baseline,stage:'FINAL',now:'2026-11-26T04:07:08Z'});
+  assert.equal(output.ok,true,output.reason);
+  const view=finalSelectionView(output.record);
+  assert.equal(view.available,true,JSON.stringify({selection:output.record.final_selection,model:output.record.probability_model}));
+  assert.equal(view.rank_label,'全120通りのモデル順位');assert.equal(view.probability_calibrated,false);
+  assert.deepEqual(view.tickets,output.record.probability_model.combinations.slice(0,view.count).map(row=>row.ticket));
+});
 
 test('the saved 6–12 ticket order, role and reasons survive without research-ticket fallback or mutation',()=>{
   for(const count of [6,8,12]) {
@@ -242,6 +377,9 @@ test('legacy scenario output renders all saved head allocations without rewritin
   const scenarios=boats.map((row,index)=>({key:`${row.boat_number}_${index===0?'ESCAPE':'MAKURI'}`,
     leader:row.boat_number,method:index===0?'ESCAPE':'MAKURI',score:[80,30,78,74,25,20][index],beneficiaries:[]}));
   const selection=buildFinalTicketSelection({boats,scenarios,venueEvidence:{status:'UNAVAILABLE'},stage:'FINAL',exhibitionComplete:true});
+  // The builder now stamps the current policy. This fixture exercises the
+  // historical head-coverage output, before joint probability ranking existed.
+  selection.policy_revision='V8_RULE_BUY_2';
   const row={...forecast(),boats,final_selection:selection},before=structuredClone(row),view=finalSelectionView(row);
   assert.equal(view.available,true);assert.equal(view.head_allocation_status,'VALID');assert.equal(view.head_allocations.length,3);
   assert.equal(view.coverage_count,selection.ranked_tickets.filter(ticket=>['HEAD_COVERAGE','SUJI_COVERAGE'].includes(ticket.selection_basis)).length);
@@ -282,6 +420,7 @@ test('empirical policy5 preserves globally ranked tickets through the UI without
     .map(method=>({key:boat.boat_number+'_'+method,leader:boat.boat_number,method,
       score:[80,30,78,74,25,20][index],beneficiaries:[],empirical_evidence:{revision:'V8_EMPIRICAL_SCENARIOS_1'}})));
   const selection=buildFinalTicketSelection({boats,scenarios,venueEvidence:{status:'UNAVAILABLE'},stage:'FINAL',exhibitionComplete:true});
+  selection.policy_revision='V8_RULE_BUY_5_EMPIRICAL';
   const before=structuredClone(selection),view=finalSelectionView({stage:'FINAL',boats,final_selection:selection});
   assert.equal(view.available,true);assert.equal(selection.policy_revision,'V8_RULE_BUY_5_EMPIRICAL');
   assert.equal(view.empirical_rank,true);assert.equal(view.global_top_rank,true);

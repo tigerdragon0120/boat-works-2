@@ -9,7 +9,8 @@ export default async function(req:Request):Promise<Response>{
   try{user=await client.auth.me()}catch{}
   if(user?.role!=='admin')return Response.json({ok:false,error:'Forbidden'},{status:403});
   const body=await req.json().catch(()=>({}));
-  const summary:any=await runV8LiveGeneration(client,{race_date:body?.race_date,race_keys:body?.race_keys});
+  const summary:any=await runV8LiveGeneration(client,{race_date:body?.race_date,race_keys:body?.race_keys,
+    generation_origin:'SCHEDULED_HTTP'});
   // Workflow errors truncate the response text. Keep the outcome and its
   // classified cause before the potentially large per-race diagnostics.
   const {ok,result_status,error,work_result_status,worker_completed,status_persisted,status_failure,next_retry_policy,fatal,...details}=summary;

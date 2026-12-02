@@ -34,6 +34,11 @@
       "type": "object",
       "description": "場・選手・展示から選抜した6〜12点と固定順位、1着/連下の配置理由、BUY条件。シナリオ別買い目と研究8点とは別に検証する。"
     },
+    "head_alternatives": {
+      "type": "object",
+      "additionalProperties": true,
+      "description": "予想時点の全120通りから6艇それぞれの上位候補と全体順位、採用・見送り理由、選抜内外のモデル比重、確認済みの保存オッズを固定保存。比較自体は買い目やBUYを変更しない。未校正比重と実測確率を区別する。"
+    },
     "recent_lane_evidence": {
       "type": "object",
       "description": "予想時点で固定したBOATCAST枠番過去10走。着順・進入・勝率点・平均ST・ST順位、取得元、使用可否、艇評価への補正を保存する。"

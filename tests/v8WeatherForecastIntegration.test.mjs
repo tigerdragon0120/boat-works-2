@@ -48,7 +48,7 @@ function final(extra = {}) {
 }
 const scenarioScores = record => Object.fromEntries(record.scenarios.map(row => [row.key, row.score]));
 
-test('complete FINAL applies historical condition differences to scenarios, ranked tickets and final selection', () => {
+test('complete FINAL propagates historical weather differences once into joint head and ticket probabilities', () => {
   const without = final({weather: null}), withWeather = final();
   assert.equal(withWeather.weather_evidence.status, 'READY');
   assert.equal(withWeather.weather_evidence.applied, true);
@@ -65,15 +65,47 @@ test('complete FINAL applies historical condition differences to scenarios, rank
   const afterInside = withWeather.final_selection.role_evidence.find(row => row.boat_number === 1);
   const beforeAttack = without.final_selection.role_evidence.find(row => row.boat_number === 3);
   const afterAttack = withWeather.final_selection.role_evidence.find(row => row.boat_number === 3);
-  // The final selector has its own course-first prior. Weather must survive
-  // that recomputation and be applied once, not disappear or get mixed twice.
+  // The scenario evidence keeps the measured weather step. The joint model
+  // mixes all methods and must propagate that step once into head odds.
   assert.equal(afterInside.first_score, beforeInside.first_score - 10);
   assert.ok(afterAttack.first_score > beforeAttack.first_score);
-  assert.notDeepEqual(withWeather.final_selection.ranked_tickets.map(row => [row.ticket, row.score]),
-    without.final_selection.ranked_tickets.map(row => [row.ticket, row.score]));
-  assert.notDeepEqual(withWeather.final_selection.tickets, without.final_selection.tickets);
+  const beforeModel = without.probability_model, afterModel = withWeather.probability_model;
+  assert.equal(beforeModel.status, 'READY'); assert.equal(afterModel.status, 'READY');
+  assert.equal(beforeModel.probability_calibrated, false);
+  assert.equal(afterModel.probability_calibrated, false);
+  assert.equal(afterModel.head_temperature, beforeModel.head_temperature);
+  const beforeHeads = new Map(beforeModel.head.map(row => [row.boat_number, row.probability]));
+  const afterHeads = new Map(afterModel.head.map(row => [row.boat_number, row.probability]));
+  const expectedMass = afterModel.head.map(head => {
+    const methods = withWeather.scenarios.filter(row => row.leader === head.boat_number);
+    const shares = methods.map(row => row.empirical_evidence.method_share);
+    const total = shares.reduce((sum, value) => sum + value, 0);
+    const weightedWeather = methods.reduce((sum, row, index) => sum
+      + shares[index] / total * row.weather_evidence.score_adjustment, 0);
+    return {number: head.boat_number,
+      weight: beforeHeads.get(head.boat_number) * Math.exp(weightedWeather / afterModel.head_temperature)};
+  });
+  const denominator = expectedMass.reduce((sum, row) => sum + row.weight, 0);
+  for (const row of expectedMass) {
+    assert.ok(Math.abs(afterHeads.get(row.number) - row.weight / denominator) < 1e-10,
+      `weather reaches head ${row.number} exactly once`);
+  }
+  assert.ok(afterHeads.get(1) < beforeHeads.get(1));
+  assert.ok(afterHeads.get(3) > beforeHeads.get(3));
+  const beforeTickets = new Map(beforeModel.combinations.map(row => [row.ticket, row.probability]));
+  const afterTickets = new Map(afterModel.combinations.map(row => [row.ticket, row.probability]));
+  assert.equal(afterTickets.size, 120);
+  for (const [ticket, probability] of afterTickets) {
+    const number = Number(ticket[0]);
+    const expected = beforeTickets.get(ticket) * afterHeads.get(number) / beforeHeads.get(number);
+    assert.ok(Math.abs(probability - expected) < 1e-10, `weather is not reapplied to followers of ${ticket}`);
+  }
+  // A common head multiplier can change absolute probabilities while leaving
+  // the relative rank indices and selected ticket order unchanged.
+  for (const row of withWeather.final_selection.ranked_tickets) {
+    assert.ok(Math.abs(row.probability - afterTickets.get(row.ticket)) < 1e-10);
+  }
   assert.ok(withWeather.final_selection.tickets.length >= 6 && withWeather.final_selection.tickets.length <= 12);
-  assert.ok(withWeather.final_selection.tickets.some(ticket => ticket.startsWith('3-')));
   assert.deepEqual(withWeather.decision.tickets, withWeather.final_selection.tickets);
   const explanation = withWeather.comparison.weather_changes.find(row => row.scenario_id === '1_ESCAPE');
   assert.equal(explanation.weather_adjustment, -10);
