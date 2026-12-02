@@ -12,14 +12,17 @@ export async function runV8VerifyForecasts(client    ,options    ={}){
   if(!dates.length||dates.length>7||dates.some(day=>!dateValid(day)||day>jstDate()))throw new Error('INVALID_DATES');
   const budgetMs=Math.max(1000,Math.min(80000,Number(options.budgetMs)||70000)),budget=started+budgetMs;
   const maxCreated=Math.max(1,Math.min(400,Math.floor(Number(options.max_created)||200)));
+  // Stop loading new inputs early enough to append the verified batch.
+  const writeReserveMs=Math.min(10000,Math.max(250,Math.floor(budgetMs/4)));
+  const inputBudget=budget-writeReserveMs;
   const summary    ={ok:true,created:0,live:0,replay:0,excluded:0,held:0,existing:0,errors:0,reasons:{}};let lock    =null;
   const hold=(reason       )=>{summary.held++;summary.reasons[reason]=(summary.reasons[reason]||0)+1;};
   try{
     lock=await acquireLock(client,'V8_FORECAST_VERIFY','v8VerifyForecasts',120000);
     if(!lock)return {...summary,skipped:'locked'};
-    const readBudget=budget;
+    const readBudget=inputBudget;
     // Read the complete identity index without loading large frozen model inputs.
-    const forecastFields=['id','forecast_key','race_id','race_key','race_date','stage','record_mode','deadline','generated_at','created_date','input_as_of','exhibition_complete','research_tickets','decision.status','comparison.baseline_id','provenance.result_excluded','provenance.reconstruction','provenance.input_fields_whitelisted'];
+    const forecastFields=['id','forecast_key','race_id','race_key','race_date','stage','record_mode','deadline','generated_at','created_date','input_as_of','exhibition_complete','research_tickets','decision','comparison','provenance'];
     const readLedgers=days=>Promise.all([
       readV8Rows(sr.V8RaceForecast,{race_date:{$in:days}},{budget:readBudget,maxPages:140,fields:forecastFields}),
       readV8Rows(sr.V8ExternalPrediction,{race_date:{$in:days}},{budget:readBudget,maxPages:40}),
@@ -55,14 +58,14 @@ export async function runV8VerifyForecasts(client    ,options    ={}){
     const groups=groupBy(waiting,item=>item.row.race_id),raceIds=[...groups.keys()],keys=new Set(existing.map(row=>row.verification_key));
     if(!raceIds.length)return {...summary,remaining_sources:0,dates_skipped:skipped,completed_at:new Date().toISOString()};
     // Batched reads keep a full day's replay from making three list calls per race.
-    const raceBudget=Math.min(budget,Date.now()+30000);
+    const raceBudget=Math.min(inputBudget,Date.now()+30000);
     const [races,allResults,allProof]=await Promise.all([
       readV8Rows(sr.Race,{id:{$in:raceIds}},{budget:raceBudget,maxPages:20}),
       readV8Rows(sr.RaceResult,{race_id:{$in:raceIds}},{budget:raceBudget,maxPages:30}),
       readV8Rows(sr.ResultProvenance,{race_id:{$in:raceIds},evidence_type:'LIVE'},{budget:raceBudget,maxPages:40})
     ]);
     const raceById=groupBy(races,'id'),resultsByRace=groupBy(allResults,'race_id'),proofByRace=groupBy(allProof,'race_id');
-    const prepared=[], candidates=[];
+    const candidates=[];
     for(const [raceId,items] of groups){
       if(Date.now()>=budget-1000)break;
       const matched=raceById.get(raceId)||[],race=matched[0],results=resultsByRace.get(raceId)||[],proof=proofByRace.get(raceId)||[];
@@ -78,14 +81,20 @@ export async function runV8VerifyForecasts(client    ,options    ={}){
       for(const item of items)candidates.push({item,race,results,proof:evidence[0]});
     }
     candidates.sort((a,b)=>Number(firstBuyIds.has(b.item.row.id))-Number(firstBuyIds.has(a.item.row.id))||String(b.item.row.race_date).localeCompare(String(a.item.row.race_date)));
-    // Fetch frozen inputs only for a small group of eligible sources at a time.
-    for(let offset=0;offset<candidates.length&&prepared.length<maxCreated&&Date.now()<budget-5000;offset+=12){
-      const batch=candidates.slice(offset,offset+12);
+    // Append each verified batch before reading the next one. A later read
+    // failure must not discard earlier settlements or retain all frozen inputs.
+    let stopped=false;
+    const fail=(reason)=>{summary.errors++;summary.reasons[reason]=(summary.reasons[reason]||0)+1;};
+    for(let offset=0;offset<candidates.length&&summary.created<maxCreated&&!stopped;){
+      if(Date.now()>=inputBudget){summary.budget_exhausted=true;break;}
+      const batch=candidates.slice(offset,offset+Math.min(12,maxCreated-summary.created));
+      offset+=batch.length;
       const ids=batch.filter(x=>x.item.kind!=='EXTERNAL').map(x=>x.item.row.id);
-      const full=ids.length?await readV8Rows(sr.V8RaceForecast,{id:{$in:ids}},{budget,maxPages:2}):[];
-      const fullById=groupBy(full,'id');
+      let full;
+      try{full=ids.length?await readV8Rows(sr.V8RaceForecast,{id:{$in:ids}},{budget:inputBudget,maxPages:2}):[];}
+      catch{fail('SOURCE_READ_INCOMPLETE');break;}
+      const fullById=groupBy(full,'id'),prepared=[];
       for(const {item:stub,race,results,proof} of batch){
-        if(prepared.length>=maxCreated)break;
         const matches=fullById.get(stub.row.id)||[];
         const row=stub.kind==='EXTERNAL'?stub.row:matches.length===1?matches[0]:null;
         if(!row||row.forecast_key!==stub.row.forecast_key||row.race_id!==stub.row.race_id||row.generated_at!==stub.row.generated_at||row.created_date!==stub.row.created_date){hold('SOURCE_CHANGED_OR_MISSING');continue;}
@@ -102,13 +111,16 @@ export async function runV8VerifyForecasts(client    ,options    ={}){
         output.record.provenance={...output.record.provenance,result_details_complete:true,result_details_revision:'V8_RESULT_DETAILS_1'};
         prepared.push(output.record);
       }
-    }
-    if(prepared.length){
-      // Recheck the batch immediately before appending. Duplicate readers fail closed.
-      const recent=await readV8Rows(sr.V8ForecastVerification,{verification_key:{$in:prepared.map(row=>row.verification_key)}},{budget,maxPages:5});
+      if(!prepared.length)continue;
+      // Recheck this batch immediately before appending. An incomplete duplicate
+      // read fails closed, while receipts saved in earlier batches remain valid.
+      let recent;
+      try{recent=await readV8Rows(sr.V8ForecastVerification,{verification_key:{$in:prepared.map(row=>row.verification_key)}},
+        {budget:budget-Math.min(5000,writeReserveMs/2),maxPages:2,fields:['id','verification_key']});}
+      catch{fail('DUPLICATE_CHECK_INCOMPLETE');break;}
       for(const row of recent)keys.add(row.verification_key);
       for(const record of prepared){
-        if(Date.now()>=budget)break;
+        if(Date.now()>=budget){summary.budget_exhausted=true;stopped=true;break;}
         if(keys.has(record.verification_key)){summary.existing++;continue;}
         try{
           const saved=await sr.V8ForecastVerification.create(record);
@@ -116,11 +128,9 @@ export async function runV8VerifyForecasts(client    ,options    ={}){
           keys.add(record.verification_key);summary.created++;summary[record.source_kind==='REPLAY'?'replay':'live']++;
           if(record.status==='EXCLUDED_REFUND')summary.excluded++;
         }catch(error){
-          summary.errors++;
           const rateLimited=Number(error?.response?.status||error?.status)===429||/rate.?limit|too many requests/i.test(String(error?.message||''));
-          const reason=rateLimited?'SAVE_RATE_LIMIT':'VERIFICATION_SAVE_FAILED';
-          summary.reasons[reason]=(summary.reasons[reason]||0)+1;
-          if(rateLimited)break;
+          fail(rateLimited?'SAVE_RATE_LIMIT':'VERIFICATION_SAVE_FAILED');
+          if(rateLimited){stopped=true;break;}
         }
       }
     }

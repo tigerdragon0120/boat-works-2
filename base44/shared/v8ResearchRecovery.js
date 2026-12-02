@@ -1,6 +1,6 @@
 // Recover observable official inputs after a race closes. Prediction generation is separate.
 import {fetchHtml,parseBeforeInfo,parseResult,buildUrl} from './boatraceOfficialParser.js';
-import {readV8Rows,groupBy} from './v8Repository.js';
+import {dateValid,readV8Rows,groupBy} from './v8Repository.js';
 import {utcMs} from './v7FeatureObservation.js';
 import {isSavedExhibitionComplete} from './liveInputPriority.js';
 import {buildProvenanceDoc,isValidTrifecta} from './resultProvenance.js';
@@ -25,40 +25,69 @@ const sourceUnavailable=(reason,response)=>{
 const recoveryFailure=(race,phase,error)=>({race_key:race.race_key,phase,reason:safeError(error),
   ...(Object.prototype.hasOwnProperty.call(error||{},'source_http_status')
     ?{source_http_status:error.source_http_status,source_error:error.source_error}:{})});
+const recoveryIds=(value,name)=>{
+  if(value==null)return null;
+  if(!Array.isArray(value)||value.length>200||value.some(id=>typeof id!=='string'||!id.trim()||id!==id.trim()))
+    throw new Error('INVALID_RECOVERY_'+name);
+  return [...new Set(value)];
+};
+const recoveryCursor=value=>Number.isFinite(Number(value))?Math.max(0,Math.floor(Number(value))):0;
+const rotate=(rows,cursor)=>rows.length?[...rows.slice(cursor%rows.length),...rows.slice(0,cursor%rows.length)]:[];
 
-export function selectResearchRecoveryWork({races,entriesByRace,resultsByRace,proofByRace,now=Date.now(),cursor=0,maxRaces=6}){
+export function selectResearchRecoveryWork({races,entriesByRace,resultsByRace,proofByRace,now=Date.now(),cursor=0,maxRaces=6,resultsOnly=false,priorityRaceIds=[]}){
   const candidates=[];
   for(const race of races){
     const deadline=utcMs(race.deadline);
     if(deadline==null||deadline>now||race.status==='cancelled')continue;
     const entries=entriesByRace.get(race.id)||[],results=resultsByRace.get(race.id)||[],proof=proofByRace.get(race.id)||[];
-    const exhibition=!isSavedExhibitionComplete(entries,race.scratched_boats||[]);
+    const exhibition=!resultsOnly&&!isSavedExhibitionComplete(entries,race.scratched_boats||[]);
     const result=now>=deadline+300000&&!results.some(r=>finalResult(r)&&hasProof(r,proof)&&hasCompleteResultDetails(r,race));
     if(exhibition||result)candidates.push({race,exhibition,result});
   }
   candidates.sort((a,b)=>(utcMs(a.race.deadline)||0)-(utcMs(b.race.deadline)||0)||String(a.race.id).localeCompare(String(b.race.id)));
   if(!candidates.length)return {work:[],nextCursor:0,total:0};
-  const start=Math.max(0,Number(cursor)||0)%candidates.length;
-  const rotated=[...candidates.slice(start),...candidates.slice(0,start)];
-  const work=rotated.slice(0,Math.max(1,Math.min(48,maxRaces)));
+  const start=recoveryCursor(cursor)%candidates.length,priority=new Set(priorityRaceIds);
+  // A carried cursor must not put ordinary recovery ahead of a pending BUY.
+  // Rotate within each bucket so repeated source failures cannot monopolize it.
+  const rotated=priority.size
+    ?[...rotate(candidates.filter(item=>priority.has(item.race.id)),start),...rotate(candidates.filter(item=>!priority.has(item.race.id)),start)]
+    :rotate(candidates,start);
+  const limit=Number.isFinite(Number(maxRaces))?Math.max(1,Math.min(48,Math.floor(Number(maxRaces)))):6;
+  const work=rotated.slice(0,limit);
   return {work,nextCursor:(start+work.length)%candidates.length,total:candidates.length};
 }
 
-export async function recoverRaceResearchInputs(client,{date,budgetMs=18000,max_races=6,cursor=0}={}){
-  const sr=client.asServiceRole.entities,started=Date.now(),budget=started+Math.max(1000,Math.min(45000,budgetMs));
-  const summary={date,exhibition_saved:0,result_saved:0,attempted:0,pending:0,next_cursor:cursor,failures:[]};
-  const races=await readV8Rows(sr.Race,{race_date:date},{budget,maxPages:4});
-  const duplicateKeys=[...groupBy(races,'race_key').values()].filter(group=>group.length>1);
+export async function recoverRaceResearchInputs(client,{date,budgetMs=18000,max_races=6,cursor=0,results_only=false,race_ids,priority_race_ids}={}){
+  if(!dateValid(date))throw new Error('INVALID_RESEARCH_DATE');
+  if(typeof results_only!=='boolean')throw new Error('INVALID_RECOVERY_MODE');
+  const targetIds=recoveryIds(race_ids,'RACE_IDS'),priorityIds=recoveryIds(priority_race_ids,'PRIORITY_RACE_IDS')||[];
+  const sr=client.asServiceRole.entities,started=Date.now();
+  const duration=Number.isFinite(Number(budgetMs))?Math.max(1000,Math.min(45000,Number(budgetMs))):18000,budget=started+duration;
+  const summary={date,results_only,exhibition_saved:0,result_saved:0,attempted:0,pending:0,remaining_pending:0,errors:0,
+    next_cursor:recoveryCursor(cursor),budget_exhausted:false,failures:[]};
+  const finish=()=>({...summary,errors:summary.failures.length,duration_ms:Date.now()-started});
+  // An explicitly empty target set is a no-op, never a request for the whole day.
+  if(targetIds&&targetIds.length===0)return finish();
+  const races=await readV8Rows(sr.Race,{race_date:date,...(targetIds?{id:{$in:targetIds}}:{})},{budget,maxPages:4});
+  if(races.some(race=>race.race_date!==date||(targetIds&&!targetIds.includes(race.id))))throw new Error('RECOVERY_SCOPE_MISMATCH');
+  // Restricting by ID must not hide a second physical row for the same race key.
+  const identityRows=targetIds&&races.length?await readV8Rows(sr.Race,
+    {race_date:date,race_key:{$in:races.map(race=>race.race_key)}},{budget,maxPages:4,fields:['id','race_key','race_date']}):races;
+  if(targetIds)for(const id of targetIds)if(!races.some(race=>race.id===id))
+    summary.failures.push({race_id:id,phase:'IDENTITY',reason:'TARGET_RACE_NOT_FOUND_FOR_DATE'});
+  const duplicateKeys=[...groupBy(identityRows,'race_key').values()].filter(group=>group.length>1);
   if(duplicateKeys.length)throw new Error('AMBIGUOUS_RACE_KEYS');
+  if(races.some(race=>!race.race_key||!identityRows.some(row=>row.id===race.id&&row.race_key===race.race_key)))throw new Error('RACE_IDENTITY_CHANGED');
   const ids=races.map(r=>r.id);
-  if(!ids.length)return summary;
+  if(!ids.length)return finish();
   const [entries,results,proof]=await Promise.all([
-    readV8Rows(sr.RaceEntry,{race_id:{$in:ids}},{budget,maxPages:15}),
+    results_only?Promise.resolve([]):readV8Rows(sr.RaceEntry,{race_id:{$in:ids}},{budget,maxPages:15}),
     readV8Rows(sr.RaceResult,{race_id:{$in:ids}},{budget,maxPages:6}),
     readV8Rows(sr.ResultProvenance,{race_id:{$in:ids}},{budget,maxPages:8})
   ]);
   const entriesByRace=groupBy(entries,'race_id'),resultsByRace=groupBy(results,'race_id'),proofByRace=groupBy(proof,'race_id');
-  const chosen=selectResearchRecoveryWork({races,entriesByRace,resultsByRace,proofByRace,cursor,maxRaces:max_races});
+  const chosen=selectResearchRecoveryWork({races,entriesByRace,resultsByRace,proofByRace,cursor,maxRaces:max_races,
+    resultsOnly:results_only,priorityRaceIds:priorityIds});
   summary.pending=chosen.total;
   let processed=0;
   for(const work of chosen.work){
@@ -104,7 +133,12 @@ export async function recoverRaceResearchInputs(client,{date,budgetMs=18000,max_
         const fetchedAt=new Date().toISOString(),parsed=parseResult(response.html,date,race.venue_code,race.venue_name);
         const input=parsed.data?.venues?.[0]?.results?.[0];
         if(!parsed.ok||!isValidTrifecta(input?.result_trifecta)||!(Number(input.payout)>0))throw new Error('RESULT_NOT_PUBLISHED_OR_PARSE_FAILED');
-        const known=(resultsByRace.get(race.id)||[]).find(row=>finalResult(row)&&row.source==='LOCAL');
+        const cachedResults=resultsByRace.get(race.id)||[];
+        // A LOCAL row is not permission to ignore a conflicting final result
+        // already observed in the complete race ledger (for example TXT).
+        if(cachedResults.filter(finalResult).some(row=>row.result_trifecta!==input.result_trifecta||Number(row.payout)!==Number(input.payout)))
+          throw new Error('OFFICIAL_RESULT_CONFLICT');
+        const known=cachedResults.find(row=>finalResult(row)&&row.source==='LOCAL');
         const fresh=known?[await sr.RaceResult.get(known.id)]:await readV8Rows(sr.RaceResult,{race_id:race.id},{budget,maxPages:2});
         const existingFinal=fresh.filter(finalResult);
         if(existingFinal.some(row=>row.result_trifecta!==input.result_trifecta||Number(row.payout)!==Number(input.payout)))throw new Error('OFFICIAL_RESULT_CONFLICT');
@@ -129,12 +163,17 @@ export async function recoverRaceResearchInputs(client,{date,budgetMs=18000,max_
           if(!document)throw new Error('RESULT_PROVENANCE_INVALID');
           const saved=await sr.ResultProvenance.create(document);
           if(!saved?.id)throw new Error('RESULT_PROVENANCE_WRITE_NOT_CONFIRMED');
+          existingProof.push(saved);
         }
+        resultsByRace.set(race.id,[...(resultsByRace.get(race.id)||[]).filter(row=>row.id!==result.id),result]);
+        proofByRace.set(race.id,existingProof);
         if(race.status!=='finished')await sr.Race.update(race.id,{status:'finished'});
         summary.result_saved++;
       }catch(error){summary.failures.push(recoveryFailure(race,'RESULT',error));}
     }
   }
-  summary.next_cursor=chosen.total?(Math.max(0,Number(cursor)||0)+processed)%chosen.total:0;
-  return {...summary,duration_ms:Date.now()-started};
+  summary.next_cursor=chosen.total?(recoveryCursor(cursor)+processed)%chosen.total:0;
+  summary.remaining_pending=selectResearchRecoveryWork({races,entriesByRace,resultsByRace,proofByRace,resultsOnly:results_only}).total;
+  summary.budget_exhausted=Date.now()>=budget-1000&&summary.remaining_pending>0;
+  return finish();
 }

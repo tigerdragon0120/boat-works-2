@@ -68,7 +68,9 @@ const matches=(row,query)=>Object.entries(query).every(([key,value])=>value&&typ
 const makeProvider=()=>{
   const data={Race:[race],RaceResult:[result],ResultProvenance:[proof],V8RaceForecast:[forecast(),forecast('FINAL')],V8ExternalPrediction:[],V8ForecastVerification:[]},calls=[];
   const entities=Object.fromEntries(Object.entries(data).map(([name,rows])=>[name,{
-    async filter(query,options){calls.push({name,query});assert.equal(typeof options,'object');return {items:rows.filter(row=>matches(row,query)),has_more:false};},
+    async filter(query,options){calls.push({name,query,options});assert.equal(typeof options,'object');
+      const found=rows.filter(row=>matches(row,query));
+      return {items:options.fields?found.map(row=>Object.fromEntries(options.fields.filter(key=>Object.hasOwn(row,key)).map(key=>[key,row[key]]))):found,has_more:false};},
     async create(input){const row={...input,id:name+'-'+rows.length,created_date:new Date().toISOString()};rows.push(row);return row;}
   }]));
   const client={auth:{me:async()=>({role:'admin'})},asServiceRole:{entities}};
@@ -212,4 +214,71 @@ test('both models record leader, winning method and top candidate agreement',()=
   assert.equal(miss.record.model_agreement.current_top6_hit,false);
   assert.equal(miss.record.model_agreement.improved_top12_hit,false);
   assert.equal(settle(forecast('FINAL')).record.model_agreement,undefined);
+});
+
+// The provider above deliberately projects only named top-level fields, matching
+// the production response that drops dotted paths such as decision.status.
+const populateLiveRaces=(env,count)=>{
+  for(const key of ['Race','RaceResult','ResultProvenance','V8RaceForecast'])env.data[key].splice(0);
+  for(let i=0;i<count;i++){
+    const venue=String(i+1).padStart(2,'0'),key=`${race.race_date}_${venue}_01`,raceId=`race-batch-${i}`;
+    const nextRace={...race,id:raceId,race_key:key,venue_code:venue,race_number:1};
+    const nextResult={...result,id:`result-batch-${i}`,race_id:raceId};
+    env.data.Race.push(nextRace);env.data.RaceResult.push(nextResult);
+    env.data.ResultProvenance.push({...proof,id:`proof-batch-${i}`,race_id:raceId,race_key:key,result_id:nextResult.id});
+    env.data.V8RaceForecast.push({...livePre(),id:`forecast-batch-${i}`,forecast_key:`forecast-batch-${i}`,race_id:raceId,race_key:key});
+  }
+};
+
+test('a later frozen-input read failure preserves the first batch and resumes without duplicate receipts',async t=>{
+  t.mock.timers.enable({apis:['Date'],now:NOW});
+  const env=makeProvider();populateLiveRaces(env,13);
+  const entity=env.client.asServiceRole.entities.V8RaceForecast,read=entity.filter;
+  let fullReads=0;
+  entity.filter=async(query,options)=>{
+    if(query.id&&++fullReads===2)throw Object.assign(new Error('unavailable'),{status:400});
+    return read(query,options);
+  };
+  const sourceBefore=JSON.stringify(env.data.V8RaceForecast);
+  const first=await env.runV8VerifyForecasts(env.client,{dates:[race.race_date],max_created:20});
+  assert.equal(first.created,12);assert.equal(first.errors,1);assert.equal(first.ok,false);
+  assert.equal(first.reasons.SOURCE_READ_INCOMPLETE,1);assert.equal(first.remaining_sources,1);
+  assert.equal(env.data.V8ForecastVerification.length,12);
+  entity.filter=read;
+  const resumed=await env.runV8VerifyForecasts(env.client,{dates:[race.race_date],max_created:20});
+  assert.equal(resumed.created,1);assert.equal(resumed.remaining_sources,0);
+  assert.equal(new Set(env.data.V8ForecastVerification.map(row=>row.verification_key)).size,13);
+  assert.equal(JSON.stringify(env.data.V8RaceForecast),sourceBefore);
+});
+
+test('reserved write time saves the verified batch and defers additional input reads',async t=>{
+  t.mock.timers.enable({apis:['Date'],now:NOW});
+  const env=makeProvider();populateLiveRaces(env,13);
+  const entity=env.client.asServiceRole.entities.V8RaceForecast,read=entity.filter;
+  let fullReads=0;
+  entity.filter=async(query,options)=>{
+    if(query.id){fullReads++;t.mock.timers.tick(7000);}
+    return read(query,options);
+  };
+  const receipts=env.client.asServiceRole.entities.V8ForecastVerification,create=receipts.create;
+  receipts.create=async record=>{t.mock.timers.tick(150);return create(record);};
+  const out=await env.runV8VerifyForecasts(env.client,{dates:[race.race_date],budgetMs:10000,max_created:20});
+  assert.equal(out.created,12);assert.equal(fullReads,1);assert.equal(out.errors,0);
+  assert.equal(out.budget_exhausted,true);assert.equal(out.remaining_sources,1);
+  assert.equal(env.data.V8ForecastVerification.length,12);
+});
+
+test('projected identity rows retain the first BUY ahead of the newer WATCH record',async t=>{
+  t.mock.timers.enable({apis:['Date'],now:NOW});
+  const env=makeProvider(),tickets=['1-2-3','1-2-4','1-2-5','1-2-6','1-3-2','1-3-4'];
+  const first={...livePre(),id:'first-buy-projected',forecast_key:'first-buy-projected',stage:'FINAL',exhibition_complete:true,
+    decision:{status:'BUY',tickets},final_selection:{revision:'V8_FINAL_SELECTION_1',status:'BUY',tickets,ticket_count:6}};
+  const later={...first,id:'later-watch',forecast_key:'later-watch',generated_at:'2026-11-22T09:00:00Z',created_date:'2026-11-22T09:00:00.100Z',
+    decision:{status:'WATCH'},final_selection:{...first.final_selection,status:'WATCH'}};
+  env.data.V8RaceForecast.splice(0,env.data.V8RaceForecast.length,first,later);
+  const out=await env.runV8VerifyForecasts(env.client,{dates:[race.race_date],max_created:1});
+  assert.equal(out.created,1);assert.equal(out.remaining_sources,1);
+  assert.equal(env.data.V8ForecastVerification[0].forecast_id,first.id);
+  assert.equal(env.data.V8ForecastVerification[0].final_selection_result.buy_selected,true);
+  assert.equal(env.data.V8ForecastVerification[0].final_selection_result.stake,600);
 });

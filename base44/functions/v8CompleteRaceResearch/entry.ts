@@ -6,11 +6,16 @@ import {acquireLock,releaseLock} from '../../shared/concurrencyLock.js';
 import {jstDate,dateValid,readV8Rows,buildRaceProgress} from '../../shared/v8Repository.js';
 import {selectResearchDay,researchDayComplete,researchWindowDates,researchBootstrapDates} from '../../shared/v8ResearchQueue.js';
 import {recoverRaceResearchInputs} from '../../shared/v8ResearchRecovery.js';
-import {runV8ReplayForecasts} from '../../shared/v8ReplayCapture.js';
+import {runV8ReplayForecasts,readResearchForecastIndex} from '../../shared/v8ReplayCapture.js';
 import {runV8VerifyForecasts} from '../../shared/v8VerificationRunner.js';
 import {SETTLEMENT_REVISION} from '../../shared/v8Settlement.js';
 import {buildResearchRows} from '../../shared/v8ResearchTableStore.js';
 import {refreshV8Learning,MAX_LOOKBACK_DAYS} from '../../shared/v8Calibration.js';
+
+const QUEUE_FIELDS=['id','race_date','status','last_attempt_at','attempt_count','recovery_cursor','replay_cursor'];
+const PROGRESS_RACE_FIELDS=['id','race_key','race_date','venue_code','race_number','deadline','status','exhibition_ready'];
+const PROGRESS_VERIFICATION_FIELDS=['id','revision','source_kind','forecast_id','verification_key','status','race_id','race_key','race_date'];
+const PROGRESS_RESULT_FIELDS=['id','race_id','is_finished','result_status'];
 
 export async function runV8CompleteRaceResearch(client:any,options:any={}){
   const sr=client.asServiceRole.entities,started=Date.now(),today=jstDate();
@@ -24,8 +29,8 @@ export async function runV8CompleteRaceResearch(client:any,options:any={}){
     if(!lock)return {...summary,skipped:'locked'};
     const bootstrapBudget=Math.min(budget,Date.now()+15000);
     const [queue,recentRaces]=await Promise.all([
-      readV8Rows(sr.V8ResearchDay,{}, {budget:bootstrapBudget,maxPages:20}),
-      readV8Rows(sr.Race,{race_date:{$in:researchWindowDates(today,requested)}},{budget:bootstrapBudget,maxPages:20})
+      readV8Rows(sr.V8ResearchDay,{}, {budget:bootstrapBudget,maxPages:20,fields:QUEUE_FIELDS}),
+      readV8Rows(sr.Race,{race_date:{$in:researchWindowDates(today,requested)}},{budget:bootstrapBudget,maxPages:20,fields:['id','race_date']})
     ]);
     summary.registered_dates=[];
     for(const date of researchBootstrapDates(recentRaces,queue,today,requested)){
@@ -56,11 +61,11 @@ export async function runV8CompleteRaceResearch(client:any,options:any={}){
     }
     const readBudget=Date.now()+Math.max(1000,Math.min(15000,remaining()));
     const [races,forecasts,verifications]=await Promise.all([
-      readV8Rows(sr.Race,{race_date:day.race_date},{budget:readBudget,maxPages:4}),
-      readV8Rows(sr.V8RaceForecast,{race_date:day.race_date},{budget:readBudget,maxPages:40}),
-      readV8Rows(sr.V8ForecastVerification,{race_date:day.race_date},{budget:readBudget,maxPages:40})
+      readV8Rows(sr.Race,{race_date:day.race_date},{budget:readBudget,maxPages:4,fields:PROGRESS_RACE_FIELDS}),
+      readResearchForecastIndex(sr.V8RaceForecast,{race_date:day.race_date},{budget:readBudget,maxPages:40}),
+      readV8Rows(sr.V8ForecastVerification,{race_date:day.race_date},{budget:readBudget,maxPages:40,fields:PROGRESS_VERIFICATION_FIELDS})
     ]);
-    const results=races.length?await readV8Rows(sr.RaceResult,{race_id:{$in:races.map((row:any)=>row.id)}},{budget:readBudget,maxPages:6}):[];
+    const results=races.length?await readV8Rows(sr.RaceResult,{race_id:{$in:races.map((row:any)=>row.id)}},{budget:readBudget,maxPages:6,fields:PROGRESS_RESULT_FIELDS}):[];
     const currentVerifications=verifications.filter((row:any)=>row.revision===SETTLEMENT_REVISION);
     const progress=buildRaceProgress({races,forecasts:forecasts.filter((row:any)=>row.record_mode!=='REPLAY'),replayForecasts:forecasts.filter((row:any)=>row.record_mode==='REPLAY'),verifications:currentVerifications.filter((row:any)=>row.source_kind==='FORECAST'),replayVerifications:currentVerifications.filter((row:any)=>row.source_kind==='REPLAY'),results});
     summary.coverage=progress.coverage;

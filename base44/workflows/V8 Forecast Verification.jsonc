@@ -1,13 +1,13 @@
 {
   "name": "V8 Forecast Verification",
-  "description": "V8\u4e88\u60f3\u30fb\u5916\u90e8\u4e88\u60f3\u306e\u5b9a\u671f\u691c\u8a3c\u3002\u5168\u30ec\u30fc\u30b9\u88dc\u5b8c\u306e\u691c\u8a3c\u3092\u88dc\u52a9\u3057\u3001\u6bce\u65e500:15\u30fb06:15\u30fb12:15\u30fb18:15\u30fb22:15 JST\u306b\u5b9f\u884c\u3002",
+  "description": "当日BUYを優先して公式結果の艇別詳細を補完し、保存済みの初回BUY・事前・展示後予想を10分ごとに照合。過去日の研究補完とは独立して継続。",
   "trigger": {
     "condition": null,
     "config": {
       "trigger_type": "scheduled",
       "events": [],
       "schedule_mode": "recurring",
-      "cron_expression": "15 0,6,12,18,22 * * *",
+      "cron_expression": "2,12,22,32,42,52 * * * *",
       "one_time_date": null,
       "timezone": "Asia/Tokyo",
       "interval_value": null,
@@ -35,8 +35,8 @@
           },
           "then": "end",
           "x-base44": {
-            "title": "\u4fdd\u5b58\u4e88\u60f3\u306e\u7d50\u679c\u7167\u5408",
-            "description": "\u524d\u65e5\u30fb\u5c55\u793a\u524d\u30fb\u5c55\u793a\u5f8c\u30fb\u521d\u56deBUY\u30fb\u5916\u90e8\u8a18\u9332\u3092\u5206\u3051\u3066\u691c\u8a3c"
+            "title": "当日BUYの結果補完と照合",
+            "description": "当日BUYの公式着順・F/Lを優先取得し、保存済み予想の照合記録を追記"
           }
         }
       }
