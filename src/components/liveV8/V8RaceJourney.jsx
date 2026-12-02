@@ -8,6 +8,7 @@ import V8RacerEvidencePanel from './V8RacerEvidencePanel';
 import V8RecentLaneEvidencePanel from './V8RecentLaneEvidencePanel';
 import V8VenueEvidencePanel from './V8VenueEvidencePanel';
 import V8FinalTicketPanel from './V8FinalTicketPanel';
+import V8OutcomeTicketPanel from './V8OutcomeTicketPanel';
 import V8EntryEvidencePanel from '../liveV7/V8EntryEvidencePanel';
 import V8ScenarioEvidencePanel from './V8ScenarioEvidencePanel';
 import V8DecisionSummary from '@/components/liveV8/V8DecisionSummary';
@@ -72,16 +73,20 @@ function ForecastCard({forecast,verification,selectionMode='',title,subtitle,ste
     return <button type="button" key={scenario.key} onClick={()=>setSelection({context:selectionContext,key:scenario.key})} aria-pressed={chosen} className={`min-w-0 rounded-lg border px-2.5 py-2 text-left transition ${chosen?'border-sky-500 bg-sky-50 ring-1 ring-sky-100':'border-slate-200 bg-white hover:border-sky-300'}`}>
       <span className="block text-xs font-bold text-slate-800">{scenario.label}</span>
       <span className="mt-1 block text-[10px] text-slate-500">展開評価 {score(scenario.score) ?? '—'} / 100</span>
-      <span className="mt-1 block text-[10px] font-semibold leading-4 text-sky-800">{view.available?`${view.tickets.length}点 · ${view.sourceLabel}`:view.sourceLabel}</span>
+      <span className="mt-1 block text-[10px] font-semibold leading-4 text-sky-800">展開の根拠・参考記録</span>
       {view.result&&<span className={`mt-1 block text-[10px] font-bold ${view.settled&&view.result.hit?'text-emerald-700':'text-slate-600'}`}>{view.resultLabel}</span>}
     </button>;
   };
   return <article aria-label={title} className="min-w-0 rounded-2xl border border-slate-200 bg-white p-3 sm:p-4">
     <header className="mb-3 flex items-start gap-3"><span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-sky-100 text-sm font-black text-sky-700">{step}</span><div className="min-w-0"><h4 className="font-bold text-slate-900">{title}</h4><p className="mt-0.5 text-[11px] leading-5 text-slate-500">{forecast?`${studyStageLabel(forecast)} · ${formatTime(forecast.generated_at,true)} 保存`:subtitle}</p>{forecast&&<span className={`mt-1 inline-flex rounded-full px-2 py-0.5 text-[10px] font-semibold ${isReplay(forecast)?'bg-violet-50 text-violet-700':'bg-sky-50 text-sky-700'}`}>{isReplay(forecast)?'事後検証・補完した予想':'締切前に保存'}</span>}</div></header>
     {!forecast?<div className="flex min-h-64 flex-col items-center justify-center rounded-xl border border-dashed border-slate-200 bg-slate-50 px-5 text-center"><span className="mb-3 flex h-10 w-10 items-center justify-center rounded-full bg-white text-xl text-slate-400">○</span><p className="text-sm font-semibold text-slate-600">{empty}</p><p className="mt-2 max-w-xs text-xs leading-6 text-slate-500">{emptyDetail}</p></div>:<>
+      <V8OutcomeTicketPanel forecast={forecast} race={race} now={now} blocked={oddsBlocked}/>
+      <details key={selectionContext} className="mt-4 rounded-xl border border-slate-200 p-3 sm:p-4">
+      <summary className="cursor-pointer text-xs font-bold text-sky-800">勝ち方・選手・場の根拠を詳しく見る</summary>
+      <div className="mt-3">
       {forecast.entry_evidence&&<div className="mb-3"><V8EntryEvidencePanel evidence={forecast.entry_evidence}/></div>}
       <RaceScenarioDiagram scenario={active} boats={forecast.boats} stage={forecast.stage==='FINAL'&&forecast.racer_evidence?.course_basis==='EXPECTED'?'PRE':forecast.stage}/>
-      <p className="mt-3 text-[11px] leading-5 text-slate-600">展開を選ぶと、その展開の買い目と合成オッズに切り替わります。</p>
+      <p className="mt-3 text-[11px] leading-5 text-slate-600">決まり手を選ぶと、その展開図と根拠を確認できます。上の選抜出目と点数は変わりません。展開評価は発生確率ではありません。</p>
       <div role="group" aria-label={`${title}の展開選択`} className="mt-2 grid grid-cols-2 gap-2">{choices.primary.map(choiceButton)}</div>
       {choices.additional.length>0&&<details key={selectionContext} className="mt-3 rounded-lg border border-slate-200 p-3"><summary className="cursor-pointer text-xs font-semibold text-sky-800">ほかの展開を見る（{choices.additional.length}通り）</summary><div role="group" aria-label={`${title}の追加展開選択`} className="mt-3 grid grid-cols-2 gap-2">{choices.additional.map(choiceButton)}</div><p className="mt-2 text-[10px] leading-5 text-slate-500">全{views.length}通りを保存した展開評価順で表示しています。評価点は発生確率ではありません。</p></details>}
       {active&&<div className="mt-3 rounded-lg bg-slate-50 p-3"><p className="text-xs font-semibold leading-6 text-slate-800">{active.reason}</p>{!!active.checkpoints?.length&&<><p className="mt-2 text-[11px] font-bold text-sky-700">{forecast.stage==='FINAL'?'判断の確認項目':'展示で確認すること'}</p><ul className="mt-1 space-y-1 text-[11px] leading-5 text-slate-600">{active.checkpoints.map((text,index)=><li key={index}>・{typeof text==='string'?text:text.label || text.description || '確認項目'}</li>)}</ul></>}</div>}
@@ -90,9 +95,11 @@ function ForecastCard({forecast,verification,selectionMode='',title,subtitle,ste
       <V8RecentLaneEvidencePanel forecast={forecast} scenario={active}/>
       <V8RacerEvidencePanel forecast={forecast} scenario={active}/>
       <V8SumPanel forecast={forecast}/>
-      {activeView&&<section aria-label="選択した展開の買い目" data-scenario-key={active.key} className="mt-4 rounded-xl border border-sky-200 bg-sky-50/30 p-3 sm:p-4">
+      {activeView&&<details aria-label="展開別の参考記録" data-scenario-key={active.key} className="mt-4 rounded-xl border border-slate-200 p-3 sm:p-4">
+        <summary className="cursor-pointer text-xs font-semibold text-slate-600">{active.label}の参考記録{activeView.available?`（${activeView.tickets.length}点）`:''}・結果照合</summary>
+        <p className="mt-2 text-[11px] leading-5 text-slate-500">この展開だけを仮定した検証用の組み合わせです。主一覧の選抜出目への追加点数ではありません。</p>
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <h5 className="text-sm font-black text-slate-900">{active.label}の買い目{activeView.available?`（${activeView.tickets.length}点）`:''}</h5>
+          <h5 className="text-xs font-bold text-slate-700">{active.label}の参考組み合わせ</h5>
           <span className={`rounded-full px-2 py-1 text-[10px] font-semibold ${activeView.reconstructed?'bg-amber-50 text-amber-800':'bg-white text-sky-800'}`}>{activeView.sourceLabel}</span>
         </div>
         <p className="mt-1 text-[11px] leading-5 text-slate-600">{active.leader}号艇が「{({ESCAPE:'逃げ',SASHI:'差し',MAKURI:'まくり',MAKURISASHI:'まくり差し'})[active.method] || active.method}」で1着になる展開の組み合わせです。</p>
@@ -105,8 +112,10 @@ function ForecastCard({forecast,verification,selectionMode='',title,subtitle,ste
             {activeView.excluded&&<p className="mt-1 text-[11px] leading-5 text-slate-500">返還等があるため、的中率・回収率の集計対象外です。</p>}
           </div>
         </>:<p className="mt-3 rounded-lg bg-white p-3 text-xs leading-6 text-slate-500">この展開の買い目を計算できる保存データが揃っていません。</p>}
-      </section>}
+      </details>}
       {!!forecast.research_tickets?.length&&<details className="mt-4 border-t border-slate-100 pt-3"><summary className="cursor-pointer text-xs font-semibold text-slate-600">比較用の総合研究買い目・保存済み（{forecast.research_tickets.length}点）</summary><p className="mt-2 text-[11px] leading-5 text-slate-500">複数の展開をまとめた研究用の買い目です。最終選抜とは別に、総合研究成績として検証します。</p><div className="mt-2"><TicketList tickets={forecast.research_tickets} displayOdds={displayOdds} race={race} now={now} blocked={oddsBlocked}/></div></details>}
+      </div>
+      </details>
     </>}
   </article>;
 }
@@ -155,13 +164,13 @@ export default function V8RaceJourney({race,onForecastSnapshots}) {
   const settles=finalSettlement?[finalSettlement]:[];
   const comparison=final?.comparison, priorChoiceCount=Number(!!dayBefore)+Number(!!pre);
   if (!race?.id) return null;
-  return <section className="overflow-hidden rounded-2xl border border-sky-200 bg-white shadow-sm" aria-label="事前展開と展示後の比較">
+  return <section className="overflow-hidden rounded-2xl border border-sky-200 bg-white shadow-sm" aria-label="事前出目と展示後の比較">
     <header className="border-b border-slate-100 bg-gradient-to-r from-sky-50 via-white to-white p-4 sm:p-5">
       <V8DecisionSummary forecast={final} savedBuy={savedBuy} view={finalPlan} decision={finalDecision} race={currentRace} blocked={oddsBlocked} onShowTickets={()=>{setTab('JOURNEY');setShowTickets(true);}}/>
-      <div className="flex items-start justify-between gap-3"><div><p className="text-[10px] font-extrabold tracking-[0.2em] text-sky-700">BOAT WORKS 2 · RACE JOURNEY</p><h3 className="mt-1 text-lg font-black text-slate-900 sm:text-xl">事前の読みから、展示・結果の検証へ</h3><p className="mt-1 text-xs leading-6 text-slate-500">全レースの予想を蓄積し、展示で変わった読みを結果と照合する。</p></div><button type="button" disabled={loading} onClick={()=>void refresh()} className={BUTTON_CLASS} aria-label="展開予想を再読込">{loading?'読込中…':'再読込'}</button></div>
-      <ol className="mt-4 grid grid-cols-2 gap-2 text-center sm:grid-cols-4">{[{label:'事前の展開',ready:!!(dayBefore || pre),detail:baseline?isReplay(baseline)?'事後補完済み':baseline.stage==='DAY_BEFORE'?'前日保存あり':'展示前を保存':'補完待ち'},{label:'展示で照合',ready:!!final,detail:final?isReplay(final)?'事後補完済み':COMPARE[comparison?.status] || '展示後を保存':finalEmpty.step},{label:'最終買い目',ready:finalPlan.available,detail:finalPlan.available?`${finalDecision.label} · ${finalPlan.count}点`:'展示後に選抜'},{label:'結果で検証',ready:finalResult.available,detail:finalResult.status==='SETTLED'?'最終選抜を照合済み':finalResult.status==='EXCLUDED_REFUND'?'返還等を確認':'最終選抜の結果待ち'}].map((step,index)=><li key={step.label} className={`rounded-lg px-2 py-2 ${step.ready?'bg-sky-50':'bg-slate-50'}`}><span className={`block text-xs font-bold ${step.ready?'text-sky-800':'text-slate-500'}`}>{index+1}. {step.label}</span><span className="mt-1 block text-[10px] leading-4 text-slate-500">{step.detail}</span></li>)}</ol>
+      <div className="flex items-start justify-between gap-3"><div><p className="text-[10px] font-extrabold tracking-[0.2em] text-sky-700">BOAT WORKS 2 · RACE JOURNEY</p><h3 className="mt-1 text-lg font-black text-slate-900 sm:text-xl">事前の出目から、展示・結果の検証へ</h3><p className="mt-1 text-xs leading-6 text-slate-500">事前・展示後それぞれで出目をまとめて選び、結果と照合する。</p></div><button type="button" disabled={loading} onClick={()=>void refresh()} className={BUTTON_CLASS} aria-label="展開予想を再読込">{loading?'読込中…':'再読込'}</button></div>
+      <ol className="mt-4 grid grid-cols-2 gap-2 text-center sm:grid-cols-4">{[{label:'事前の出目',ready:!!(dayBefore || pre),detail:baseline?isReplay(baseline)?'事後補完済み':baseline.stage==='DAY_BEFORE'?'前日保存あり':'展示前を保存':'補完待ち'},{label:'展示で照合',ready:!!final,detail:final?isReplay(final)?'事後補完済み':COMPARE[comparison?.status] || '展示後を保存':finalEmpty.step},{label:'最終買い目',ready:finalPlan.available,detail:finalPlan.available?`${finalDecision.label} · ${finalPlan.count}点`:'展示後に選抜'},{label:'結果で検証',ready:finalResult.available,detail:finalResult.status==='SETTLED'?'最終選抜を照合済み':finalResult.status==='EXCLUDED_REFUND'?'返還等を確認':'最終選抜の結果待ち'}].map((step,index)=><li key={step.label} className={`rounded-lg px-2 py-2 ${step.ready?'bg-sky-50':'bg-slate-50'}`}><span className={`block text-xs font-bold ${step.ready?'text-sky-800':'text-slate-500'}`}>{index+1}. {step.label}</span><span className="mt-1 block text-[10px] leading-4 text-slate-500">{step.detail}</span></li>)}</ol>
     </header>
-    <div className="flex overflow-x-auto border-b border-slate-100 px-3 sm:px-5" role="tablist" aria-label="予想の比較内容">{[['JOURNEY','展開・結果検証'],['THEORIES','ロジック別'],['EXTERNAL','現地予想屋']].map(([key,label])=><button type="button" role="tab" aria-selected={tab===key} key={key} onClick={()=>setTab(key)} className={`shrink-0 border-b-2 px-3 py-3 text-sm font-bold transition sm:px-4 ${tab===key?'border-sky-600 text-sky-800':'border-transparent text-slate-500 hover:text-slate-800'}`}>{label}</button>)}</div>
+    <div className="flex overflow-x-auto border-b border-slate-100 px-3 sm:px-5" role="tablist" aria-label="予想の比較内容">{[['JOURNEY','出目・結果検証'],['THEORIES','ロジック別'],['EXTERNAL','現地予想屋']].map(([key,label])=><button type="button" role="tab" aria-selected={tab===key} key={key} onClick={()=>setTab(key)} className={`shrink-0 border-b-2 px-3 py-3 text-sm font-bold transition sm:px-4 ${tab===key?'border-sky-600 text-sky-800':'border-transparent text-slate-500 hover:text-slate-800'}`}>{label}</button>)}</div>
     <div className="space-y-4 p-3 sm:p-5">
       {error&&<p role="alert" className="rounded-lg border border-rose-200 bg-rose-50 p-3 text-sm leading-6 text-rose-800">{error}</p>}
       {!!data?.errors?.length&&<p role="status" className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-xs text-amber-900">一部の記録を確認できていません。取得済みの記録のみを表示しています。</p>}
@@ -169,12 +178,14 @@ export default function V8RaceJourney({race,onForecastSnapshots}) {
         {(isReplay(baseline)||isReplay(final))&&<div className="rounded-xl border border-violet-200 bg-violet-50 px-4 py-3 text-xs leading-6 text-violet-800"><strong>事後検証の記録を含みます。</strong> 締切後に取得・再計算した分も、予想と結果の比較に使います。保存時刻を残し、締切前に出した予想の成績と分けて集計します。</div>}
         {priorChoiceCount>1&&<div className="flex flex-wrap items-center gap-2"><span className="text-xs text-slate-500">表示する事前記録</span>{[['AUTO',linked?'照合に使った記録':'最新の事前記録'],['DAY_BEFORE','前日'],['PRE','当日・展示前']].map(([key,label])=><button type="button" key={key} onClick={()=>setBaseMode(key)} className={`rounded-full border px-3 py-1 text-[11px] font-semibold ${baseMode===key?'border-sky-300 bg-sky-50 text-sky-800':'border-slate-200 text-slate-500'}`}>{label}</button>)}</div>}
         <div className="grid items-start gap-3 lg:grid-cols-2">
-          <ForecastCard forecast={baseline} verification={baselineSettlement} selectionMode={baseMode} displayOdds={data?.display_odds} race={currentRace} now={now} oddsBlocked={oddsBlocked} title="事前の展開予想" subtitle="展示情報を使わない展開の読み" step="1" empty="事前情報からの予想を補完します"/>
-          <ForecastCard forecast={final} verification={finalSettlement} displayOdds={data?.display_odds} race={currentRace} now={now} oddsBlocked={oddsBlocked} title="展示後の展開予想" subtitle="進入・ST・タイムを加えて照合" step="2" empty={finalEmpty.title} emptyDetail={finalEmpty.detail}/>
+          <ForecastCard forecast={baseline} verification={baselineSettlement} selectionMode={baseMode} displayOdds={data?.display_odds} race={currentRace} now={now} oddsBlocked={oddsBlocked} title="事前の出目予想" subtitle="展示情報を使わずに出目を選抜" step="1" empty="事前情報からの予想を補完します"/>
+          <div ref={finalTicketsRef} tabIndex={-1} className="min-w-0 scroll-mt-32 rounded-2xl focus:outline-none" aria-label="展示後の選抜出目">
+          <ForecastCard forecast={final} verification={finalSettlement} displayOdds={data?.display_odds} race={currentRace} now={now} oddsBlocked={oddsBlocked} title="展示後の出目予想" subtitle="進入・ST・タイムを加えて照合" step="2" empty={finalEmpty.title} emptyDetail={finalEmpty.detail}/>
+          </div>
         </div>
         {final&&<div className="rounded-xl border border-slate-200 bg-slate-50 p-4"><div className="flex flex-wrap items-center justify-between gap-2"><h4 className="text-sm font-bold text-slate-900">展示で何が変わったか</h4><span className={`rounded-full px-2.5 py-1 text-[11px] font-semibold ${comparison?.status==='SUPPORTED'?'bg-emerald-100 text-emerald-800':comparison?.status==='CHANGED'?'bg-amber-100 text-amber-900':'bg-white text-slate-500'}`}>{COMPARE[comparison?.status] || '照合記録を確認中'}</span></div>{linked?<p className="mt-2 text-[11px] text-slate-500">比較元：{studyStageLabel(linked)}{isReplay(linked)?'（事後検証）':''} {formatTime(linked.generated_at,true)} 保存{baseline?.id!==linked.id?'（現在左側に表示中の版とは異なります）':''}</p>:<p className="mt-2 text-xs leading-5 text-amber-800">この展示後予想に紐づく事前記録を確認中です。補完が済むと、展示を加える前後で結果を比較できます。</p>}<ul className="mt-2 space-y-1 text-xs leading-6 text-slate-700">{(comparison?.changes || []).map((text,index)=><li key={index}>・{text}</li>)}</ul></div>}
-        <div ref={finalTicketsRef} tabIndex={-1} className="scroll-mt-32 rounded-2xl focus:outline-none" aria-label="最終買い目の詳細">
-          <V8FinalTicketPanel forecast={final || baseline} baseline={linked || baseline} verification={finalSettlement} race={currentRace} now={now} blocked={oddsBlocked}/>
+        <div aria-label="BUY判定・最終選抜の検証">
+          <V8FinalTicketPanel forecast={final || baseline} baseline={linked || baseline} verification={finalSettlement} race={currentRace} now={now} blocked={oddsBlocked} showTicketList={false}/>
         </div>
         <details className="rounded-xl border border-slate-200 bg-white p-4">
           <summary className="cursor-pointer text-sm font-bold text-slate-700">比較用の総合研究8点・事前／展示後の結果検証</summary>
