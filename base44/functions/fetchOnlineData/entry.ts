@@ -1,3 +1,4 @@
+// V8_FORECAST_15_MEET_FORM: use the shared meet-form forecast and selection policy.
 // 共通取得処理はページ形式({items,next_cursor,has_more})を使うため0.8.60で実行する
 import { createClientFromRequest } from 'npm:@base44/sdk@0.8.60';
 import { upsertResultAndVerify } from '../../shared/predictionService.js';

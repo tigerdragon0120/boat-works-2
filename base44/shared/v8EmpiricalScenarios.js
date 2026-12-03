@@ -74,6 +74,8 @@ export function buildEmpiricalEvidence({race,entries=[],boats=[],stage,now,basel
       :!recentAlreadyUsed&&n>=8?'RECENT_RACER_COURSE':'UNAVAILABLE';
     // Course-specific first-place emphasis, blended with the last-ten form.
     const venueCourse=venueProfile?.courses?.[String(course)]||null;
+    const local=accepted.records.filter(row=>row.venue_code===String(race.venue_code).padStart(2,'0')&&row.actual_course===course);
+    const localWins=local.filter(row=>row.finish===1).length;
     const recentForm=summarizeRecentForm(accepted.records);
     // Last-ten starting evidence is already applied to the quality score.
     const lane=boat.recent_lane_scoring||{};
@@ -113,7 +115,7 @@ export function buildEmpiricalEvidence({race,entries=[],boats=[],stage,now,basel
       head_score:headScore,current_model_head_score:currentHead,
       head_score_components:{quality_weight:courseFirst.score===null?1:QUALITY_WEIGHT,
         course_first_weight:courseFirst.score===null?0:COURSE_FIRST_WEIGHT,model_revision:COURSE_FIRST_MODEL_REVISION},
-      course_first_evidence:{revision:COURSE_FIRST_MODEL_REVISION,course,
+      course_first_evidence:{revision:COURSE_FIRST_MODEL_REVISION,course,local_starts:local.length,local_wins:localWins,
         official_first_rate_before:courseFirst.before,official_first_rate_after:courseFirst.after,
         dataset_adjusted_first_rate:official,
         official_sample_size:p?.sample_size||0,reliability:finite(p?.reliability)?p.reliability:null,

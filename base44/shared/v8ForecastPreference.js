@@ -17,6 +17,7 @@ const RELEASES = Object.freeze({
   V8_FORECAST_12_PLACEMENT_CALIBRATED: 12,
   V8_FORECAST_13_CONTEXT_JOINT: 13,
   V8_FORECAST_14_COURSE_MIXTURE: 14,
+  V8_FORECAST_15_MEET_FORM: 15,
 });
 const GENERATIONS = new Map(Object.entries(RELEASES).flatMap(([revision, generation]) =>
   [[revision, generation], [revision + '_REPLAY_1', generation]]));

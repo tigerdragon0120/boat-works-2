@@ -2,6 +2,7 @@
 import {acquireLock,releaseLock} from './concurrencyLock.js';
 import {selectV7RaceEntries} from './v7RaceEntrySelector.js';
 import {utcMs} from './v7FeatureObservation.js';
+import {readMeetHistory,buildMeetForm} from './v8MeetForm.js';
 import {buildRaceForecast,FORECAST_REVISION} from './v8ForecastEngine.js';
 import {loadLearningInputs} from './v8Calibration.js';
 import {TRIFECTA_PROBABILITY_REVISION} from './v8TrifectaProbability.js';
@@ -37,7 +38,7 @@ const FORECAST_INDEX_FIELDS=['id','revision','forecast_key','race_id','race_key'
   'stage','record_mode','deadline','generated_at','created_date','updated_date','input_as_of','quality','exhibition_complete','research_tickets',
   'provenance.recent_lane_snapshot_id','provenance.venue_snapshot_id','provenance.venue_read_snapshot_id',
   'provenance.venue_suji_snapshot_id','provenance.venue_suji_read_snapshot_id',
-  'provenance.venue_weather_snapshot_id','provenance.venue_weather_read_snapshot_id','provenance.empirical_read_key',
+  'provenance.venue_weather_snapshot_id','provenance.venue_weather_read_snapshot_id','provenance.empirical_read_key','provenance.meet_form_key','provenance.lineup_context_key',
   'final_selection.revision','final_selection.policy_revision','final_selection.stage','final_selection.ticket_count',
   'final_selection.tickets','final_selection.head_boats','final_selection.ranked_tickets.rank',
   'final_selection.ranked_tickets.ticket','final_selection.ranked_tickets.score'];
@@ -72,7 +73,8 @@ const compatiblePreviousBaseline=row=>{
   const compatiblePolicy={'V8_FORECAST_6_FINAL_SELECTION':'V8_RULE_BUY_1','V8_FORECAST_7_HEAD_COVERAGE':'V8_RULE_BUY_2',
     'V8_FORECAST_8_VENUE_SUJI':'V8_RULE_BUY_3_VENUE_SUJI','V8_FORECAST_9_VENUE_WEATHER':'V8_RULE_BUY_4_VENUE_WEATHER',
     'V8_FORECAST_10_EMPIRICAL_ENTRY':'V8_RULE_BUY_5_EMPIRICAL','V8_FORECAST_11_COURSE_FIRST':'V8_RULE_BUY_5_EMPIRICAL',
-    'V8_FORECAST_12_PLACEMENT_CALIBRATED':'V8_RULE_BUY_5_EMPIRICAL','V8_FORECAST_13_CONTEXT_JOINT':'V8_RULE_BUY_6_JOINT_CONTEXT'}[row.revision];
+    'V8_FORECAST_12_PLACEMENT_CALIBRATED':'V8_RULE_BUY_5_EMPIRICAL','V8_FORECAST_13_CONTEXT_JOINT':'V8_RULE_BUY_6_JOINT_CONTEXT',
+    'V8_FORECAST_14_COURSE_MIXTURE':'V8_RULE_BUY_7_COURSE_MIXTURE'}[row.revision];
   if(!compatiblePolicy||row.record_mode==='REPLAY'||!['DAY_BEFORE','PRE'].includes(row.stage)
     ||plan?.revision!=='V8_FINAL_SELECTION_1'||plan.policy_revision!==compatiblePolicy||plan.stage!==row.stage
     ||!Array.isArray(plan.tickets)||plan.tickets.length<6||plan.tickets.length>12||plan.ticket_count!==plan.tickets.length
@@ -115,7 +117,7 @@ export async function runV8LiveCapture(client,options={}){
   const phaseBudget=milliseconds=>Math.min(deadlineMs,Date.now()+milliseconds);
   const expired=()=>Date.now()>=deadlineMs;
   const summary={ok:true,revision:FORECAST_REVISION,today,tomorrow,races:0,created:0,day_before:0,pre:0,final:0,buys:0,held:0,existing:0,errors:0,attempted:0,reasons:{}};
-  const pending=new Map();
+  const pending=new Map(),meetCache=new Map();
   let currentRace=null,currentStage=null,racePhase='QUEUE';
   const waitFor=(code,retryable=false)=>{
     if(currentRace)pending.set(currentRace.id,{race_key:currentRace.race_key,stage:currentStage,phase:racePhase,code,retryable});
@@ -304,6 +306,12 @@ export async function runV8LiveCapture(client,options={}){
         snapshot_available_at:weatherResult.snapshot?.created_date||null}:null;
       summary.venue_weather[weatherResult.profile?'ready':'unavailable']++;
       if(expired()){stopForBudget();break;}
+      const meetCacheKey=JSON.stringify([race.venue_code,race.series_name,race.race_date]);
+      if(!meetCache.has(meetCacheKey))meetCache.set(meetCacheKey,await readMeetHistory(sr,race,phaseBudget(4500)).catch(()=>null));
+      const meetForm=buildMeetForm(meetCache.get(meetCacheKey),race,entries,new Date().toISOString());
+      const lineupContext=JSON.stringify([race.prediction_logic_mode,...entries.map(e=>[e.registration_number,e.motor_number,e.f_count,
+        e.qualifying_rank,e.qualifying_need_finish,e.qualifying_safe_even_6th,e.qualifying_eliminated_like])]);
+      const sameForm=row=>row?.provenance?.meet_form_key===meetForm.key&&row?.provenance?.lineup_context_key===lineupContext;
       const historyReadKey=empiricalReadKey(entries,frameTendencies.profiles);
       const sameHistorySource=record=>record?.provenance?.empirical_read_key===historyReadKey;
       const sameRecentSource=record=>!!record?.provenance&&Object.hasOwn(record.provenance,'recent_lane_snapshot_id')
@@ -323,12 +331,13 @@ export async function runV8LiveCapture(client,options={}){
         &&record.provenance.venue_weather_read_snapshot_id===weatherSnapshotId;
       // Append a separately saved PRE when a missing source arrives; never replace
       // a rich PRE with a poorer one during a temporary source outage.
-      const sourceLost=!!priorStage&&(!recentSnapshotId&&!!priorStage.provenance?.recent_lane_snapshot_id
+      const sourceLost=!!priorStage&&(!meetCache.get(meetCacheKey)&&priorStage.provenance?.meet_form_key&&priorStage.provenance.meet_form_key!=='NONE'
+        ||!recentSnapshotId&&!!priorStage.provenance?.recent_lane_snapshot_id
         ||!venueSnapshotId&&!!priorStage.provenance?.venue_snapshot_id
         ||!sujiSnapshotId&&!!priorStage.provenance?.venue_suji_snapshot_id
         ||!weatherSnapshotId&&!!priorStage.provenance?.venue_weather_snapshot_id
         ||historyReadKey==='NO_EMPIRICAL_HISTORY'&&priorStage.provenance?.empirical_read_key?.startsWith('HISTORY_'));
-      if(stage!=='FINAL'&&(sameRecentSource(priorStage)&&sameVenueSource(priorStage)&&sameSujiSource(priorStage)&&sameWeatherSource(priorStage)&&sameHistorySource(priorStage)&&sameLearning(priorStage)||sourceLost)){
+      if(stage!=='FINAL'&&(sameRecentSource(priorStage)&&sameVenueSource(priorStage)&&sameSujiSource(priorStage)&&sameWeatherSource(priorStage)&&sameHistorySource(priorStage)&&sameForm(priorStage)&&sameLearning(priorStage)||sourceLost)){
         summary.existing++;pending.delete(race.id);continue;
       }
       const lastFinal=records.filter(r=>r.stage==='FINAL').sort(chronological).at(-1);
@@ -341,7 +350,7 @@ export async function runV8LiveCapture(client,options={}){
       });
       // Throttle only complete, unchanged forecasts. Exhibition corrections and
       // newly completed inputs must reach the existing source-time/cutoff checks now.
-      if(stage==='FINAL'&&lastFinalComplete&&unchangedInputs&&sameRecentSource(lastFinal)&&sameVenueSource(lastFinal)&&sameSujiSource(lastFinal)&&sameWeatherSource(lastFinal)&&sameHistorySource(lastFinal)&&sameLearning(lastFinal)&&Date.now()-lastFinalAt<180000){summary.existing++;pending.delete(race.id);continue;}
+      if(stage==='FINAL'&&lastFinalComplete&&unchangedInputs&&sameRecentSource(lastFinal)&&sameVenueSource(lastFinal)&&sameSujiSource(lastFinal)&&sameWeatherSource(lastFinal)&&sameHistorySource(lastFinal)&&sameForm(lastFinal)&&sameLearning(lastFinal)&&Date.now()-lastFinalAt<180000){summary.existing++;pending.delete(race.id);continue;}
       try{
         racePhase='READ_RACE';
         const fresh=await sr.Race.get(race.id);
@@ -392,7 +401,7 @@ export async function runV8LiveCapture(client,options={}){
         }
         racerEvidence.provenance.dataset_read_status=racerDatasetRead.status;
         // Learning candidates were selected as-of before these inputs, never from a later refresh.
-        const output=buildRaceForecast({race:fresh,entries:racerEvidence.entries,stage,now:generatedAt,baseline,odds,weather,
+        const output=buildRaceForecast({race:fresh,entries:racerEvidence.entries,stage,now:generatedAt,baseline,odds,weather,meetForm,
           originalExhibition:stage==='FINAL'?fresh.original_exhibition:null,venueProfile,venueSujiProfile,venueWeatherProfile,
           placementProfile:learning.placementProfile,calibration:learning.calibration,calibrationCheck:learning.calibrationCheck});
         if(!output.ok){hold(output.reason||'BUILD_HELD');continue;}
@@ -411,6 +420,7 @@ export async function runV8LiveCapture(client,options={}){
         }
         output.record.provenance.generation_origin=['SCHEDULED_HTTP','CAPTURE_HTTP','FETCH_ONLINE_DATA','DAILY_AUTO_UPDATE']
           .includes(options.generation_origin)?options.generation_origin:'SHARED_CAPTURE';
+        output.record.provenance.lineup_context_key=lineupContext;
         output.record.provenance.empirical_read_key=historyReadKey;
         output.record.provenance.racer_term_evidence=racerEvidence.provenance;
         output.record.provenance.recent_lane_snapshot_id=recentSnapshotId;

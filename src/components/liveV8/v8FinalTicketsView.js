@@ -1,5 +1,7 @@
 import {validateTrifectaDistribution} from '../../../base44/shared/v8TrifectaProbability.js';
 
+import {competitiveTickets,MEET_FORM_POLICY} from '../../../base44/shared/v8CompetitiveTickets.js';
+
 export const FINAL_SELECTION_REVISION = 'V8_FINAL_SELECTION_1';
 const finite = value => typeof value === 'number' && Number.isFinite(value);
 const bound = (value, min, max) => finite(value) && value >= min && value <= max ? value : null;
@@ -17,11 +19,12 @@ const EMPIRICAL_RANK_POLICY = 'V8_RULE_BUY_5_EMPIRICAL';
 const JOINT_RANK_POLICIES = new Map([
   ['V8_RULE_BUY_6_JOINT_CONTEXT','V8_TRIFECTA_PROB_3_JOINT'],
   ['V8_RULE_BUY_7_COURSE_MIXTURE','V8_TRIFECTA_PROB_4_JOINT'],
+  [MEET_FORM_POLICY,'V8_TRIFECTA_PROB_4_JOINT'],
 ]);
 const VENUE_SUJI_POLICIES = new Set(['V8_RULE_BUY_3_VENUE_SUJI','V8_RULE_BUY_4_VENUE_WEATHER']);
 const HEAD_BALANCE_POLICIES = new Set(['V8_RULE_BUY_2',EMPIRICAL_RANK_POLICY,...VENUE_SUJI_POLICIES]);
 const HEAD_KINDS = {MAIN: '本線', COUNTER: '対抗'};
-const selectionBasis = (value, policy) => JOINT_RANK_POLICIES.has(policy) ? value === 'SCORE_RANK' ? value : null : HEAD_BALANCE_POLICIES.has(policy)
+const selectionBasis = (value, policy) => JOINT_RANK_POLICIES.has(policy) ? (value === 'SCORE_RANK'||policy===MEET_FORM_POLICY&&value==='HEAD_COVERAGE') ? value : null : HEAD_BALANCE_POLICIES.has(policy)
   && (['SCORE_RANK', 'HEAD_COVERAGE'].includes(value) || VENUE_SUJI_POLICIES.has(policy) && value === 'SUJI_COVERAGE') ? value : null;
 const globalRank = value => Number.isInteger(value) && value >= 1 && value <= 120 ? value : null;
 const close = (a,b,tolerance=1e-9) => finite(a) && finite(b) && Math.abs(a-b) <= tolerance;
@@ -105,9 +108,10 @@ function jointSelectionMatches(forecast,plan,ranked) {
   else if(model.calibration!=='UNCALIBRATED'||model.calibration_model!=null||model.calibration_scope!=null)return false;
   const full=[...model.combinations].sort((a,b)=>b.probability-a.probability||a.ticket.localeCompare(b.ticket));
   const best=full[0].probability;
-  return ranked.every((row,index)=>row.ticket===full[index].ticket&&row.global_rank===index+1
-    &&row.selection_basis==='SCORE_RANK'&&row.ranking_basis==='JOINT_TRIFECTA_PROBABILITY'
-    &&close(row.probability,full[index].probability)
+  const expected=plan.policy_revision===MEET_FORM_POLICY?competitiveTickets(full,ranked.length):full.slice(0,ranked.length);
+  return ranked.every((row,index)=>row.ticket===expected[index].ticket&&row.global_rank===full.indexOf(expected[index])+1
+    &&row.selection_basis===(row.global_rank>ranked.length?'HEAD_COVERAGE':'SCORE_RANK')&&row.ranking_basis==='JOINT_TRIFECTA_PROBABILITY'
+    &&close(row.probability,expected[index].probability)
     &&close(row.score,100+7*Math.log(Math.max(row.probability,1e-300)/best),.00051));
 }
 

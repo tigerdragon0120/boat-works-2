@@ -1,3 +1,4 @@
+// V8_FORECAST_15_MEET_FORM: use the shared meet-form forecast and selection policy.
 // Read-only API. Public forecasts and private external evidence have separate access paths.
 import {createClientFromRequest} from 'npm:@base44/sdk@0.8.60';
 import {jstDate,dateValid,readV8Rows,canonicalForecasts,canonicalReplayForecasts,latestForecasts,firstBuyForecasts,currentDecision,groupBy,publicRow,buildRaceProgress,isCompleteFinalForecast} from '../../shared/v8Repository.js';

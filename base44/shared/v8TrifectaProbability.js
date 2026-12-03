@@ -7,7 +7,7 @@ import {COURSE_FIRST_WEIGHT,QUALITY_WEIGHT} from './v8CourseFirstModel.js';
 import {applyJointCalibration} from './v8JointCalibration.js';
 
 export const TRIFECTA_PROBABILITY_REVISION='V8_TRIFECTA_PROB_4_JOINT';
-export const PROBABILITY_FEATURE_REVISION='V8_CONTEXT_JOINT_2|'+SCENARIO_TICKET_REVISION;
+export const PROBABILITY_FEATURE_REVISION='V8_MEET_FORM_1|'+SCENARIO_TICKET_REVISION;
 export const HEAD_BASELINE_REVISION='V8_PLACEMENT_BASELINE_2';
 export const HEAD_TEMPERATURE=7;
 export const ROLE_TEMPERATURE=10;
@@ -50,7 +50,16 @@ function courseRatePrior(boat,own,venueProfile,stage,complete,count){
     [p.prior?.first_rate,p.course_prior_source==='VENUE_COURSE'?'VENUE_COURSE_PRIOR_FALLBACK':'COURSE_PRIOR_FALLBACK'],
     [p.national_prior?.first_rate,'NATIONAL_COURSE_PRIOR_FALLBACK'],
   ];
-  for(const [value,source] of candidates){const n=rate(value);if(n!==null)return {rate:n,weight:n/100,source,missing:false};}
+  for(const [value,source] of candidates){
+    const n=rate(value);
+    if(n===null)continue;
+    const starts=evidence.local_starts,wins=evidence.local_wins;
+    if(Number.isInteger(starts)&&starts>0&&Number.isInteger(wins)&&wins>=0&&wins<=starts){
+      const local=(16*n+100*wins)/(16+starts);
+      return {rate:local,weight:local/100,source:'RACER_SAME_VENUE_ACTUAL_COURSE',missing:false};
+    }
+    return {rate:n,weight:n/100,source,missing:false};
+  }
   // A missing rate is not a zero. The neutral prior is explicitly a fallback,
   // not an observed rate, and does not include an inside-course bonus.
   return {rate:null,weight:1/count,source:'UNIFORM_MISSING_COURSE_RATE_PRIOR',missing:true};
@@ -154,7 +163,8 @@ function headModel({active,scenarios,stage,exhibitionComplete,venueProfile,headT
     const prior=courseRatePrior(boat,own,venueProfile,stage,exhibitionComplete,active.length);
     const mixture=methodMixture(boat,own,venueProfile,stage,exhibitionComplete);
     const components=mixture.components.map(c=>({...c,non_course:nonCourseScore(boat,c,prior,{beforePlacement})}));
-    const nonCourse=components.reduce((sum,c)=>sum+c.weight*c.non_course.score,0);
+    const nonCourse=components.reduce((sum,c)=>sum+c.weight*c.non_course.score,0)
+      +(boat.meet_form?.score_adjustment||0)+(boat.pre_race_adjustment||0);
     return {boat,prior,mixture:{...mixture,components},non_course_score:nonCourse,
       log_weight:prior.weight===0?-Infinity:Math.log(prior.weight)+nonCourse/headTemperature};
   });
@@ -197,6 +207,7 @@ export function buildTrifectaProbability({boats=[],scenarios=[],placement=null,s
     const pairs=[];
     for(const second of followers)for(const third of followers)if(second.boat_number!==third.boat_number)
       pairs.push({ticket:[first.boat_number,second.boat_number,third.boat_number].join('-'),
+        form:.62*(second.meet_form?.score_adjustment||0)+.38*(third.meet_form?.score_adjustment||0),
         fallback:roleAdjustedBoatScore(second,2)*.62+roleAdjustedBoatScore(third,3)*.38});
     const methodModels=[];
     for(const c of own.mixture.components){
@@ -204,7 +215,7 @@ export function buildTrifectaProbability({boats=[],scenarios=[],placement=null,s
         venueSujiProfile,venueProfile}):[];
       const scores=new Map(full.filter(r=>legal(r.ticket)&&finite(r.conditional_score??r.score))
         .map(r=>[r.ticket,r.conditional_score??r.score]));
-      const values=pairs.map(pair=>({key:pair.ticket,value:scores.get(pair.ticket)??pair.fallback}));
+      const values=pairs.map(pair=>({key:pair.ticket,value:(scores.get(pair.ticket)??pair.fallback)+pair.form}));
       if(values.some(v=>!finite(v.value)))return {...empty,reason:'FOLLOWER_DATA_INVALID'};
       methodModels.push({...c,probabilities:softmax(values,roleTemperature),
         conditional_basis:pairs.every(pair=>scores.has(pair.ticket))?'SCENARIO_TICKET_RANKINGS':'ROLE_DATA_FALLBACK'});

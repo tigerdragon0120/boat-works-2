@@ -1,4 +1,4 @@
-// V8_FORECAST_14_COURSE_MIXTURE: synchronize the shared model version for research and verification.
+// V8_FORECAST_15_MEET_FORM: use the shared meet-form forecast and selection policy.
 import {createClientFromRequest} from 'npm:@base44/sdk@0.8.60';
 import {runV8VerificationService} from '../../shared/v8VerificationService.js';
 

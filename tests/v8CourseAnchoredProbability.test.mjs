@@ -29,7 +29,7 @@ test('equal non-course ability preserves a 58 percent course prior without expon
   const model=build();
   assert.equal(model.revision,TRIFECTA_PROBABILITY_REVISION);
   assert.equal(model.revision,'V8_TRIFECTA_PROB_4_JOINT');
-  assert.ok(PROBABILITY_FEATURE_REVISION.startsWith('V8_CONTEXT_JOINT_2|'));
+  assert.ok(PROBABILITY_FEATURE_REVISION.startsWith('V8_MEET_FORM_1|'));
   defaultRates.forEach((r,i)=>approx(head(model,i+1),r/100));
   assert.equal(model.probability_calibrated,false);
   assert.equal(validateTrifectaDistribution(model).ok,true);
