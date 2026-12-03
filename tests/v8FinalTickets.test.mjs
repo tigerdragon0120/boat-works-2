@@ -223,7 +223,7 @@ test('policy-6 PRE keeps its saved candidate heads after the course-mixture poli
   saved.final_selection.policy_revision='V8_RULE_BUY_6_JOINT_CONTEXT';
   const before=structuredClone(saved),record=final({baseline:saved});
   const check=record.final_selection.gate_checks.find(row=>row.key==='PRE_COMPARISON');
-  assert.equal(record.final_selection.policy_revision,'V8_RULE_BUY_7_COURSE_MIXTURE');
+  assert.equal(record.final_selection.policy_revision,'V8_RULE_BUY_8_MEET_FORM');
   assert.equal(check.baseline_basis,'SAVED_FINAL_SELECTION');
   assert.deepEqual(check.baseline_saved_head_boats,[...saved.final_selection.head_boats].sort((a,b)=>a-b));
   assert.deepEqual(saved,before,'an older stored prediction is never recalculated or rewritten');

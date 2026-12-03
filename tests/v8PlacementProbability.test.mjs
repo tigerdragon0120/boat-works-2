@@ -80,7 +80,7 @@ test('course-anchored model and placement baseline use a distinct revision cohor
   const baseline=buildScenarioHeadBaseline({boats:boats(),stage:'PRE'});
   assert.equal(model.revision,'V8_TRIFECTA_PROB_4_JOINT');
   assert.equal(model.feature_revision,PROBABILITY_FEATURE_REVISION);
-  assert.ok(model.feature_revision.startsWith('V8_CONTEXT_JOINT_2|'));
+  assert.ok(model.feature_revision.startsWith('V8_MEET_FORM_1|'));
   assert.equal(baseline.revision,'V8_PLACEMENT_BASELINE_2');
   assert.equal(baseline.revision,HEAD_BASELINE_REVISION);
   assert.equal(baseline.revision,PLACEMENT_BASELINE_REVISION);
