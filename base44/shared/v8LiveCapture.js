@@ -74,7 +74,7 @@ const compatiblePreviousBaseline=row=>{
     'V8_FORECAST_8_VENUE_SUJI':'V8_RULE_BUY_3_VENUE_SUJI','V8_FORECAST_9_VENUE_WEATHER':'V8_RULE_BUY_4_VENUE_WEATHER',
     'V8_FORECAST_10_EMPIRICAL_ENTRY':'V8_RULE_BUY_5_EMPIRICAL','V8_FORECAST_11_COURSE_FIRST':'V8_RULE_BUY_5_EMPIRICAL',
     'V8_FORECAST_12_PLACEMENT_CALIBRATED':'V8_RULE_BUY_5_EMPIRICAL','V8_FORECAST_13_CONTEXT_JOINT':'V8_RULE_BUY_6_JOINT_CONTEXT',
-    'V8_FORECAST_14_COURSE_MIXTURE':'V8_RULE_BUY_7_COURSE_MIXTURE'}[row.revision];
+    'V8_FORECAST_14_COURSE_MIXTURE':'V8_RULE_BUY_7_COURSE_MIXTURE','V8_FORECAST_15_MEET_FORM':'V8_RULE_BUY_8_MEET_FORM'}[row.revision];
   if(!compatiblePolicy||row.record_mode==='REPLAY'||!['DAY_BEFORE','PRE'].includes(row.stage)
     ||plan?.revision!=='V8_FINAL_SELECTION_1'||plan.policy_revision!==compatiblePolicy||plan.stage!==row.stage
     ||!Array.isArray(plan.tickets)||plan.tickets.length<6||plan.tickets.length>12||plan.ticket_count!==plan.tickets.length
