@@ -1,6 +1,6 @@
 import {validateTrifectaDistribution} from '../../../base44/shared/v8TrifectaProbability.js';
 
-import {competitiveTickets,MEET_FORM_POLICY} from '../../../base44/shared/v8CompetitiveTickets.js';
+import {competitiveTickets,MEET_FORM_POLICY,HIT_FIRST_12_POLICY,FINAL_TICKET_BUDGET} from '../../../base44/shared/v8CompetitiveTickets.js';
 
 export const FINAL_SELECTION_REVISION = 'V8_FINAL_SELECTION_1';
 const finite = value => typeof value === 'number' && Number.isFinite(value);
@@ -20,11 +20,13 @@ const JOINT_RANK_POLICIES = new Map([
   ['V8_RULE_BUY_6_JOINT_CONTEXT','V8_TRIFECTA_PROB_3_JOINT'],
   ['V8_RULE_BUY_7_COURSE_MIXTURE','V8_TRIFECTA_PROB_4_JOINT'],
   [MEET_FORM_POLICY,'V8_TRIFECTA_PROB_4_JOINT'],
+  [HIT_FIRST_12_POLICY,'V8_TRIFECTA_PROB_4_JOINT'],
 ]);
+const COMPETITIVE_HEAD_POLICIES = new Set([MEET_FORM_POLICY,HIT_FIRST_12_POLICY]);
 const VENUE_SUJI_POLICIES = new Set(['V8_RULE_BUY_3_VENUE_SUJI','V8_RULE_BUY_4_VENUE_WEATHER']);
 const HEAD_BALANCE_POLICIES = new Set(['V8_RULE_BUY_2',EMPIRICAL_RANK_POLICY,...VENUE_SUJI_POLICIES]);
 const HEAD_KINDS = {MAIN: '本線', COUNTER: '対抗'};
-const selectionBasis = (value, policy) => JOINT_RANK_POLICIES.has(policy) ? (value === 'SCORE_RANK'||policy===MEET_FORM_POLICY&&value==='HEAD_COVERAGE') ? value : null : HEAD_BALANCE_POLICIES.has(policy)
+const selectionBasis = (value, policy) => JOINT_RANK_POLICIES.has(policy) ? (value === 'SCORE_RANK'||COMPETITIVE_HEAD_POLICIES.has(policy)&&value==='HEAD_COVERAGE') ? value : null : HEAD_BALANCE_POLICIES.has(policy)
   && (['SCORE_RANK', 'HEAD_COVERAGE'].includes(value) || VENUE_SUJI_POLICIES.has(policy) && value === 'SUJI_COVERAGE') ? value : null;
 const globalRank = value => Number.isInteger(value) && value >= 1 && value <= 120 ? value : null;
 const close = (a,b,tolerance=1e-9) => finite(a) && finite(b) && Math.abs(a-b) <= tolerance;
@@ -42,6 +44,7 @@ function basicFinalSelection(forecast) {
     &&!plan.ranked_tickets.length&&['WAIT','SKIP','REPLAY'].includes(plan.status))return empty(plan.status==='REPLAY'?'REPLAY':'WAIT');
   const tickets=plan.tickets,ranked=plan.ranked_tickets;
   if(!Array.isArray(tickets)||tickets.length<6||tickets.length>12||plan.ticket_count!==tickets.length
+    ||plan.policy_revision===HIT_FIRST_12_POLICY&&tickets.length!==FINAL_TICKET_BUDGET
     ||!tickets.every(ticketValid)||new Set(tickets).size!==tickets.length||!Array.isArray(ranked)||ranked.length!==tickets.length
     ||!ranked.every(row=>row&&Number.isInteger(row.rank)))return empty('INVALID');
   const sorted=[...ranked].sort((a,b)=>a.rank-b.rank);
@@ -108,7 +111,7 @@ function jointSelectionMatches(forecast,plan,ranked) {
   else if(model.calibration!=='UNCALIBRATED'||model.calibration_model!=null||model.calibration_scope!=null)return false;
   const full=[...model.combinations].sort((a,b)=>b.probability-a.probability||a.ticket.localeCompare(b.ticket));
   const best=full[0].probability;
-  const expected=plan.policy_revision===MEET_FORM_POLICY?competitiveTickets(full,ranked.length):full.slice(0,ranked.length);
+  const expected=COMPETITIVE_HEAD_POLICIES.has(plan.policy_revision)?competitiveTickets(full,ranked.length):full.slice(0,ranked.length);
   return ranked.every((row,index)=>row.ticket===expected[index].ticket&&row.global_rank===full.indexOf(expected[index])+1
     &&row.selection_basis===(row.global_rank>ranked.length?'HEAD_COVERAGE':'SCORE_RANK')&&row.ranking_basis==='JOINT_TRIFECTA_PROBABILITY'
     &&close(row.probability,expected[index].probability)
@@ -216,7 +219,7 @@ export function finalSelectionView(forecast) {
   const empiricalRank = plan?.policy_revision === EMPIRICAL_RANK_POLICY || jointRank;
   const fallbackRankLabel = empiricalRank ? '保存した評価順' : headBalanced ? '選抜内の評価順' : '推定順位';
   const empty = kind => ({kind, available: false, plan: plan || null, tickets: [], ranked: [], roles: [], count: 0,
-    head_balanced: headBalanced, empirical_rank: empiricalRank, joint_rank: false, global_top_rank: false,
+    head_balanced: headBalanced, empirical_rank: empiricalRank, joint_rank: false, global_top_rank: false, full_budget:plan?.policy_revision===HIT_FIRST_12_POLICY,
     probability_calibrated:false,probability_label:jointRank?'モデルの保存内容を確認中':'未校正の比較評価',
     suji_policy:sujiPolicy, rank_label: fallbackRankLabel, head_allocations: [], head_allocation_status: 'MISSING',
     head_allocation_basis: 'TICKETS', coverage_count: null, head_coverage_count:null, suji_coverage_count:null,
@@ -255,7 +258,7 @@ export function finalSelectionView(forecast) {
       reverse_support: Array.isArray(row.reverse_support) ? row.reverse_support.filter(item => typeof item?.label === 'string') : []};
   });
   return {kind: 'SAVED', available: true, plan, tickets: [...tickets], ranked: rows, roles, count: tickets.length,
-    head_balanced: headBalanced, empirical_rank: empiricalRank, joint_rank: jointRank, global_top_rank: globalTopRank,
+    head_balanced: headBalanced, empirical_rank: empiricalRank, joint_rank: jointRank, global_top_rank: globalTopRank, full_budget:plan.policy_revision===HIT_FIRST_12_POLICY,
     probability_calibrated:jointRank&&plan.probability_calibrated===true,
     probability_label:jointRank?(plan.probability_calibrated?'共同校正を確認済みのモデル順位':'未校正のモデル順位'):'未校正の比較評価',
     suji_policy:sujiPolicy, rank_label: rankLabel, coverage_count: coverageCount,
