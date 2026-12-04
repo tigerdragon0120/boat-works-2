@@ -1,4 +1,6 @@
 export const MEET_FORM_POLICY='V8_RULE_BUY_8_MEET_FORM';
+export const HIT_FIRST_12_POLICY='V8_RULE_BUY_9_HIT_FIRST_12';
+export const FINAL_TICKET_BUDGET=12;
 
 // Rows must already be in descending joint probability order with a stable
 // ticket tie-break. Compare marginal head probabilities over all 120 tickets.
