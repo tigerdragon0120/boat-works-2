@@ -2,6 +2,7 @@ import React,{useState,useMemo} from 'react';
 import {Play} from 'lucide-react';
 import FlowPlayer from '@/components/race/FlowPlayer';
 import FlowRows from '@/components/race/FlowRows';
+import QualifyingMeetPanel from '@/components/race/QualifyingMeetPanel';
 import {flowData,pct} from '@/components/race/flowData';
 
 export default function RaceFlowSimulation({race,entries=[],snapshots,activePred,activeBoats,stage,children}){
@@ -33,6 +34,7 @@ export default function RaceFlowSimulation({race,entries=[],snapshots,activePred
       </select>:<p className="p-3 text-sm">出走艇・進入と展開予想がそろうと再生できます。</p>)}
       {(tab===1||(tab===2&&s))&&<FlowPlayer key={context+tab+s?.key} slit={tab===1} scenario={s} data={data}/>}
     </div>
+    <QualifyingMeetPanel race={race} entries={entries} forecast={f}/>
     {children&&<details className="border-t border-slate-200"><summary className="cursor-pointer px-3 py-3 text-sm font-bold text-sky-800">詳しい出走表・展示・枠番過去10走</summary>{children}</details>}
   </section>;
 }
