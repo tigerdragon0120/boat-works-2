@@ -43,7 +43,9 @@ export default function V8FinalTicketPanel({forecast, baseline, verification, ra
   const changed = view.available && prior.available ? view.tickets.filter(ticket => !prior.tickets.includes(ticket)).length : null;
   const final = forecast?.stage === 'FINAL';
   const inputs = final ? '選手・場・展示の実績' : '選手・場の事前実績';
-  const selectionDescription = view.empirical_rank
+  const selectionDescription = view.full_budget
+    ? `${inputs}で全120通りを比較し、有力な相手候補を残す12点を選抜します。`
+    : view.empirical_rank
     ? `${inputs}で全120通りを比較し、評価上位6〜12点を選抜します。`
     : view.suji_policy ? `${inputs}とスジを合わせ、本線・対抗から6〜12点を選抜します。`
       : view.head_balanced ? `${inputs}を合わせ、本線・対抗から6〜12点を選抜します。`
