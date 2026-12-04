@@ -15,7 +15,7 @@ import {buildClassPlacement,PLACEMENT_REVISION} from './v8ClassPlacement.js';
 import {buildTrifectaProbability,buildScenarioHeadBaseline,TRIFECTA_PROBABILITY_REVISION} from './v8TrifectaProbability.js';
 import {computeExpectedRecovery,describeBuyWithExpectedValue,applyExpectedValueBuyGate,EXPECTED_VALUE_REVISION} from './v8ExpectedValue.js';
 import {buildHeadAlternatives,HEAD_ALTERNATIVES_REVISION} from './v8HeadAlternatives.js';
-export const FORECAST_REVISION = 'V8_FORECAST_15_MEET_FORM';
+export const FORECAST_REVISION = 'V8_FORECAST_16_HIT_FIRST_12';
 export const FINAL_ODDS_MAX_AGE_MS = 5 * 60 * 1000;
 const CUTOFF_MS = 60000;
 const STAGES = ['DAY_BEFORE', 'PRE', 'FINAL'];
