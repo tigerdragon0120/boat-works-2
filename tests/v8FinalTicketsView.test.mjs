@@ -421,6 +421,9 @@ test('empirical policy5 preserves globally ranked tickets through the UI without
       score:[80,30,78,74,25,20][index],beneficiaries:[],empirical_evidence:{revision:'V8_EMPIRICAL_SCENARIOS_1'}})));
   const selection=buildFinalTicketSelection({boats,scenarios,venueEvidence:{status:'UNAVAILABLE'},stage:'FINAL',exhibitionComplete:true});
   selection.policy_revision='V8_RULE_BUY_5_EMPIRICAL';
+  // Preserve a six-ticket historical receipt independently of today's budget.
+  selection.tickets=selection.tickets.slice(0,6);selection.ranked_tickets=selection.ranked_tickets.slice(0,6);selection.ticket_count=6;
+  selection.head_allocations=selection.head_allocations.map(row=>({...row,ticket_count:selection.tickets.filter(ticket=>Number(ticket[0])===row.boat_number).length}));
   const before=structuredClone(selection),view=finalSelectionView({stage:'FINAL',boats,final_selection:selection});
   assert.equal(view.available,true);assert.equal(selection.policy_revision,'V8_RULE_BUY_5_EMPIRICAL');
   assert.equal(view.empirical_rank,true);assert.equal(view.global_top_rank,true);
