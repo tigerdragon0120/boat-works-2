@@ -4,6 +4,8 @@ import {readFileSync} from 'node:fs';
 import {stripTypeScriptTypes} from 'node:module';
 import {readV8Rows} from '../base44/shared/v8Repository.js';
 import {planRaceCardEntries} from '../base44/shared/raceCardEntryPlan.js';
+import {parseOfficialMeetMetadata} from '../base44/shared/officialMeetMetadata.js';
+import {meetMetadataPatch} from '../base44/shared/meetMetadataPatch.js';
 import {hasConfirmedOfficialDeadline,officialDeadlineUrl} from '../base44/shared/officialLiveDeadlines.js';
 
 const source=readFileSync(new URL('../base44/functions/runDailyAutoUpdate/entry.ts',import.meta.url),'utf8');
@@ -48,7 +50,7 @@ function setup(t,{forceCard=false,missingRace=false,confirmed=true,status='pre',
     async bulkCreate(rows){for(const row of rows)store[name].push({...row,id:'entry-'+row.race_number+'-'+row.boat_number});},
     async bulkUpdate(rows){for(const row of rows)Object.assign(store[name].find(old=>old.id===row.id),row);},
   });
-  const dependencies={readV8Rows,planRaceCardEntries,hasConfirmedOfficialDeadline,
+  const dependencies={readV8Rows,planRaceCardEntries,hasConfirmedOfficialDeadline,parseOfficialMeetMetadata,meetMetadataPatch,
     buildUrl:(kind,_date,_venue,rno)=>kind+':'+rno,buildRaceKey:(_date,_venue,rno)=>key(rno),
     fetchHtml:async()=>({ok:true,html:'official-card'}),parseRaceIndex:()=>[{venue_code:VENUE,venue_name:'江戸川'}],
     parseDeadlineTimes:()=>deadlineSlots??(noSchedule?[]:Array.from({length:12},(_,i)=>i===1?'11:25':'')),
