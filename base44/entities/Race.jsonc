@@ -5,42 +5,45 @@
   "properties": {
     "exhibition_collection": {
       "type": "object",
-      "description": "展示の全艇照合・保存を確認した取得元。provider・source URLs・元取得時刻・入力キーを保持し、古い値と混ぜた未完了入力では更新しない。"
+      "description": "\u5c55\u793a\u306e\u5168\u8247\u7167\u5408\u30fb\u4fdd\u5b58\u3092\u78ba\u8a8d\u3057\u305f\u53d6\u5f97\u5143\u3002provider\u30fbsource URLs\u30fb\u5143\u53d6\u5f97\u6642\u523b\u30fb\u5165\u529b\u30ad\u30fc\u3092\u4fdd\u6301\u3057\u3001\u53e4\u3044\u5024\u3068\u6df7\u305c\u305f\u672a\u5b8c\u4e86\u5165\u529b\u3067\u306f\u66f4\u65b0\u3057\u306a\u3044\u3002"
     },
     "deadline_source": {
       "type": "object",
-      "description": "締切時刻の訂正を確認した公式取得元と取得時刻。保存済み予想の締切・買い目は変更しない。"
+      "description": "\u7de0\u5207\u6642\u523b\u306e\u8a02\u6b63\u3092\u78ba\u8a8d\u3057\u305f\u516c\u5f0f\u53d6\u5f97\u5143\u3068\u53d6\u5f97\u6642\u523b\u3002\u4fdd\u5b58\u6e08\u307f\u4e88\u60f3\u306e\u7de0\u5207\u30fb\u8cb7\u3044\u76ee\u306f\u5909\u66f4\u3057\u306a\u3044\u3002"
     },
     "schedule_status": {
       "type": "string",
-      "enum": ["CANCELLED", "POSTPONED"],
-      "description": "公式に確認した当日レースの中止・順延。いずれもstatusはcancelledとし、結果確定や翌日のレースとは区別する。"
+      "enum": [
+        "CANCELLED",
+        "POSTPONED"
+      ],
+      "description": "\u516c\u5f0f\u306b\u78ba\u8a8d\u3057\u305f\u5f53\u65e5\u30ec\u30fc\u30b9\u306e\u4e2d\u6b62\u30fb\u9806\u5ef6\u3002\u3044\u305a\u308c\u3082status\u306fcancelled\u3068\u3057\u3001\u7d50\u679c\u78ba\u5b9a\u3084\u7fcc\u65e5\u306e\u30ec\u30fc\u30b9\u3068\u306f\u533a\u5225\u3059\u308b\u3002"
     },
     "schedule_reason": {
       "type": "string",
-      "description": "中止・途中中止・順延など、日付・場・レースを照合した公式の開催状況。"
+      "description": "\u4e2d\u6b62\u30fb\u9014\u4e2d\u4e2d\u6b62\u30fb\u9806\u5ef6\u306a\u3069\u3001\u65e5\u4ed8\u30fb\u5834\u30fb\u30ec\u30fc\u30b9\u3092\u7167\u5408\u3057\u305f\u516c\u5f0f\u306e\u958b\u50ac\u72b6\u6cc1\u3002"
     },
     "schedule_source": {
       "type": "object",
-      "description": "開催状況の公式取得元URL・取得時刻・日付場R・中止/順延の根拠。締切の経過や取得失敗から状態を推測しない。"
+      "description": "\u958b\u50ac\u72b6\u6cc1\u306e\u516c\u5f0f\u53d6\u5f97\u5143URL\u30fb\u53d6\u5f97\u6642\u523b\u30fb\u65e5\u4ed8\u5834R\u30fb\u4e2d\u6b62/\u9806\u5ef6\u306e\u6839\u62e0\u3002\u7de0\u5207\u306e\u7d4c\u904e\u3084\u53d6\u5f97\u5931\u6557\u304b\u3089\u72b6\u614b\u3092\u63a8\u6e2c\u3057\u306a\u3044\u3002"
     },
     "postponed_to": {
       "type": "string",
       "format": "date",
-      "description": "公式情報に明示された場合のみ保存する順延先日付。元レースと保存済み予想の日付は変更しない。"
+      "description": "\u516c\u5f0f\u60c5\u5831\u306b\u660e\u793a\u3055\u308c\u305f\u5834\u5408\u306e\u307f\u4fdd\u5b58\u3059\u308b\u9806\u5ef6\u5148\u65e5\u4ed8\u3002\u5143\u30ec\u30fc\u30b9\u3068\u4fdd\u5b58\u6e08\u307f\u4e88\u60f3\u306e\u65e5\u4ed8\u306f\u5909\u66f4\u3057\u306a\u3044\u3002"
     },
     "original_exhibition": {
       "type": "object",
-      "description": "公式BOATCASTのオリジナル展示。取得元・取得時刻・日付場R・艇別1周/周り足/直線と公式展示タイムを保持。未取得は欠測のまま扱う。"
+      "description": "\u516c\u5f0fBOATCAST\u306e\u30aa\u30ea\u30b8\u30ca\u30eb\u5c55\u793a\u3002\u53d6\u5f97\u5143\u30fb\u53d6\u5f97\u6642\u523b\u30fb\u65e5\u4ed8\u5834R\u30fb\u8247\u52251\u5468/\u5468\u308a\u8db3/\u76f4\u7dda\u3068\u516c\u5f0f\u5c55\u793a\u30bf\u30a4\u30e0\u3092\u4fdd\u6301\u3002\u672a\u53d6\u5f97\u306f\u6b20\u6e2c\u306e\u307e\u307e\u6271\u3046\u3002"
     },
     "exhibition_input_key": {
       "type": "string",
-      "description": "完全な展示の全必要保存を確認後にコミットする、日付場R・6艇の登録番号・展示タイム/ST/進入/欠場の正規化入力キー。FINALは同じ値の集合を使う。更新途中・失敗時は既存キーを保持する。"
+      "description": "\u5b8c\u5168\u306a\u5c55\u793a\u306e\u5168\u5fc5\u8981\u4fdd\u5b58\u3092\u78ba\u8a8d\u5f8c\u306b\u30b3\u30df\u30c3\u30c8\u3059\u308b\u3001\u65e5\u4ed8\u5834R\u30fb6\u8247\u306e\u767b\u9332\u756a\u53f7\u30fb\u5c55\u793a\u30bf\u30a4\u30e0/ST/\u9032\u5165/\u6b20\u5834\u306e\u6b63\u898f\u5316\u5165\u529b\u30ad\u30fc\u3002FINAL\u306f\u540c\u3058\u5024\u306e\u96c6\u5408\u3092\u4f7f\u3046\u3002\u66f4\u65b0\u9014\u4e2d\u30fb\u5931\u6557\u6642\u306f\u65e2\u5b58\u30ad\u30fc\u3092\u4fdd\u6301\u3059\u308b\u3002"
     },
     "exhibition_committed_at": {
       "type": "string",
       "format": "date-time",
-      "description": "exhibition_input_keyの対象となる全必要展示入力の保存を確認した実時刻。値が変わらない艇の個別更新時刻は揃えない。"
+      "description": "exhibition_input_key\u306e\u5bfe\u8c61\u3068\u306a\u308b\u5168\u5fc5\u8981\u5c55\u793a\u5165\u529b\u306e\u4fdd\u5b58\u3092\u78ba\u8a8d\u3057\u305f\u5b9f\u6642\u523b\u3002\u5024\u304c\u5909\u308f\u3089\u306a\u3044\u8247\u306e\u500b\u5225\u66f4\u65b0\u6642\u523b\u306f\u63c3\u3048\u306a\u3044\u3002"
     },
     "race_key": {
       "type": "string",
@@ -85,7 +88,13 @@
         "\u4e00\u822c",
         "\u6e96\u512a",
         "\u512a\u52dd",
-        "\u305d\u306e\u4ed6"
+        "\u305d\u306e\u4ed6",
+        "\u6e96\u512a\u52dd\u6226",
+        "\u512a\u52dd\u6226",
+        "\u7279\u9078",
+        "\u9078\u629c",
+        "\u7279\u5225",
+        "\u9032\u5165\u56fa\u5b9a"
       ],
       "default": "\u4e00\u822c"
     },
@@ -95,7 +104,7 @@
     },
     "grade": {
       "type": "string",
-      "description": "\u30ec\u30fc\u30b9\u30b0\u30ec\u30fc\u30c9 (SG/G1/G2/\u4e00\u822c)"
+      "description": "\u30ec\u30fc\u30b9\u30b0\u30ec\u30fc\u30c9 (SG/PG1/G1/G2/G3/\u4e00\u822c)"
     },
     "time_slot": {
       "type": "string",
@@ -214,6 +223,28 @@
     "sync_source": {
       "type": "string",
       "description": "\u30c7\u30fc\u30bf\u540c\u671f\u5143(api/ingest/manual)"
+    },
+    "series_total_days": {
+      "type": "number",
+      "description": "\u516c\u5f0f\u306e\u65e5\u7a0b\u3067\u78ba\u8a8d\u3057\u305f\u5b9f\u958b\u50ac\u65e5\u6570\u3002\u9806\u5ef6\u306e\u307f\u306e\u65e5\u306f\u9664\u5916\u3059\u308b\u3002"
+    },
+    "is_final_day": {
+      "type": "boolean",
+      "description": "\u516c\u5f0f\u306e\u9078\u629e\u65e5\u306e\u30e9\u30d9\u30eb\u304c\u6700\u7d42\u65e5\u3067\u3042\u308b\u3053\u3068\u3092\u78ba\u8a8d\u3002"
+    },
+    "series_start_date": {
+      "type": "string",
+      "format": "date",
+      "description": "\u516c\u5f0f\u65e5\u7a0b\u306e\u958b\u50ac\u521d\u65e5\u3002"
+    },
+    "series_end_date": {
+      "type": "string",
+      "format": "date",
+      "description": "\u516c\u5f0f\u65e5\u7a0b\u306e\u6700\u7d42\u65e5\u3002\u9806\u5ef6\u53cd\u6620\u5f8c\u306e\u65e5\u4ed8\u3002"
+    },
+    "series_metadata_source": {
+      "type": "object",
+      "description": "\u958b\u50ac\u65e5\u7a0b\u30fb\u30b0\u30ec\u30fc\u30c9\u306e\u516c\u5f0f\u53d6\u5f97\u5143\u3001\u53d6\u5f97\u6642\u523b\u3001\u5834\u30fb\u65e5\u4ed8\u3001\u304a\u3088\u3073\u78ba\u8a8d\u6e08\u307f\u30d5\u30a3\u30fc\u30eb\u30c9\u3002"
     },
     "series_day": {
       "type": "number",
