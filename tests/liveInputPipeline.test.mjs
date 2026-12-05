@@ -47,7 +47,7 @@ function setupAuto(t, { spendBudgets = false } = {}) {
     refreshOfficialDeadlines: async (_client, { date, deadlineMs }) => {
       calls.push('deadlines'); assert.equal(date, TODAY); assert.equal(deadlineMs, Date.now() + 8000);
       spend('deadlines', deadlineMs - Date.now());
-      return { ok: true, updated: 1, checked: 2 };
+      return { ok: true, updated: 1, deadline_updated: 1, disruption_updated: 0, checked: 2 };
     },
     fetchAndSaveExhibition: async (_client, date, budget, _logs, _errors, options) => {
       calls.push('exhibition'); assert.equal(date, TODAY); assert.equal(budget, 30000);
@@ -84,7 +84,7 @@ test('AUTO confirms deadlines and saves exhibition and prices before maintenance
   assert.deepEqual(state.calls, ['deadlines', 'exhibition', 'odds', 'results', 'cards:' + TODAY, 'cards:' + TOMORROW]);
   assert.deepEqual(state.errors, []);
   assert.ok(result.steps.includes('forecast_inputs_ready: 1R'), 'the same race from exhibition and odds is counted once');
-  assert.ok(result.steps.includes('live_deadlines: 1R補正'));
+  assert.ok(result.steps.includes('live_deadlines: 締切1R補正・中止/順延0R反映'));
   assert.ok(result.steps.includes('exhibition: 1R'));
   assert.ok(result.steps.includes('live_odds: 1R'));
   assert.deepEqual(state.budgets, [['deadlines', 8000], ['exhibition', 30000], ['odds', 18000], ['results', 15000], ['cards:' + TODAY, 20000], ['cards:' + TOMORROW, 80000]]);
