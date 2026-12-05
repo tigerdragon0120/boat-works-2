@@ -4,6 +4,8 @@ import {readFileSync} from 'node:fs';
 import {stripTypeScriptTypes} from 'node:module';
 import {readV8Rows} from '../base44/shared/v8Repository.js';
 import {planRaceCardEntries} from '../base44/shared/raceCardEntryPlan.js';
+import {parseOfficialMeetMetadata} from '../base44/shared/officialMeetMetadata.js';
+import {meetMetadataPatch} from '../base44/shared/meetMetadataPatch.js';
 
 const source=readFileSync(new URL('../base44/functions/runDailyAutoUpdate/entry.ts',import.meta.url),'utf8');
 const start=source.indexOf('async function fetchAndSaveRaceCards('),end=source.indexOf('\n}',start)+2;
@@ -35,7 +37,7 @@ function setup(t,{missingFirst=false,failPhase=null,pageSize=200,onCard=null,dup
   });
   const client={asServiceRole:{entities:{Race:entity('Race'),RaceEntry:entity('RaceEntry')}}};
   const dependencies={
-    readV8Rows,planRaceCardEntries,
+    readV8Rows,planRaceCardEntries,parseOfficialMeetMetadata,meetMetadataPatch,
     buildUrl:(kind,_date,_venue,rno)=>kind+':'+rno,
     buildRaceKey:(_date,_venue,rno)=>key(rno),
     fetchHtml:async()=>({ok:true,html:'official source'}),
