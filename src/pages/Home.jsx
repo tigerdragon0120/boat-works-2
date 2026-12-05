@@ -3,6 +3,8 @@ import { Link } from "react-router-dom";
 import { RefreshCw } from "lucide-react";
 import { listTodayRaces } from "@/lib/predictionService";
 import { dashboardDate, dashboardTime, describeVenueRaces } from "@/lib/venueDashboard";
+import { describeVenueMeet } from "@/lib/venueMeetInfo";
+import VenueMeetInfo from "@/components/home/VenueMeetInfo";
 import { cn } from "@/lib/utils";
 
 const VENUES = [
@@ -82,7 +84,7 @@ export default function Home() {
       if (!map.has(code)) map.set(code, []);
       map.get(code).push(race);
     }
-    return VENUES.map(([code, name]) => ({ code, name, ...describeVenueRaces(map.get(code) || [], { date, now }) }));
+    return VENUES.map(([code, name]) => ({ code, name, ...describeVenueRaces(map.get(code) || [], { date, now }), meet: describeVenueMeet(map.get(code) || [], { date }) }));
   }, [snapshot, date, now]);
   const nearest = venues.filter(view => view.nextRace).sort((a, b) => Date.parse(a.deadline) - Date.parse(b.deadline))[0]?.code;
 
@@ -101,12 +103,10 @@ export default function Home() {
         <span>{loaded ? `取得 ${dashboardTime(new Date(snapshot.fetchedAt).toISOString())}` : loading ? '本日の開催を確認中' : '未取得'}</span>
       </div>
       <section aria-label="各場一覧" className="rounded-xl border border-[#d4dde9] bg-[#f7f9fc] p-1.5 sm:p-2 shadow-sm">
-        <div className="grid grid-cols-4 sm:grid-cols-6 gap-1.5">
+        <div className="grid grid-cols-4 sm:grid-cols-6 auto-rows-fr gap-1.5">
           {venues.map(view => {
-            const { code, name, races, counts, nextRace, focusRace, title, detail, kind, reason } = view;
+            const { code, name, races, counts, nextRace, focusRace, title, detail, kind, reason, meet } = view;
             const active = races.length > 0;
-            const day = races[0]?.series_day ? (races[0]?.is_final_day ? '最終日' : `${races[0].series_day}日目`) : '';
-            const grade = displayGrade(races[0]?.grade);
             const isCurrent = nextRace && code === nearest;
             const stopped = ['CANCELLED', 'POSTPONED'].includes(kind);
             const notices = [counts.cancelled > 0 && `中止 ${counts.cancelled}R`, counts.postponed > 0 && `順延 ${counts.postponed}R`,
@@ -114,7 +114,7 @@ export default function Home() {
             const body = <>
               <div className="flex items-center justify-between gap-1"><span className={cn("font-bold text-[11px] sm:text-xs truncate",active?'text-slate-900':'text-slate-400')}>{name}</span><span className="text-[8px] text-slate-600">{code}</span></div>
               {active ? <>
-                <div className="mt-1 flex items-center gap-1 text-[9px]"><span className="px-1 rounded bg-[#e4edff] text-[#2457c5]">{grade}</span>{day&&<span className="text-[#ef3d83] font-bold">{day}</span>}</div>
+                <VenueMeetInfo meet={meet}/>
                 <div className={cn("mt-1 text-base sm:text-lg font-black leading-tight", kind === 'POSTPONED' ? 'text-violet-700' : stopped ? 'text-amber-800' : kind === 'FINISHED' ? 'text-slate-500' : kind === 'PENDING' ? 'text-amber-800' : isCurrent ? 'text-[#f02f7d]' : 'text-[#1462d2]')}>{title}</div>
                 <div className="mt-1 text-[9px] text-slate-600 leading-tight">{detail}</div>
                 <div className="mt-1 flex flex-wrap justify-between gap-x-1 text-[9px] text-slate-600"><span>確定 {counts.finished}/12</span>{notices.map(notice => <span key={notice} className={notice.startsWith('確認') ? 'text-slate-500' : 'font-bold text-amber-800'}>{notice}</span>)}</div>
@@ -126,7 +126,7 @@ export default function Home() {
                 </div>
               </> : <div className="mt-2 text-center text-[10px] text-slate-700">{loaded ? title : loading ? '確認中' : '未取得'}</div>}
             </>;
-            return active ? <Link key={code} to={`/venue/${code}?date=${date}${focusRace ? `&race=${focusRace.race_number}` : ''}`} className={cn("min-h-[100px] rounded-lg border p-2 transition",stopped?'border-amber-200 bg-amber-50':isCurrent?'border-[#f02f7d] bg-[#fff2f7] ring-1 ring-[#f7a8c7]':'border-[#cfd9e6] bg-white hover:border-[#2f6fe4] shadow-sm')}>{body}</Link> : <div key={code} className="min-h-[100px] rounded-lg border border-[#d6dde6] bg-[#edf0f4] p-2 opacity-75">{body}</div>;
+            return active ? <Link key={code} to={`/venue/${code}?date=${date}${focusRace ? `&race=${focusRace.race_number}` : ''}`} className={cn("h-full min-h-[130px] min-w-0 rounded-lg border p-2 transition",stopped?'border-amber-200 bg-amber-50':isCurrent?'border-[#f02f7d] bg-[#fff2f7] ring-1 ring-[#f7a8c7]':'border-[#cfd9e6] bg-white hover:border-[#2f6fe4] shadow-sm')}>{body}</Link> : <div key={code} className="h-full min-h-[130px] min-w-0 rounded-lg border border-[#d6dde6] bg-[#edf0f4] p-2 opacity-75">{body}</div>;
           })}
         </div>
       </section>
@@ -135,4 +135,3 @@ export default function Home() {
   );
 }
 
-function displayGrade(v){ const g=String(v||'').toUpperCase(); return !g||g==='GENERAL'?'一般':g; }
