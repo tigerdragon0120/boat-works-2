@@ -21,6 +21,8 @@ import { syncFinishedRace } from '../../shared/resultRaceState.js';
 import { isValidTrifecta } from '../../shared/resultEvidenceRules.js';
 import { acquireLock, releaseLock } from '../../shared/concurrencyLock.js';
 import { collectLiveOddsObservations } from '../../shared/v8OddsCollection.js';
+import { parseOfficialMeetMetadata } from '../../shared/officialMeetMetadata.js';
+import { meetMetadataPatch } from '../../shared/meetMetadataPatch.js';
 
 const num = (v: any) => {
   if (v === null || v === undefined || v === '') return null;
@@ -169,11 +171,14 @@ async function fetchAndSaveRaceCards(base44: any, raceDate: string, timeBudgetMs
     let deadlineTimes: Array<string | null> = [];
     const validClock = (value: any) => typeof value === 'string' && /^(?:[01]\d|2[0-3]):[0-5]\d$/.test(value);
     let seriesName = '';
+    let seriesMetadata: any = null;
     try {
-      const sched = await fetchHtml(buildUrl('racelist', raceDate, venueCode, 1), 0, {timeoutMs:6000, deadlineMs:startTime + timeBudgetMs});
+      const schedUrl = buildUrl('racelist', raceDate, venueCode, 1);
+      const sched = await fetchHtml(schedUrl, 0, {timeoutMs:6000, deadlineMs:startTime + timeBudgetMs});
       if (sched.ok) {
         deadlineTimes = parseDeadlineTimes(sched.html);
         seriesName = parseSeriesName(sched.html);
+        seriesMetadata = parseOfficialMeetMetadata(sched.html, {raceDate,venueCode,sourceUrl:schedUrl,fetchedAt:new Date().toISOString()});
       }
     } catch {}
     // 開催大会名から女子戦かどうかを判定する(V6.5の対象判定に使用)
@@ -197,15 +202,19 @@ async function fetchAndSaveRaceCards(base44: any, raceDate: string, timeBudgetMs
         .catch((e:any)=>errors.push(`${venueName}: 締切補正 ${e.message}`));
     }
 
-    // 大会名と女子戦フラグをRaceへ保存する。
-    // 値が変わったレースだけ書き込むため、2回目以降は書き込みが発生しない。
-    if (seriesName) {
-      const seriesFixes = existingRaces
-        .filter((r: any) => r.series_name !== seriesName || r.is_womens !== venueIsWomens)
-        .map((r: any) => ({ id: r.id, series_name: seriesName, is_womens: venueIsWomens }));
-      if (seriesFixes.length) {
-        await sr.Race.bulkUpdate(seriesFixes).catch((e: any) => errors.push(`${venueName}: 大会名保存 ${e.message}`));
+    // Reuse the already-fetched 1R page, including when all six entrants are
+    // present. Missing values cannot erase prior metadata; unchanged values
+    // cause no writes. Deadlines, results and prediction receipts are separate.
+    const seriesFixes = existingRaces.flatMap((r: any) => {
+      const patch: any = meetMetadataPatch(r,seriesMetadata);
+      if (seriesName && (r.series_name !== seriesName || r.is_womens !== venueIsWomens)) {
+        patch.series_name=seriesName;patch.is_womens=venueIsWomens;
       }
+      if (/準優勝戦/.test(r.race_name||'') && r.race_type==='優勝戦') patch.race_type='準優勝戦';
+      return Object.keys(patch).length ? [{id:r.id,...patch}] : [];
+    });
+    if (seriesFixes.length) {
+      await sr.Race.bulkUpdate(seriesFixes).catch((e: any) => errors.push(`${venueName}: 開催情報保存 ${e.message}`));
     }
 
     // 6艇揃っているレースは再取得しない。
@@ -269,6 +278,7 @@ async function fetchAndSaveRaceCards(base44: any, raceDate: string, timeBudgetMs
       const raceKey = buildRaceKey(raceDate, venueCode, rno);
       const t = deadlineTimes[rno - 1] || race.deadline_time;
       const doc: any = {
+        ...meetMetadataPatch({race_date:raceDate,venue_code:venueCode},seriesMetadata),
         race_key: raceKey,
         race_date: raceDate,
         venue_code: venueCode,
