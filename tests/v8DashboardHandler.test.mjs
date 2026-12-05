@@ -340,3 +340,18 @@ test('post-read failures expose safe kind, phase and counts without exception te
  assert.equal(out.body.diagnostic.selected_rows.forecasts,1);assert.ok(out.body.diagnostic.elapsed_ms>=0);
  assert.equal(Object.hasOwn(out.body,'forecasts'),false);assert.doesNotMatch(JSON.stringify(out.body),/private|credential|secret|URL/);
 });
+
+test('verification day request scopes every entity to the specified historical day',async t=>{
+  const out=await exercise(t,{body:{mode:'verification',days:1,race_date:'2026-11-22'},admin:true});
+  assert.equal(out.response.status,200);assert.equal(out.body.race_date,'2026-11-22');
+  assert.ok(out.calls.every(call=>call.query.race_date?.$in?.length===1&&call.query.race_date.$in[0]==='2026-11-22'));
+  assert.deepEqual(out.body.races,[]);
+});
+test('verification explicit date cannot expand the permitted date range',async t=>{
+  const out=await exercise(t,{body:{mode:'verification',days:1,race_date:'2026-11-16'},admin:true});
+  assert.equal(out.response.status,400);assert.equal(out.calls.length,0);
+});
+test('verification explicit date still requires administrator privileges',async t=>{
+  const out=await exercise(t,{body:{mode:'verification',days:1,race_date:'2026-11-22'}});
+  assert.equal(out.response.status,403);assert.equal(out.calls.length,0);
+});
