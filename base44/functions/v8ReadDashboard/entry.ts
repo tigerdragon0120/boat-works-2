@@ -95,7 +95,11 @@ export default async function(req:Request):Promise<Response>{
       }else{
         const days=Number(body.days??7);
         if(!Number.isInteger(days)||days<1||days>7)return Response.json({ok:false,error:'DAYS_MUST_BE_1_TO_7'},{status:400});
-        dates=Array.from({length:days},(_,i)=>jstDate(-i));
+        if(body.race_date!=null){
+          const day=body.race_date;
+          if(days!==1||!dateValid(day)||day<jstDate(-6)||day>jstDate())return Response.json({ok:false,error:'INVALID_DATE'},{status:400});
+          dates=[day];
+        }else dates=Array.from({length:days},(_,i)=>jstDate(-i));
       }
       query={race_date:{$in:dates}};raceQuery=query;
       races=await readEntity('Race',raceQuery,{budget,maxPages:16});

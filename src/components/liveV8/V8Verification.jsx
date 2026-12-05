@@ -2,7 +2,9 @@ import React, {useMemo, useState} from 'react';
 import {useAuth} from '@/lib/AuthContext';
 import {buildStudyRows, completeStudyFinal, isReplay, studyStageLabel, studySettlementIndex, studyStats, studyPairs} from './v8StudyView';
 import {finalSelectionView, finalSelectionResultView, finalSelectionStats} from './v8FinalTicketsView';
-import {BUTTON_CLASS, FIELD_CLASS, STAGES, formatTime, jstDate, latestRows, timeMs, useV8Dashboard, venueName} from './v8Client';
+import {BUTTON_CLASS, FIELD_CLASS, STAGES, formatTime, jstDate, latestRows, timeMs, venueName} from './v8Client';
+
+import {useV8VerificationDashboard} from './useV8VerificationDashboard';
 
 const yen=value=>new Intl.NumberFormat('ja-JP',{style:'currency',currency:'JPY',maximumFractionDigits:0}).format(value);
 const finite=value=>typeof value==='number'&&Number.isFinite(value);
@@ -18,7 +20,11 @@ export default function V8Verification() {
   const [venue,setVenue]=useState('ALL');
   const [buyPeriod,setBuyPeriod]=useState('TODAY');
   const [buyDate,setBuyDate]=useState(()=>jstDate());
-  const {data,loading,error,refresh}=useV8Dashboard({mode:'verification',days:7},admin);
+  const today=jstDate(), yesterday=jstDate(-1), oldest=jstDate(-6);
+  const selectedBuyDate=buyPeriod==='TODAY'?today:buyPeriod==='YESTERDAY'?yesterday:buyDate;
+  const {data,loading,error,refresh,loadedDates,requestedDates}=useV8VerificationDashboard(buyPeriod,selectedBuyDate,admin);
+  const periodLabel=buyPeriod==='ALL'?'直近7日間':selectedBuyDate;
+  const completePeriod=loadedDates.length===requestedDates.length;
   const summary=useMemo(()=>{
     const studyRows=buildStudyRows(data).filter(row=>venue==='ALL'||String(row.race.venue_code)===venue);
     const allSettled=studySettlementIndex([...(data?.verifications || []),...(data?.replay_verifications || [])]);
@@ -50,9 +56,7 @@ export default function V8Verification() {
     }
     return {studyRows,studyRecords,allSettled,researchGroups,studyCoverage,cohortPairs,liveFinal,finalStats,buyStats,externalGroups:[...extGroups.values()].map(row=>({...row,metrics:stats(row.records)})),externalExcluded:external.filter(row=>row.verification_eligible!==true).length};
   },[data,venue]);
-  const today=jstDate(), yesterday=jstDate(-1), oldest=jstDate(-6);
-  const selectedBuyDate=buyPeriod==='TODAY'?today:buyPeriod==='YESTERDAY'?yesterday:buyDate;
-  const buyDayAvailable=buyPeriod==='ALL'||(selectedBuyDate>=oldest&&selectedBuyDate<=today&&data?.race_date===today);
+  const buyDayAvailable=buyPeriod==='ALL'?loadedDates.length>0:loadedDates.includes(selectedBuyDate);
   const dailyBuy=useMemo(()=>{
     const ids=new Set(summary.studyRows.filter(row=>buyPeriod==='ALL'||row.race.race_date===selectedBuyDate).map(row=>row.race.id));
     return finalSelectionStats((data?.buy_forecasts||[]).filter(row=>ids.has(row.race_id)),studySettlementIndex([...(data?.verifications||[]),...(data?.buy_verifications||[])]),{buyOnly:true});
@@ -62,7 +66,10 @@ export default function V8Verification() {
   const liveFinal=summary.liveFinal, finalMetrics=liveFinal.metrics;
   return <section className="overflow-hidden rounded-2xl border border-sky-200 bg-white shadow-sm" aria-label="V8の買い目の保存と成績検証">
     <header className="border-b border-slate-100 bg-gradient-to-r from-sky-50 to-white p-4 sm:p-6">
-      <div className="flex flex-wrap items-start justify-between gap-3"><div><p className="text-[10px] font-extrabold tracking-[0.2em] text-sky-700">ALL RACE VERIFICATION</p><h2 className="mt-1 text-lg font-black text-slate-900 sm:text-xl">V8の買い目と結果を検証</h2><p className="mt-2 text-xs leading-6 text-slate-500">直近7日。前日・当日の展示前・展示後に保存したV8の買い目を1点100円で結果と照合します。</p></div><div className="flex items-center gap-2"><label className="w-36"><span className="sr-only">検証する会場</span><select className={FIELD_CLASS} value={venue} onChange={event=>setVenue(event.target.value)}><option value="ALL">すべての会場</option>{venues.map(([code,name])=><option key={code} value={code}>{name}</option>)}</select></label><button type="button" className={BUTTON_CLASS} disabled={loading} onClick={()=>void refresh()}>{loading?'読込中…':'再読込'}</button></div></div>
+      <div className="flex flex-wrap items-start justify-between gap-3"><div><p className="text-[10px] font-extrabold tracking-[0.2em] text-sky-700">ALL RACE VERIFICATION</p><h2 className="mt-1 text-lg font-black text-slate-900 sm:text-xl">V8の買い目と結果を検証</h2><p className="mt-2 text-xs leading-6 text-slate-500">前日・当日の展示前・展示後に保存したV8の買い目を1点100円で結果と照合します。日別に読み込みます。</p></div><div className="flex items-center gap-2"><label className="w-36"><span className="sr-only">検証する会場</span><select className={FIELD_CLASS} value={venue} onChange={event=>setVenue(event.target.value)}><option value="ALL">すべての会場</option>{venues.map(([code,name])=><option key={code} value={code}>{name}</option>)}</select></label><button type="button" className={BUTTON_CLASS} disabled={loading} onClick={()=>void refresh()}>{loading?'読込中…':'再読込'}</button></div></div>
+      <div className="mt-4 flex flex-wrap gap-2" aria-label="検証集計期間">{[['TODAY','今日'],['YESTERDAY','昨日'],['ALL','直近7日間'],['DATE','日付指定']].map(([key,label])=><button type="button" key={key} aria-pressed={buyPeriod===key} onClick={()=>setBuyPeriod(key)} className={`rounded-lg border px-3 py-2 text-xs font-bold ${buyPeriod===key?'border-sky-700 bg-sky-700 text-white':'border-sky-200 bg-white text-sky-800'}`}>{label}</button>)}</div>
+      {buyPeriod==='DATE'&&<label className="mt-3 block max-w-xs text-xs text-slate-600">開催日（直近7日間）<input type="date" className={FIELD_CLASS} min={oldest} max={today} value={buyDate} onChange={event=>{if(event.target.value>=oldest&&event.target.value<=today)setBuyDate(event.target.value);}}/></label>}
+      <p role="status" className="mt-3 text-xs text-slate-600">{periodLabel} · 読込済み {loadedDates.length}/{requestedDates.length}日{loading?' · 読込中…':''}{!completePeriod&&data?' · 以下は取得済みの日のみの暫定集計':''}{loadedDates.length?' · '+loadedDates.join('、'):''}</p>
       <div className="mt-4 flex flex-wrap gap-2 text-[11px]"><span className="rounded-full border border-sky-200 bg-white px-3 py-1.5 font-semibold text-sky-800">目標 的中率40％</span><span className="rounded-full border border-sky-200 bg-white px-3 py-1.5 font-semibold text-sky-800">目標 回収率140％</span><span className="self-center text-slate-500">目標値と観測実績を分けて表示</span></div>
     </header>
     <div className="space-y-5 p-4 sm:p-6">
@@ -71,12 +78,10 @@ export default function V8Verification() {
       {!data?<div role="status" className="rounded-xl border border-slate-200 bg-slate-50 px-4 py-6 text-sm leading-7 text-slate-600">{loading?'集計対象の保存記録を確認しています。':'保存記録を確認できていないため、件数・的中率・回収率の表示を保留しています。再読込で取得状況を確認できます。'}</div>:<>
       <section className="rounded-xl border border-sky-200 bg-sky-50/40 p-4" aria-label="日別BUY成績">
         <div className="flex flex-wrap items-center justify-between gap-3">
-          <h3 className="text-base font-black text-slate-900">{buyPeriod==='TODAY'?'本日のBUY成績':buyPeriod==='YESTERDAY'?'昨日のBUY成績':buyPeriod==='ALL'?'直近7日間のBUY成績':'指定日のBUY成績'}</h3>
-          <div className="flex flex-wrap gap-2" aria-label="BUY集計期間">{[['TODAY','今日'],['YESTERDAY','昨日'],['ALL','直近7日間'],['DATE','日付指定']].map(([key,label])=><button type="button" key={key} aria-pressed={buyPeriod===key} onClick={()=>setBuyPeriod(key)} className={`rounded-lg border px-3 py-2 text-xs font-bold ${buyPeriod===key?'border-sky-700 bg-sky-700 text-white':'border-sky-200 bg-white text-sky-800'}`}>{label}</button>)}</div>
+          <h3 className="text-base font-black text-slate-900">{buyPeriod==='TODAY'?'本日のBUY成績':buyPeriod==='YESTERDAY'?'昨日のBUY成績':buyPeriod==='ALL'?completePeriod?'直近7日間のBUY成績':'取得済み日分のBUY暫定成績':'指定日のBUY成績'}</h3>
         </div>
-        {buyPeriod==='DATE'&&<label className="mt-3 block text-xs text-slate-600">開催日（直近7日間）<input type="date" className={FIELD_CLASS} min={oldest} max={today} value={buyDate} onChange={event=>setBuyDate(event.target.value)}/></label>}
         <p className="mt-2 text-xs text-slate-500">{buyPeriod==='ALL'?`${oldest} ～ ${today}`:selectedBuyDate} · 日本時間・選択した会場 · 1点100円の検証</p>
-        {(!buyDayAvailable||error||data.race_date!==today)?<p role="status" className="mt-3 text-sm text-slate-600">対象期間の最新データを確認できていません。再読込してください。</p>:<>
+        {(!buyDayAvailable)?<p role="status" className="mt-3 text-sm text-slate-600">対象期間の最新データを確認できていません。再読込してください。</p>:<>
           <div className="mt-3 grid grid-cols-3 gap-2">{[{label:'BUYレース数',value:`${dailyBuy.saved}R`,sub:`照合済み ${dailyBuy.n}R`},{label:'的中率',value:rate(dailyBuy.hits,dailyBuy.n),sub:`的中 ${dailyBuy.hits} / ${dailyBuy.n}R`},{label:'回収率',value:rate(dailyBuy.returns,dailyBuy.stake),sub:dailyBuy.n?`検証額 ${yen(dailyBuy.stake)}`:'照合待ち'}].map(item=><div key={item.label} className="min-w-0 rounded-lg border border-sky-100 bg-white p-2 sm:p-4"><p className="text-xs font-semibold text-slate-500">{item.label}</p><p className="mt-1 text-xl font-black tabular-nums text-sky-900 sm:text-3xl">{item.value}</p><p className="mt-1 text-[10px] text-slate-500">{item.sub}</p></div>)}</div>
           <p className="mt-3 text-xs leading-6 text-slate-600">未照合 {dailyBuy.pending}R · 返還等 {dailyBuy.excluded}R · 内容確認 {dailyBuy.invalid}R · 検証上の損益 {dailyBuy.n?yen(dailyBuy.returns-dailyBuy.stake):'—'}</p>
           <p className="text-[10px] leading-5 text-slate-500">締切前の最初のBUY保存を集計。未照合・返還等は的中率と回収率の分母から除外します。</p>
@@ -84,7 +89,7 @@ export default function V8Verification() {
       </section>
       <div className="rounded-xl border border-sky-200 bg-sky-50/40 p-4">
         <h3 className="text-sm font-bold text-slate-900">全レースの蓄積状況</h3>
-        <div className="mt-3 grid grid-cols-2 gap-2 lg:grid-cols-4">{[{label:'対象レース',value:summary.studyCoverage.expected,sub:'選択した会場・直近7日'},{label:'事前展開を保存',value:summary.studyCoverage.pre,sub:`事後補完 ${summary.studyCoverage.replayPre}R を含む`},{label:'展示後予想を保存',value:summary.studyCoverage.final,sub:`事後補完 ${summary.studyCoverage.replayFinal}R を含む`},{label:'2段階を結果検証',value:summary.studyCoverage.verified,sub:'事前・展示後の両方を照合'}].map(item=><div key={item.label} className="rounded-lg border border-sky-100 bg-white p-3"><p className="text-[11px] font-semibold text-slate-500">{item.label}</p><p className="mt-1 text-2xl font-black text-sky-900">{data?item.value:'—'}<span className="ml-1 text-xs font-medium text-slate-400">R</span></p><p className="mt-2 text-[10px] leading-5 text-slate-500">{item.sub}</p></div>)}</div>
+        <div className="mt-3 grid grid-cols-2 gap-2 lg:grid-cols-4">{[{label:'対象レース',value:summary.studyCoverage.expected,sub:'選択した会場・取得済みの開催日'},{label:'事前展開を保存',value:summary.studyCoverage.pre,sub:`事後補完 ${summary.studyCoverage.replayPre}R を含む`},{label:'展示後予想を保存',value:summary.studyCoverage.final,sub:`事後補完 ${summary.studyCoverage.replayFinal}R を含む`},{label:'2段階を結果検証',value:summary.studyCoverage.verified,sub:'事前・展示後の両方を照合'}].map(item=><div key={item.label} className="rounded-lg border border-sky-100 bg-white p-3"><p className="text-[11px] font-semibold text-slate-500">{item.label}</p><p className="mt-1 text-2xl font-black text-sky-900">{data?item.value:'—'}<span className="ml-1 text-xs font-medium text-slate-400">R</span></p><p className="mt-2 text-[10px] leading-5 text-slate-500">{item.sub}</p></div>)}</div>
         <p className="mt-3 text-[11px] leading-5 text-slate-600">展示データ取得待ち {summary.studyCoverage.exhibitionPending}R · 返還等の確認済み {summary.studyCoverage.excluded}R · 中止 {summary.studyCoverage.cancelled}R。未取得の段階は補完し、予想と確定結果が揃ったものから照合します。</p>
       </div>
       <section className="overflow-hidden rounded-xl border border-sky-200 bg-white" aria-label="最終選抜とBUYの独立した検証成績">

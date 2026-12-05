@@ -98,7 +98,7 @@ export function displayForecastStatus(forecast, now=Date.now(), race=null, {ambi
   if (forecast.stage!=='FINAL') return {key:'PRE',label:'事前保存・展示待ち',tone:'sky'};
   return {key:'READY',label:'V8買い目・保存済み',tone:'emerald'};
 }
-async function readV8Dashboard(parameters) {
+export async function readV8Dashboard(parameters) {
   try {
     const response=await base44.functions.invoke('v8ReadDashboard',parameters);
     const data=response?.data;
