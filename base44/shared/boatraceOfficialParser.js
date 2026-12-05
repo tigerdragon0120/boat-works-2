@@ -254,7 +254,7 @@ export function parseRaceCard(html, raceDate, venueCode, venueName, raceNumber =
   }
 
   // レース種別
-  const RACE_TYPES = ["優勝戦", "準優勝戦", "特選", "選抜", "予選", "一般", "特別", "進入固定"];
+  const RACE_TYPES = ["準優勝戦", "優勝戦", "特選", "選抜", "予選", "一般", "特別", "進入固定"];
   let raceType = "一般";
   for (const t of RACE_TYPES) {
     if (raceName.includes(t)) { raceType = t; break; }
