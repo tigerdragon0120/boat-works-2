@@ -1,7 +1,7 @@
 // Time-causal automatic learning. Stable model identity does not include refresh time.
 import {readV8Rows,jstDate,dateValid} from './v8Repository.js';
 import {buildPlacementProfile,validatePlacementProfile,PLACEMENT_PROFILE_REVISION} from './v8ClassPlacement.js';
-import {buildJointCalibration,validateJointCalibration,JOINT_MODEL_ID,JOINT_CALIBRATION_REVISION} from './v8JointCalibration.js';
+import {buildJointCalibration,validateJointCalibration,compareJointIncumbent,JOINT_MODEL_ID,JOINT_CALIBRATION_REVISION} from './v8JointCalibration.js';
 import {TRIFECTA_PROBABILITY_REVISION,PROBABILITY_FEATURE_REVISION} from './v8TrifectaProbability.js';
 import {withResearchLease} from './v8ResearchTableStore.js';
 export const CALIBRATION_REVISION=JOINT_CALIBRATION_REVISION;
@@ -68,6 +68,12 @@ async function saveRecord(sr,payload,guard){
   cache=null;
   return {created:true,id:saved.id,status:payload.status};
 }
+async function candidateAgainstIncumbent(sr,calibration,rows,now,guard){
+  if(calibration.status!=='VALIDATED')return calibration;
+  const records=list(await guard.call(()=>sr.EngineCalibration.filter({engine:CALIBRATION_MODEL_ID,calibration_key:calibration.calibration_key,status:'VALIDATED'},{sort:'-computed_at',limit:10}),'JOINT_INCUMBENT_LOOKUP'));
+  const incumbent=records.find(r=>validateJointCalibration(r,{asOf:now,stage:calibration.stage,modelRevision:calibration.model_revision}).ok);
+  return compareJointIncumbent(calibration,incumbent,rows,now);
+}
 export async function refreshV8Learning(client,{date=null,days=MAX_LOOKBACK_DAYS,budgetMs=30000}={}){
   const budget=Math.max(6000,Math.min(45000,Number(budgetMs)||30000));
   return withResearchLease(client.asServiceRole.entities,'V8_DATA_LEARNING_REFRESH',
@@ -119,7 +125,7 @@ async function refreshV8LearningUnlocked(client,{date,days,guard}){
       profile_id:profile.profile_id,saved:saved.created,reasons:profile.reasons,rejections:profile.rejections});
     if(stage==='DAY_BEFORE')continue;
     guard.check(3000);
-    const calibration=buildJointCalibration({rows:stageRows,now,stage,modelRevision:TRIFECTA_PROBABILITY_REVISION});
+    const calibration=await candidateAgainstIncumbent(sr,buildJointCalibration({rows:stageRows,now,stage,modelRevision:TRIFECTA_PROBABILITY_REVISION}),stageRows,now,guard);
     guard.check(1500);
     const stored=await saveRecord(sr,{engine:CALIBRATION_MODEL_ID,...calibration,lookback_days:readDays.length,
       sample_count:(calibration.train_period?.count||0)+(calibration.eval_period?.count||0)},guard);
@@ -181,9 +187,11 @@ export async function refreshV8JointLearning(client,{date=null,days=7,budgetMs=4
         {budget:Math.min(end-7000,Date.now()+15000),maxPages:35,fields:JOINT_INDEX_FIELDS});
       const selected=selectJointResearchIndex(index,now);
       const full=[];
-      for(let i=0;i<selected.length;i+=100){
+      const chunks=[];for(let i=0;i<selected.length;i+=100)chunks.push(selected.slice(i,i+100));
+      for(let i=0;i<chunks.length;i+=3){
         guard.check(6500);
-        const chunk=selected.slice(i,i+100),ids=chunk.map(r=>r.id);
+        await Promise.all(chunks.slice(i,i+3).map(async chunk=>{
+        const ids=chunk.map(r=>r.id);
         const batch=await readV8Rows(sr.V8RaceResearch,{id:{$in:ids},stage:target},
           {budget:Math.min(end-5500,Date.now()+9000),maxPages:3,fields:JOINT_MODEL_FIELDS});
         const byId=new Map(batch.map(row=>[row.id,row]));
@@ -193,9 +201,10 @@ export async function refreshV8JointLearning(client,{date=null,days=7,budgetMs=4
           if(row.research_key!==r.research_key||row.forecast_id!==r.forecast_id||row.race_key!==r.race_key||row.result?.trifecta!==r.result?.trifecta||row.built_at!==r.built_at)throw new Error('JOINT_SOURCE_CHANGED');
           full.push(row);
         }
+        }));
       }
       guard.check(4000);
-      const calibration=buildJointCalibration({rows:full,now,stage:target,modelRevision:TRIFECTA_PROBABILITY_REVISION});
+      const calibration=await candidateAgainstIncumbent(sr,buildJointCalibration({rows:full,now,stage:target,modelRevision:TRIFECTA_PROBABILITY_REVISION}),full,now,guard);
       guard.check(1500);
       const saved=await saveRecord(sr,{engine:CALIBRATION_MODEL_ID,...calibration,lookback_days:dates.length,
         sample_count:(calibration.train_period?.count||0)+(calibration.eval_period?.count||0)},guard);

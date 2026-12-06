@@ -396,7 +396,7 @@ function evaluationReasons(metrics, trainCount, evalCount, bias=null) {
   }
   if (metrics.eval.logloss > metrics.unfitted_eval.logloss + METRIC_TOLERANCE) reasons.push('HELDOUT_JOINT_LOGLOSS_REGRESSION');
   if (metrics.eval.brier > metrics.unfitted_eval.brier + METRIC_TOLERANCE) reasons.push('HELDOUT_JOINT_BRIER_REGRESSION');
-  if(bias!==null){
+  if(bias!==null||metrics.eval?.head_logloss!==undefined){
     const m=metrics.eval,b=metrics.unfitted_eval;
     if(![m,b].every(x=>finite(x.head_logloss)&&x.head_logloss>=0&&['head_top1','head_top2','top12_hits'].every(k=>Number.isInteger(x[k])&&x[k]>=0&&x[k]<=evalCount)))reasons.push('HELDOUT_HEAD_METRICS_INVALID');
     else {
@@ -615,4 +615,21 @@ export function applyJointCalibration(model, record, options = {}) {
     model: output,
     reasons: output.calibration_check?.reasons || ['CALIBRATION_CHECK_UNAVAILABLE'],
   };
+}
+
+// Compare a new candidate with the incumbent only on days neither model used
+// for fitting or incumbent selection. Keep the incumbent on an inconclusive test.
+export function compareJointIncumbent(candidate,incumbent,rows,now){
+  if(candidate?.status!=='VALIDATED'||!incumbent)return candidate;
+  const reject=reason=>({...candidate,status:'REJECTED',version:null,reasons:[...(candidate.reasons||[]),reason]});
+  if(JSON.stringify(candidate.parameter)===JSON.stringify(incumbent.parameter))return reject('INCUMBENT_PARAMETERS_UNCHANGED');
+  const selected=selectJointCalibrationSamples(rows,{now,stage:candidate.stage,modelRevision:candidate.model_revision});
+  const start=candidate.eval_period?.first_race_date,end=candidate.eval_period?.last_race_date,priorEnd=incumbent.eval_period?.last_race_date;
+  const unseen=selected.samples.filter(r=>r.race_date>=start&&r.race_date<=end&&r.race_date>priorEnd);
+  if(unseen.length<Math.max(30,candidate.requirements.min_eval_samples))return reject('INCUMBENT_UNSEEN_EVAL_INSUFFICIENT');
+  const score=p=>metric(unseen,p.head_scale,p.conditional_scale,p.head_bias??null);
+  const a=score(candidate.parameter),b=score(incumbent.parameter);
+  if(!a||!b||a.logloss>b.logloss+METRIC_TOLERANCE||a.brier>b.brier+METRIC_TOLERANCE||a.head_logloss>b.head_logloss+METRIC_TOLERANCE||a.head_top1<b.head_top1||a.head_top2<b.head_top2||a.top12_hits<b.top12_hits)return reject('INCUMBENT_UNSEEN_EVAL_REGRESSION');
+  if(!(a.logloss<b.logloss-METRIC_TOLERANCE||a.head_logloss<b.head_logloss-METRIC_TOLERANCE||a.top12_hits>b.top12_hits||a.head_top1>b.head_top1))return reject('INCUMBENT_UNSEEN_EVAL_NO_IMPROVEMENT');
+  return candidate;
 }
