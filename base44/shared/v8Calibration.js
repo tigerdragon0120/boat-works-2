@@ -74,13 +74,13 @@ async function candidateAgainstIncumbent(sr,calibration,rows,now,guard){
   const incumbent=records.find(r=>validateJointCalibration(r,{asOf:now,stage:calibration.stage,modelRevision:calibration.model_revision}).ok);
   return compareJointIncumbent(calibration,incumbent,rows,now);
 }
-export async function refreshV8Learning(client,{date=null,days=MAX_LOOKBACK_DAYS,budgetMs=30000}={}){
+export async function refreshV8Learning(client,{date=null,days=MAX_LOOKBACK_DAYS,budgetMs=30000,placementOnly=false}={}){
   const budget=Math.max(6000,Math.min(45000,Number(budgetMs)||30000));
   return withResearchLease(client.asServiceRole.entities,'V8_DATA_LEARNING_REFRESH',
     {budgetMs:budget,fnName:'refreshV8Learning',minWorkMs:5000},
-    guard=>refreshV8LearningUnlocked(client,{date,days,guard}));
+    guard=>refreshV8LearningUnlocked(client,{date,days,guard,placementOnly}));
 }
-async function refreshV8LearningUnlocked(client,{date,days,guard}){
+async function refreshV8LearningUnlocked(client,{date,days,guard,placementOnly}){
   const sr=client.asServiceRole.entities,started=Date.now(),now=new Date(started).toISOString();
   const end=started+guard.remaining();
   const day=dateValid(date)?date:jstDate(-1),maximum=Math.max(1,Math.min(MAX_LOOKBACK_DAYS,Number(days)||MAX_LOOKBACK_DAYS));
@@ -123,7 +123,7 @@ async function refreshV8LearningUnlocked(client,{date,days,guard}){
       profile,reasons:profile.reasons||[]},guard);
     profiles.push({stage,status:profile.status,races:profile.race_count,boat_samples:profile.sample_size,
       profile_id:profile.profile_id,saved:saved.created,reasons:profile.reasons,rejections:profile.rejections});
-    if(stage==='DAY_BEFORE')continue;
+    if(stage==='DAY_BEFORE'||placementOnly)continue;
     guard.check(3000);
     const calibration=await candidateAgainstIncumbent(sr,buildJointCalibration({rows:stageRows,now,stage,modelRevision:TRIFECTA_PROBABILITY_REVISION}),stageRows,now,guard);
     guard.check(1500);
@@ -149,9 +149,12 @@ async function refreshV8LearningUnlocked(client,{date,days,guard}){
 // Joint-only learning reads a compact index across complete historical dates, then
 // retrieves immutable stored distributions for the selected physical races only.
 // No derived/replayed distribution can become training input.
-const JOINT_INDEX_FIELDS=['id','research_key','research_version_key','race_key','race_date','stage','forecast_id','forecast_key','forecast_revision','record_mode','built_at','snapshot','coverage.has_result','result.trifecta','result.status','result.cancelled','probability.source','probability.revision','probability.feature_revision','probability.status'];
-const JOINT_MODEL_FIELDS=[...JOINT_INDEX_FIELDS,'probability.stage','probability.head_temperature','probability.role_temperature','probability.probability_calibrated','probability.calibration','probability.calibration_model','probability.base_head.boat_number','probability.base_head.probability','probability.base_combinations.ticket','probability.base_combinations.probability','probability.head.boat_number','probability.head.probability','probability.combinations.ticket','probability.combinations.probability'];
-export function selectJointResearchIndex(input,now,feature=PROBABILITY_FEATURE_REVISION){
+// Base44 field projection reliably returns whole top-level fields. Nested
+// field filters work, but nested field projections may silently omit objects.
+const JOINT_INDEX_FIELDS=['id','research_key','research_version_key','race_key','race_date','stage','forecast_id','forecast_key','forecast_revision','record_mode','built_at','snapshot','coverage','result'];
+const JOINT_MODEL_FIELDS=[...JOINT_INDEX_FIELDS,'probability'];
+const jointSource=(p,feature)=>p?.source==='STORED'&&p.revision===TRIFECTA_PROBABILITY_REVISION&&p.feature_revision===feature&&p.status==='READY';
+export function selectJointResearchIndex(input,now,feature=PROBABILITY_FEATURE_REVISION,eligibleIds=null){
   const latest=new Map(),ambiguous=new Set();
   for(const row of input.map(normalize)){
     const t=time(row.built_at);if(!row.research_key||!row.race_key||!row.id||t===null||t>time(now))continue;
@@ -165,8 +168,7 @@ export function selectJointResearchIndex(input,now,feature=PROBABILITY_FEATURE_R
     const set=labels.get(key)||new Set();set.add(label);labels.set(key,set);
     const p=row.probability,clocks=row.snapshot||{};
     if(!/^([1-6])-([1-6])-([1-6])$/.test(label)||new Set(label.split('-')).size!==3||
-      row.record_mode==='REPLAY'||p?.source!=='STORED'||p.revision!==TRIFECTA_PROBABILITY_REVISION||
-      p.feature_revision!==feature||p.status!=='READY'||!row.forecast_id||!row.forecast_key)continue;
+      row.record_mode==='REPLAY'||(eligibleIds?!eligibleIds.has(row.id):!jointSource(p,feature))||!row.forecast_id||!row.forecast_key)continue;
     const generated=time(clocks.generated_at),created=time(clocks.forecast_created_at),deadline=time(clocks.deadline),at=time(clocks.input_as_of);
     if([generated,created,deadline,at].some(x=>x===null)||at>generated||generated>=deadline||created>deadline||created<generated)continue;
     const prev=chosen.get(key),previous=time(prev?.snapshot?.generated_at);
@@ -183,11 +185,20 @@ export async function refreshV8JointLearning(client,{date=null,days=7,budgetMs=4
       const sr=client.asServiceRole.entities,started=Date.now(),now=new Date(started).toISOString();
       const day=dateValid(date)&&date<=jstDate(-1)?date:jstDate(-1),end=started+guard.remaining();
       const dates=Array.from({length:Math.max(5,Math.min(7,Number(days)||7))},(_,i)=>new Date(Date.parse(day+'T00:00:00Z')-i*86400000).toISOString().slice(0,10));
-      const index=await readV8Rows(sr.V8RaceResearch,{race_date:{$in:dates},stage:target,'revisions.research_table':'V8_RESEARCH_TABLE_3_JOINT_CONTEXT','probability.revision':TRIFECTA_PROBABILITY_REVISION,'probability.feature_revision':PROBABILITY_FEATURE_REVISION},
-        {budget:Math.min(end-7000,Date.now()+15000),maxPages:35,fields:JOINT_INDEX_FIELDS});
-      const selected=selectJointResearchIndex(index,now);
+      const filter={race_date:{$in:dates},stage:target,'revisions.research_table':'V8_RESEARCH_TABLE_3_JOINT_CONTEXT'};
+      const readDeadline=Math.min(end-9000,Date.now()+16000);
+      const [index,eligible]=await Promise.all([
+        readV8Rows(sr.V8RaceResearch,filter,{budget:readDeadline,maxPages:40,fields:JOINT_INDEX_FIELDS}),
+        readV8Rows(sr.V8RaceResearch,{...filter,'probability.source':'STORED','probability.revision':TRIFECTA_PROBABILITY_REVISION,'probability.feature_revision':PROBABILITY_FEATURE_REVISION,'probability.status':'READY'},
+          {budget:readDeadline,maxPages:25,fields:['id']})
+      ]);
+      const eligibleIds=new Set(eligible.map(r=>r.id));
+      const selected=selectJointResearchIndex(index,now,PROBABILITY_FEATURE_REVISION,eligibleIds);
+      if(eligible.length&&!index.some(r=>eligibleIds.has(r.id)))throw new Error('JOINT_INDEX_MISMATCH');
+      // A missing top-level projection must not be reported as no training data.
+      if(index.some(r=>!r.snapshot||!r.coverage||!r.research_key))throw new Error('JOINT_INDEX_PROJECTION_INCOMPLETE');
       const full=[];
-      const chunks=[];for(let i=0;i<selected.length;i+=100)chunks.push(selected.slice(i,i+100));
+      const chunks=[];for(let i=0;i<selected.length;i+=40)chunks.push(selected.slice(i,i+40));
       for(let i=0;i<chunks.length;i+=3){
         guard.check(6500);
         await Promise.all(chunks.slice(i,i+3).map(async chunk=>{
@@ -198,7 +209,9 @@ export async function refreshV8JointLearning(client,{date=null,days=7,budgetMs=4
         if(byId.size!==ids.length||ids.some(id=>!byId.has(id)))throw new Error('JOINT_SOURCE_INCOMPLETE');
         for(const r of chunk){
           const row=normalize(byId.get(r.id));
-          if(row.research_key!==r.research_key||row.forecast_id!==r.forecast_id||row.race_key!==r.race_key||row.result?.trifecta!==r.result?.trifecta||row.built_at!==r.built_at)throw new Error('JOINT_SOURCE_CHANGED');
+          if(row.research_key!==r.research_key||row.forecast_id!==r.forecast_id||row.race_key!==r.race_key||row.result?.trifecta!==r.result?.trifecta||row.built_at!==r.built_at||!jointSource(row.probability,PROBABILITY_FEATURE_REVISION))throw new Error('JOINT_SOURCE_CHANGED');
+          // Retain only learning fields, not the provider's detailed scenario evidence.
+          const p=row.probability;row.probability={source:p.source,revision:p.revision,stage:p.stage,status:p.status,feature_revision:p.feature_revision,head_temperature:p.head_temperature,role_temperature:p.role_temperature,probability_calibrated:p.probability_calibrated,calibration:p.calibration,calibration_model:p.calibration_model,head:p.head?.map(h=>({boat_number:h.boat_number,probability:h.probability})),combinations:p.combinations?.map(c=>({ticket:c.ticket,probability:c.probability})),base_head:p.base_head?.map(h=>({boat_number:h.boat_number,probability:h.probability})),base_combinations:p.base_combinations?.map(c=>({ticket:c.ticket,probability:c.probability}))};
           full.push(row);
         }
         }));
@@ -209,7 +222,7 @@ export async function refreshV8JointLearning(client,{date=null,days=7,budgetMs=4
       const saved=await saveRecord(sr,{engine:CALIBRATION_MODEL_ID,...calibration,lookback_days:dates.length,
         sample_count:(calibration.train_period?.count||0)+(calibration.eval_period?.count||0)},guard);
       return {ok:true,stage:target,date:day,read_days:dates,index_rows:index.length,selected_rows:selected.length,
-        status:calibration.status,selection:calibration.selection,train:calibration.train_period,eval:calibration.eval_period,
+        status:calibration.status,eligible_index_rows:eligible.length,selection:calibration.selection,train:calibration.train_period,eval:calibration.eval_period,
         reasons:calibration.reasons,metrics:calibration.metrics,saved:saved.created};
     });
 }
