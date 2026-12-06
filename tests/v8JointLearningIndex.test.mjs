@@ -15,3 +15,13 @@ test('latest correction conflict, pending label, future input, and stale source 
  assert.equal(selectJointResearchIndex([row,{...row,id:'r3',built_at:'2026-12-05T01:30:00Z',coverage:{has_result:false}}],now).length,0);
  assert.equal(selectJointResearchIndex([{...row,snapshot:{...row.snapshot,input_as_of:'2026-12-05T01:01:00Z'}}],now).length,0);
 });
+test('real provider top-level projection selects eligible ID without inventing probability fields',()=>{
+ const projected={...row};delete projected.probability;
+ const chosen=selectJointResearchIndex([projected],now,PROBABILITY_FEATURE_REVISION,new Set([row.id]));
+ assert.deepEqual(chosen.map(r=>r.id),[row.id]);
+ assert.equal(selectJointResearchIndex([projected],now).length,0);
+ const correction={...projected,id:'r2',built_at:'2026-12-05T01:30:00Z',coverage:{has_result:false}};
+ assert.equal(selectJointResearchIndex([projected,correction],now,PROBABILITY_FEATURE_REVISION,new Set([row.id])).length,0);
+ const conflicting={...projected,id:'r3',research_key:'rk3',result:{trifecta:'2-1-3'}};
+ assert.equal(selectJointResearchIndex([projected,conflicting],now,PROBABILITY_FEATURE_REVISION,new Set([row.id])).length,0);
+});
