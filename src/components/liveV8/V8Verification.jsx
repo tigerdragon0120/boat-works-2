@@ -5,6 +5,7 @@ import {finalSelectionView, finalSelectionResultView, finalSelectionStats} from 
 import {BUTTON_CLASS, FIELD_CLASS, STAGES, formatTime, jstDate, latestRows, timeMs, venueName} from './v8Client';
 
 import {useV8VerificationDashboard} from './useV8VerificationDashboard';
+import V8MissAnalysis from './V8MissAnalysis';
 
 const yen=value=>new Intl.NumberFormat('ja-JP',{style:'currency',currency:'JPY',maximumFractionDigits:0}).format(value);
 const finite=value=>typeof value==='number'&&Number.isFinite(value);
@@ -87,6 +88,7 @@ export default function V8Verification() {
           <p className="text-[10px] leading-5 text-slate-500">締切前の最初のBUY保存を集計。未照合・返還等は的中率と回収率の分母から除外します。</p>
         </>}
       </section>
+      <V8MissAnalysis summary={summary} data={data} partial={!completePeriod}/>
       <div className="rounded-xl border border-sky-200 bg-sky-50/40 p-4">
         <h3 className="text-sm font-bold text-slate-900">全レースの蓄積状況</h3>
         <div className="mt-3 grid grid-cols-2 gap-2 lg:grid-cols-4">{[{label:'対象レース',value:summary.studyCoverage.expected,sub:'選択した会場・取得済みの開催日'},{label:'事前展開を保存',value:summary.studyCoverage.pre,sub:`事後補完 ${summary.studyCoverage.replayPre}R を含む`},{label:'展示後予想を保存',value:summary.studyCoverage.final,sub:`事後補完 ${summary.studyCoverage.replayFinal}R を含む`},{label:'2段階を結果検証',value:summary.studyCoverage.verified,sub:'事前・展示後の両方を照合'}].map(item=><div key={item.label} className="rounded-lg border border-sky-100 bg-white p-3"><p className="text-[11px] font-semibold text-slate-500">{item.label}</p><p className="mt-1 text-2xl font-black text-sky-900">{data?item.value:'—'}<span className="ml-1 text-xs font-medium text-slate-400">R</span></p><p className="mt-2 text-[10px] leading-5 text-slate-500">{item.sub}</p></div>)}</div>

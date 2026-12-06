@@ -15,13 +15,13 @@ const verificationFields:Record<string,string[]>={
   V8RaceForecast:['id','revision','forecast_key','race_id','race_key','race_date','venue_code','venue_name','race_number','deadline','stage','record_mode',
     'generated_at','created_date','input_as_of','quality','exhibition_complete','research_tickets','comparison.baseline_id','baseline_id',
     'decision.status','decision.tickets','decision.valid_until','decision.odds_captured_at',
-    'provenance.result_excluded','provenance.reconstruction','provenance.input_fields_whitelisted',
+    'provenance.result_excluded','provenance.reconstruction','provenance.input_fields_whitelisted','provenance.meet_form_key',
     'final_selection.revision','final_selection.status','final_selection.stage','final_selection.probability_calibrated',
     'final_selection.tickets','final_selection.ticket_count','final_selection.policy_revision',
     'final_selection.ranked_tickets.rank','final_selection.ranked_tickets.ticket','final_selection.ranked_tickets.score'],
   V8ForecastVerification:['id','revision','verification_key','source_kind','forecast_id','external_id','race_id','race_key','race_date','venue_code','venue_name',
     'race_number','stage','status','research_tickets','research_hit','research_stake','research_return','information_fee','result_trifecta',
-    'final_selection_result','buy_selected','created_date'],
+    'final_selection_result','buy_selected','created_date','result_payout','actual_winning_method'],
   V8ExternalPrediction:['id','use_scope','verification_eligible','race_id','race_key','race_date','venue_code','venue_name','race_number',
     'source_name','forecaster_name','stage','generated_at','recorded_at','created_date'],
 };
@@ -76,6 +76,26 @@ export default async function(req:Request):Promise<Response>{
     }
   };
   try{
+    // Optional, bounded rank lookup: the normal verification read never loads full distributions.
+    if(mode==='verification'&&body.rank_items!==undefined){
+      const day=body.race_date,items=body.rank_items;
+      const validTicket=(t:any)=>typeof t==='string'&&/^[1-6]-[1-6]-[1-6]$/.test(t)&&new Set(t.split('-')).size===3;
+      if(body.days!==1||!dateValid(day)||day<jstDate(-6)||day>jstDate()||!Array.isArray(items)||items.length<1||items.length>100||
+         items.some((i:any)=>!i||typeof i.id!=='string'||!/^[a-zA-Z0-9_-]{5,80}$/.test(i.id)||!validTicket(i.ticket))||new Set(items.map((i:any)=>i.id)).size!==items.length)
+        return Response.json({ok:false,error:'INVALID_RANK_REQUEST'},{status:400});
+      phase='READ_RANKS';
+      const rows=await readV8Rows(sr.V8RaceForecast,{id:{$in:items.map((i:any)=>i.id)},race_date:day},{budget:Math.min(budget,Date.now()+9000),maxPages:2,fields:['id','race_date','stage','record_mode','probability_model.status','probability_model.combinations.ticket','probability_model.combinations.probability']});
+      const groups=groupBy(rows,'id');
+      const ranks=items.flatMap((item:any)=>{
+        const group=groups.get(item.id),row=group?.length===1?group[0]:null,model=row?.probability_model,combos=model?.combinations;
+        if(row?.race_date!==day||row.stage!=='FINAL'||row.record_mode==='REPLAY'||model?.status!=='READY'||!Array.isArray(combos)||combos.length!==120||
+           new Set(combos.map((c:any)=>c?.ticket)).size!==120||!combos.every((c:any)=>validTicket(c?.ticket)&&typeof c.probability==='number'&&Number.isFinite(c.probability)&&c.probability>=0&&c.probability<=1)||
+           Math.abs(combos.reduce((sum:number,c:any)=>sum+c.probability,0)-1)>1e-6)return [];
+        const sorted=[...combos].sort((a:any,b:any)=>b.probability-a.probability||a.ticket.localeCompare(b.ticket));
+        return [{id:item.id,ticket:item.ticket,rank:sorted.findIndex((c:any)=>c.ticket===item.ticket)+1}];
+      });
+      return Response.json({ok:true,race_date:day,ranks},{headers:{'Cache-Control':'private, no-store'}});
+    }
     let query:any={},raceQuery:any={},races:any[]=[],dates:string[]=[];
     if(mode==='race'){
       if(typeof body.race_id!=='string'||!/^[a-zA-Z0-9_-]{5,80}$/.test(body.race_id))return Response.json({ok:false,error:'INVALID_RACE'},{status:400});
