@@ -4,10 +4,22 @@
 // settled races so result corrections and later verifications are not lost.
 import {readV8Rows,groupBy} from './v8Repository.js';
 import {selectResearchForecast,buildResearchRow,researchCoverage,researchVersionKey,RESEARCH_TABLE_REVISION} from './v8ResearchTable.js';
-import {acquireLock,releaseLock} from './concurrencyLock.js';
+import {releaseLock} from './concurrencyLock.js';
 
 const activeResearchRuns=new Set();
 const LEASE_TTL_MS=120000;
+// Only this research lease uses the dual response adapter. Do not change
+// the legacy locks of unrelated prediction/verification workers.
+async function readActiveResearchLocks(sr,key){
+  const result=await sr.ProcessLock.filter({lock_key:key,status:'active'},{sort:'-acquired_at',limit:100});
+  const rows=Array.isArray(result)?result:result?.items;
+  if(!Array.isArray(rows)||(Array.isArray(result)?rows.length>=100:result.has_more!==false||!!result.next_cursor))
+    throw new Error('LOCK_READ_INCOMPLETE');
+  if(rows.some(r=>!r?.id||r.lock_key!==key||r.status!=='active'||!Number.isFinite(Date.parse(r.expires_at)))||
+    new Set(rows.map(r=>r.id)).size!==rows.length)throw new Error('LOCK_READ_INVALID');
+  return rows.filter(r=>Date.parse(r.expires_at)>Date.now());
+}
+
 
 // Shared by every caller, including the scheduled workflow and manual handler.
 // The existing lease API is best-effort, so confirm that no competing active
@@ -39,12 +51,18 @@ export async function withResearchLease(sr,key,{budgetMs,fnName,minWorkMs=5000},
     },
   };
   try{
-    lock=await guard.call(()=>acquireLock(client,key,fnName,LEASE_TTL_MS),'LOCK_ACQUIRE',true);
-    if(!lock)response={ok:false,status:'DEFERRED',reason:'RESEARCH_LOCKED',retry:'NEXT_RUN'};
+    const before=await guard.call(()=>readActiveResearchLocks(sr,key),'LOCK_READ');
+    if(before.length)response={ok:false,status:'DEFERRED',reason:'RESEARCH_LOCKED',retry:'NEXT_RUN'};
     else{
-      const current=await guard.call(()=>sr.ProcessLock.filter({lock_key:key,status:'active'},'-acquired_at',100),'LOCK_CONFIRM');
-      if(!Array.isArray(current))throw fail('LOCK_STATE_UNCONFIRMED');
-      const live=current.filter(row=>Number.isFinite(Date.parse(row.expires_at))&&Date.parse(row.expires_at)>Date.now());
+      // Never delete someone else's expired locks. A timed-out create remains
+      // protected by its own expiry; only a confirmed own ID may be released.
+      lock=await guard.call(async()=>{
+        const at=Date.now();
+        const created=await sr.ProcessLock.create({lock_key:key,owner:fnName+'_'+Math.random().toString(36).slice(2),acquired_at:new Date(at).toISOString(),expires_at:new Date(at+LEASE_TTL_MS).toISOString(),status:'active'});
+        if(!created?.id)throw fail('LOCK_CREATE_UNCONFIRMED');
+        return created.id;
+      },'LOCK_ACQUIRE',true);
+      const live=await guard.call(()=>readActiveResearchLocks(sr,key),'LOCK_CONFIRM');
       if(!live.some(row=>row.id===lock)||live.some(row=>row.id!==lock)){
         response={ok:false,status:'DEFERRED',reason:'CONCURRENT_LEASE_DETECTED',retry:'NEXT_RUN'};
       }else{
@@ -53,7 +71,7 @@ export async function withResearchLease(sr,key,{budgetMs,fnName,minWorkMs=5000},
       }
     }
   }catch(error){
-    response={ok:false,status:'DEFERRED',reason:error?.research_deferred?error.message:'RESEARCH_LEASE_OR_WORK_FAILED',
+    response={ok:false,status:'DEFERRED',reason:error?.research_deferred||/^LOCK_[A-Z_]+$/.test(String(error?.message||''))?error.message:'RESEARCH_LEASE_OR_WORK_FAILED',
       retry:'NEXT_RUN'};
   }finally{
     // Promise.race does not cancel SDK writes. Retain the lease until expiry

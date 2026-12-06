@@ -322,3 +322,13 @@ test('learning reports confirmed partial writes when remaining fit budget is exh
     assert.equal(sr.EngineCalibration.rows.length,1);assert.equal(sr.ProcessLock.rows[0].status,'released');
   }finally{Date.now=originalNow;}
 });
+
+test('research lease accepts complete cursor response, refuses incomplete response',async()=>{
+ const {sr}=fixture(),original=sr.ProcessLock.filter.bind(sr.ProcessLock);
+ sr.ProcessLock.filter=async(q,o)=>({items:await original(q,o),has_more:false,next_cursor:null});
+ const result=await withResearchLease(sr,'cursor',{budgetMs:10000,fnName:'test'},async()=>({ok:true}));
+ assert.equal(result.ok,true);assert.equal(sr.ProcessLock.rows.at(-1).status,'released');
+ sr.ProcessLock.filter=async()=>({items:[],has_more:true,next_cursor:'more'});
+ const held=await withResearchLease(sr,'incomplete',{budgetMs:10000,fnName:'test'},async()=>{throw Error('must not run');});
+ assert.equal(held.reason,'LOCK_READ_INCOMPLETE');assert.equal(sr.ProcessLock.rows.length,1);
+});
