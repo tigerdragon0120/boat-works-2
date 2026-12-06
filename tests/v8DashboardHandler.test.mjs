@@ -355,3 +355,25 @@ test('verification explicit date still requires administrator privileges',async 
   const out=await exercise(t,{body:{mode:'verification',days:1,race_date:'2026-11-22'}});
   assert.equal(out.response.status,403);assert.equal(out.calls.length,0);
 });
+
+test('optional rank lookup is projected, day-scoped and admin-only',async t=>{
+ const combinations=[];for(let a=1;a<=6;a++)for(let b=1;b<=6;b++)for(let c=1;c<=6;c++)if(new Set([a,b,c]).size===3)combinations.push({ticket:[a,b,c].join('-'),probability:1/120});
+ const f={...forecast(),probability_model:{status:'READY',combinations}};
+ const body={mode:'verification',days:1,race_date:race.race_date,rank_items:[{id:f.id,ticket:'1-2-3'}]};
+ const out=await exercise(t,{body,admin:true,projectFields:true,forecasts:[f]});
+ assert.equal(out.response.status,200);
+ assert.deepEqual(out.body.ranks,[{id:f.id,ticket:'1-2-3',rank:1}]);
+ assert.equal(out.calls.length,1);assert.equal(out.calls[0].entity,'V8RaceForecast');
+ assert.equal(out.calls[0].query.race_date,race.race_date);
+ assert.deepEqual(out.calls[0].query.id,{$in:[f.id]});
+ assert.equal(Object.hasOwn(out.body,'forecasts'),false);
+});
+test('optional rank lookup refuses non-admin and malformed scope',async t=>{
+ const out=await exercise(t,{body:{mode:'verification',days:1,race_date:race.race_date,rank_items:[{id:'forecast-1',ticket:'1-2-3'}]}});
+ assert.equal(out.response.status,403);assert.equal(out.calls.length,0);
+});
+test('optional rank lookup does not invent a rank for incomplete saved model',async t=>{
+ const f={...forecast(),probability_model:{status:'READY',combinations:[{ticket:'1-2-3',probability:1}]}};
+ const out=await exercise(t,{body:{mode:'verification',days:1,race_date:race.race_date,rank_items:[{id:f.id,ticket:'1-2-3'}]},admin:true,projectFields:true,forecasts:[f]});
+ assert.equal(out.response.status,200);assert.deepEqual(out.body.ranks,[]);
+});
