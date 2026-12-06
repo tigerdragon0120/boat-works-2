@@ -28,7 +28,7 @@ export async function withResearchLease(sr,key,{budgetMs,fnName,minWorkMs=5000},
   const started=Date.now(),end=started+budgetMs,client={asServiceRole:{entities:sr}};
   if(activeResearchRuns.has(key))return {ok:false,status:'DEFERRED',reason:'RESEARCH_LOCKED',lease_key:key,retry:'NEXT_RUN'};
   activeResearchRuns.add(key);
-  let lock=null,uncertainMutation=false,response=null;
+  let lock=null,uncertainMutation=false,response=null,phase='LOCK_READ';
   const acquiredIds=new Set();
   const fail=reason=>{const error=new Error(reason);error.research_deferred=true;return error;};
   const guard={
@@ -41,6 +41,7 @@ export async function withResearchLease(sr,key,{budgetMs,fnName,minWorkMs=5000},
       guard.check();
       const wait=Math.max(1,Math.min(8000,guard.remaining()));
       let timer;
+      phase=label;
       const pending=Promise.resolve().then(operation);
       if(label==='LOCK_ACQUIRE')pending.then(id=>{if(id)acquiredIds.add(id);},()=>{});
       try{
@@ -67,12 +68,15 @@ export async function withResearchLease(sr,key,{budgetMs,fnName,minWorkMs=5000},
         response={ok:false,status:'DEFERRED',reason:'CONCURRENT_LEASE_DETECTED',retry:'NEXT_RUN'};
       }else{
         guard.check(minWorkMs);
-        response=await work(guard);
+        phase='WORK';response=await work(guard);
       }
     }
   }catch(error){
-    response={ok:false,status:'DEFERRED',reason:error?.research_deferred||/^LOCK_[A-Z_]+$/.test(String(error?.message||''))?error.message:'RESEARCH_LEASE_OR_WORK_FAILED',
-      retry:'NEXT_RUN'};
+    const status=Number(error?.response?.status??error?.http_status??error?.status??error?.statusCode);
+    const message=String(error?.message||'');
+    const kind=error?.name==='TypeError'?'TYPE_ERROR':/network|fetch|connection/i.test(message)?'NETWORK':/auth|token|unauthori[sz]|forbidden/i.test(message)?'AUTH':/rate.limit|too many|429/i.test(message)?'RATE_LIMIT':/credit|quota|billing/i.test(message)?'QUOTA':'OTHER';
+    response={ok:false,status:'DEFERRED',reason:error?.research_deferred||/^LOCK_[A-Z_]+$/.test(message)?message:'RESEARCH_LEASE_OR_WORK_FAILED',
+      diagnostic:{phase,http_status:Number.isInteger(status)&&status>=100&&status<=599?status:null,kind},retry:'NEXT_RUN'};
   }finally{
     // Promise.race does not cancel SDK writes. Retain the lease until expiry
     // when a write/acquisition is unconfirmed, including a late lock create.
