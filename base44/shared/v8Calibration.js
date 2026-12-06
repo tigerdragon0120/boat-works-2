@@ -2,7 +2,7 @@
 import {readV8Rows,jstDate,dateValid} from './v8Repository.js';
 import {buildPlacementProfile,validatePlacementProfile,PLACEMENT_PROFILE_REVISION} from './v8ClassPlacement.js';
 import {buildJointCalibration,validateJointCalibration,JOINT_MODEL_ID,JOINT_CALIBRATION_REVISION} from './v8JointCalibration.js';
-import {TRIFECTA_PROBABILITY_REVISION} from './v8TrifectaProbability.js';
+import {TRIFECTA_PROBABILITY_REVISION,PROBABILITY_FEATURE_REVISION} from './v8TrifectaProbability.js';
 import {withResearchLease} from './v8ResearchTableStore.js';
 export const CALIBRATION_REVISION=JOINT_CALIBRATION_REVISION;
 export const CALIBRATION_MODEL_ID=JOINT_MODEL_ID;
@@ -139,3 +139,68 @@ async function refreshV8LearningUnlocked(client,{date,days,guard}){
     calibrations,duration_ms:Date.now()-started};
 }
 
+
+// Joint-only learning reads a compact index across complete historical dates, then
+// retrieves immutable stored distributions for the selected physical races only.
+// No derived/replayed distribution can become training input.
+const JOINT_INDEX_FIELDS=['id','research_key','research_version_key','race_key','race_date','stage','forecast_id','forecast_key','forecast_revision','record_mode','built_at','snapshot','coverage.has_result','result.trifecta','result.status','result.cancelled','probability.source','probability.revision','probability.feature_revision','probability.status'];
+const JOINT_MODEL_FIELDS=[...JOINT_INDEX_FIELDS,'probability.stage','probability.head_temperature','probability.role_temperature','probability.probability_calibrated','probability.calibration','probability.calibration_model','probability.base_head.boat_number','probability.base_head.probability','probability.base_combinations.ticket','probability.base_combinations.probability','probability.head.boat_number','probability.head.probability','probability.combinations.ticket','probability.combinations.probability'];
+export function selectJointResearchIndex(input,now,feature=PROBABILITY_FEATURE_REVISION){
+  const latest=new Map(),ambiguous=new Set();
+  for(const row of input.map(normalize)){
+    const t=time(row.built_at);if(!row.research_key||!row.race_key||!row.id||t===null||t>time(now))continue;
+    const old=latest.get(row.research_key),before=time(old?.built_at);
+    if(old&&t===before&&row.id!==old.id){ambiguous.add(row.race_key);continue;}
+    if(!old||t>before)latest.set(row.research_key,row);
+  }
+  const labels=new Map(),chosen=new Map();
+  for(const row of latest.values()){
+    const key=row.race_key,label=row.coverage?.has_result===true?row.result?.trifecta||'UNKNOWN':'PENDING';
+    const set=labels.get(key)||new Set();set.add(label);labels.set(key,set);
+    const p=row.probability,clocks=row.snapshot||{};
+    if(!/^([1-6])-([1-6])-([1-6])$/.test(label)||new Set(label.split('-')).size!==3||
+      row.record_mode==='REPLAY'||p?.source!=='STORED'||p.revision!==TRIFECTA_PROBABILITY_REVISION||
+      p.feature_revision!==feature||p.status!=='READY'||!row.forecast_id||!row.forecast_key)continue;
+    const generated=time(clocks.generated_at),created=time(clocks.forecast_created_at),deadline=time(clocks.deadline),at=time(clocks.input_as_of);
+    if([generated,created,deadline,at].some(x=>x===null)||at>generated||generated>=deadline||created>deadline||created<generated)continue;
+    const prev=chosen.get(key),previous=time(prev?.snapshot?.generated_at);
+    if(!prev||generated<previous||(generated===previous&&String(row.forecast_id).localeCompare(String(prev.forecast_id))<0))chosen.set(key,row);
+  }
+  return [...chosen.values()].filter(row=>!ambiguous.has(row.race_key)&&labels.get(row.race_key)?.size===1);
+}
+
+export async function refreshV8JointLearning(client,{date=null,days=7,budgetMs=40000,stage=null}={}){
+  const budget=Math.max(10000,Math.min(45000,Number(budgetMs)||40000));
+  const target=stage==='PRE'||stage==='FINAL'?stage:(new Date(Date.now()+9*3600000).getUTCHours()%2===0?'FINAL':'PRE');
+  return withResearchLease(client.asServiceRole.entities,'V8_DATA_LEARNING_REFRESH',
+    {budgetMs:budget,fnName:'refreshV8JointLearning',minWorkMs:8000},async guard=>{
+      const sr=client.asServiceRole.entities,started=Date.now(),now=new Date(started).toISOString();
+      const day=dateValid(date)&&date<=jstDate(-1)?date:jstDate(-1),end=started+guard.remaining();
+      const dates=Array.from({length:Math.max(5,Math.min(7,Number(days)||7))},(_,i)=>new Date(Date.parse(day+'T00:00:00Z')-i*86400000).toISOString().slice(0,10));
+      const index=await readV8Rows(sr.V8RaceResearch,{race_date:{$in:dates},stage:target,'revisions.research_table':'V8_RESEARCH_TABLE_3_JOINT_CONTEXT'},
+        {budget:Math.min(end-7000,Date.now()+15000),maxPages:35,fields:JOINT_INDEX_FIELDS});
+      const selected=selectJointResearchIndex(index,now);
+      const full=[];
+      for(let i=0;i<selected.length;i+=100){
+        guard.check(6500);
+        const chunk=selected.slice(i,i+100),ids=chunk.map(r=>r.id);
+        const batch=await readV8Rows(sr.V8RaceResearch,{id:{$in:ids},stage:target},
+          {budget:Math.min(end-5500,Date.now()+9000),maxPages:3,fields:JOINT_MODEL_FIELDS});
+        const byId=new Map(batch.map(row=>[row.id,row]));
+        if(byId.size!==ids.length||ids.some(id=>!byId.has(id)))throw new Error('JOINT_SOURCE_INCOMPLETE');
+        for(const r of chunk){
+          const row=normalize(byId.get(r.id));
+          if(row.research_key!==r.research_key||row.forecast_id!==r.forecast_id||row.race_key!==r.race_key||row.result?.trifecta!==r.result?.trifecta||row.built_at!==r.built_at)throw new Error('JOINT_SOURCE_CHANGED');
+          full.push(row);
+        }
+      }
+      guard.check(4000);
+      const calibration=buildJointCalibration({rows:full,now,stage:target,modelRevision:TRIFECTA_PROBABILITY_REVISION});
+      guard.check(1500);
+      const saved=await saveRecord(sr,{engine:CALIBRATION_MODEL_ID,...calibration,lookback_days:dates.length,
+        sample_count:(calibration.train_period?.count||0)+(calibration.eval_period?.count||0)},guard);
+      return {ok:true,stage:target,date:day,read_days:dates,index_rows:index.length,selected_rows:selected.length,
+        status:calibration.status,selection:calibration.selection,train:calibration.train_period,eval:calibration.eval_period,
+        reasons:calibration.reasons,metrics:calibration.metrics,saved:saved.created};
+    });
+}

@@ -30,7 +30,7 @@ learningSource=learningSource.replace("from './v8Repository.js'","from '"+reposi
   .replace("from './v8ResearchTableStore.js'","from '"+uri(source)+"'")
   .replace("from './v8ClassPlacement.js'","from '"+placement+"'")
   .replace("from './v8JointCalibration.js'","from '"+joint+"'")
-  .replace("from './v8TrifectaProbability.js'","from '"+uri("export const TRIFECTA_PROBABILITY_REVISION='TEST_PROBABILITY';")+"'");
+  .replace("from './v8TrifectaProbability.js'","from '"+uri("export const TRIFECTA_PROBABILITY_REVISION='TEST_PROBABILITY';export const PROBABILITY_FEATURE_REVISION='TEST_FEATURE';")+"'");
 const {refreshV8Learning}=await import(uri(learningSource));
 const DATE='2026-11-20';
 const iso=ms=>new Date(ms).toISOString();
