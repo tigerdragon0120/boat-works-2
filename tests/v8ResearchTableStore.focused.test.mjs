@@ -332,3 +332,17 @@ test('research lease accepts complete cursor response, refuses incomplete respon
  const held=await withResearchLease(sr,'incomplete',{budgetMs:10000,fnName:'test'},async()=>{throw Error('must not run');});
  assert.equal(held.reason,'LOCK_READ_INCOMPLETE');assert.equal(sr.ProcessLock.rows.length,1);
 });
+
+test('research lock retries a read-only 429 without duplicating the lease',async()=>{
+ const {sr}=fixture(),original=sr.ProcessLock.filter.bind(sr.ProcessLock);let attempts=0;
+ sr.ProcessLock.filter=async(q,o)=>{attempts++;if(attempts===1){const error=Error('rate limited');error.response={status:429,headers:{'retry-after':'0'}};throw error;}return original(q,o);};
+ const result=await withResearchLease(sr,'rate-limit',{budgetMs:10000,fnName:'test'},async()=>({ok:true}));
+ assert.equal(result.ok,true);assert.equal(attempts,3);assert.equal(sr.ProcessLock.rows.length,1);
+ assert.equal(sr.ProcessLock.rows[0].status,'released');
+});
+test('research lock respects long retry-after and never acquires',async()=>{
+ const {sr}=fixture();let attempts=0;
+ sr.ProcessLock.filter=async()=>{attempts++;const error=Error('rate limited');error.response={status:429,headers:{'retry-after':'60'}};throw error;};
+ const result=await withResearchLease(sr,'long-rate-limit',{budgetMs:10000,fnName:'test'},async()=>{throw Error('must not run');});
+ assert.equal(result.ok,false);assert.equal(result.diagnostic.http_status,429);assert.equal(attempts,1);assert.equal(sr.ProcessLock.rows.length,0);
+});

@@ -11,7 +11,22 @@ const LEASE_TTL_MS=120000;
 // Only this research lease uses the dual response adapter. Do not change
 // the legacy locks of unrelated prediction/verification workers.
 async function readActiveResearchLocks(sr,key){
-  const result=await sr.ProcessLock.filter({lock_key:key,status:'active'},{sort:'-acquired_at',limit:100});
+  // Retry only read-only 429 responses; never blindly replay a lock creation.
+  let result;
+  for(let attempt=0;attempt<3;attempt++){
+    try{result=await sr.ProcessLock.filter({lock_key:key,status:'active'},{sort:'-acquired_at',limit:100});break;}
+    catch(error){
+      const status=Number(error?.response?.status??error?.http_status??error?.status??error?.statusCode);
+      if(status!==429||attempt===2)throw error;
+      const headers=error?.response?.headers??error?.headers;
+      let retryAfter;try{retryAfter=headers?.get?.('retry-after')??headers?.['retry-after'];}catch{}
+      const seconds=typeof retryAfter==='number'||(/^\d+(?:\.\d+)?$/.test(String(retryAfter||'')))?Number(retryAfter):null;
+      const dateDelay=seconds===null&&retryAfter?Date.parse(String(retryAfter))-Date.now():NaN;
+      const delay=Math.max(attempt===0?1000:2000,seconds!==null?seconds*1000:Number.isFinite(dateDelay)?dateDelay:0);
+      if(delay>3000)throw error; // respect provider retry window; defer to next schedule
+      await new Promise(resolve=>setTimeout(resolve,delay));
+    }
+  }
   const rows=Array.isArray(result)?result:result?.items;
   if(!Array.isArray(rows)||(Array.isArray(result)?rows.length>=100:result.has_more!==false||!!result.next_cursor))
     throw new Error('LOCK_READ_INCOMPLETE');
@@ -74,7 +89,7 @@ export async function withResearchLease(sr,key,{budgetMs,fnName,minWorkMs=5000},
   }catch(error){
     const status=Number(error?.response?.status??error?.http_status??error?.status??error?.statusCode);
     const message=String(error?.message||'');
-    const kind=error?.name==='TypeError'?'TYPE_ERROR':/network|fetch|connection/i.test(message)?'NETWORK':/auth|token|unauthori[sz]|forbidden/i.test(message)?'AUTH':/rate.limit|too many|429/i.test(message)?'RATE_LIMIT':/credit|quota|billing/i.test(message)?'QUOTA':'OTHER';
+    const kind=status===429?'RATE_LIMIT':error?.name==='TypeError'?'TYPE_ERROR':/network|fetch|connection/i.test(message)?'NETWORK':/auth|token|unauthori[sz]|forbidden/i.test(message)?'AUTH':/rate.limit|too many|429/i.test(message)?'RATE_LIMIT':/credit|quota|billing/i.test(message)?'QUOTA':'OTHER';
     response={ok:false,status:'DEFERRED',reason:error?.research_deferred||/^LOCK_[A-Z_]+$/.test(message)?message:'RESEARCH_LEASE_OR_WORK_FAILED',
       diagnostic:{phase,http_status:Number.isInteger(status)&&status>=100&&status<=599?status:null,kind},retry:'NEXT_RUN'};
   }finally{

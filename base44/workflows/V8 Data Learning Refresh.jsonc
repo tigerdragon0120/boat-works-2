@@ -1,13 +1,13 @@
 {
   "name": "V8 Data Learning Refresh",
-  "description": "\u4fdd\u5b58\u6e08\u307f\u306e\u524d\u65e5\u5168\u30ec\u30fc\u30b9\u3092\u6bb5\u968e\u5225\u7814\u7a76\u8868\u3078\u88dc\u5b8c\u3057\u3001\u914d\u7f6e\u6b8b\u5dee\u3068\u4e09\u9023\u5358120\u901a\u308a\u306e\u6821\u6b63\u3092\u81ea\u52d5\u66f4\u65b0\u3002\u539f\u4e88\u60f3\u3092\u4e0a\u66f8\u304d\u305b\u305a\u3001\u53d6\u5f97\u6642\u523b\u3068\u5b66\u7fd2\u4e0d\u8db3\u3092\u8a18\u9332\u3002",
+  "description": "保存済みの前日全レースを段階別研究表へ補完し、配置残差と三連単120通りの校正を自動更新。原予想を上書きせず、取得時刻と学習不足を記録。",
   "trigger": {
     "condition": null,
     "config": {
       "trigger_type": "scheduled",
       "events": [],
       "schedule_mode": "recurring",
-      "cron_expression": "8 * * * *",
+      "cron_expression": "7 * * * *",
       "one_time_date": null,
       "timezone": "Asia/Tokyo",
       "interval_value": null,
@@ -27,6 +27,23 @@
     },
     "do": [
       {
+        "refresh_learning": {
+          "call": "invoke_backend_function",
+          "with": {
+            "function_name": "v8RaceResearch",
+            "args": {
+              "mode": "learning",
+              "budgetMs": 40000
+            }
+          },
+          "then": "build_research",
+          "x-base44": {
+            "title": "配置と確率を検証して更新",
+            "description": "過去入力だけで学習し、未使用期間の検証を通った共同校正のみ採用。"
+          }
+        }
+      },
+      {
         "build_research": {
           "call": "invoke_backend_function",
           "with": {
@@ -37,27 +54,10 @@
               "max_rows": 120
             }
           },
-          "then": "refresh_learning",
-          "x-base44": {
-            "title": "\u524d\u65e5\u306e\u7814\u7a76\u8868\u3092\u88dc\u5b8c",
-            "description": "\u7269\u7406\u30ec\u30fc\u30b9\u3068\u6bb5\u968e\u3054\u3068\u306b\u4fdd\u5b58\u3002\u4e88\u7b97\u8d85\u904e\u306f\u30ab\u30fc\u30bd\u30eb\u304b\u3089\u518d\u958b\u3002"
-          }
-        }
-      },
-      {
-        "refresh_learning": {
-          "call": "invoke_backend_function",
-          "with": {
-            "function_name": "v8RaceResearch",
-            "args": {
-              "mode": "learning",
-              "budgetMs": 40000
-            }
-          },
           "then": "end",
           "x-base44": {
-            "title": "\u914d\u7f6e\u3068\u78ba\u7387\u3092\u691c\u8a3c\u3057\u3066\u66f4\u65b0",
-            "description": "\u904e\u53bb\u5165\u529b\u3060\u3051\u3067\u5b66\u7fd2\u3057\u3001\u672a\u4f7f\u7528\u671f\u9593\u306e\u691c\u8a3c\u3092\u901a\u3063\u305f\u5171\u540c\u6821\u6b63\u306e\u307f\u63a1\u7528\u3002"
+            "title": "前日の研究表を補完",
+            "description": "物理レースと段階ごとに保存。予算超過はカーソルから再開。"
           }
         }
       }
