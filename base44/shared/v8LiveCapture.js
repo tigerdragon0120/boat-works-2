@@ -403,7 +403,7 @@ export async function runV8LiveCapture(client,options={}){
         // Learning candidates were selected as-of before these inputs, never from a later refresh.
         const output=buildRaceForecast({race:fresh,entries:racerEvidence.entries,stage,now:generatedAt,baseline,odds,weather,meetForm,
           originalExhibition:stage==='FINAL'?fresh.original_exhibition:null,venueProfile,venueSujiProfile,venueWeatherProfile,
-          placementProfile:learning.placementProfile,calibration:learning.calibration,calibrationCheck:learning.calibrationCheck});
+          placementProfile:learning.placementProfile,calibration:learning.calibration,calibrationCheck:learning.calibrationCheck,shadowCandidate:learning.shadowCandidate});
         if(!output.ok){hold(output.reason||'BUILD_HELD');continue;}
         if(stage==='FINAL'&&output.record.exhibition_complete===true){
           racePhase='CHECK_EXHIBITION_COMMIT';

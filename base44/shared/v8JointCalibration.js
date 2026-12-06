@@ -633,3 +633,32 @@ export function compareJointIncumbent(candidate,incumbent,rows,now){
   if(!(a.logloss<b.logloss-METRIC_TOLERANCE||a.head_logloss<b.head_logloss-METRIC_TOLERANCE||a.top12_hits>b.top12_hits||a.head_top1>b.head_top1))return reject('INCUMBENT_UNSEEN_EVAL_NO_IMPROVEMENT');
   return candidate;
 }
+
+
+// Shadow only: calculate a qualified but day-insufficient candidate on new
+// LIVE inputs. Never mark it calibrated, return a production distribution,
+// or relax validateJointCalibration / expected-value gates.
+export function buildJointShadow(model,record,{asOf,stage,modelRevision}={}){
+  if(record?.status!=='INSUFFICIENT_DATA'||record.version!=null||
+    JSON.stringify(record.reasons)!=='["OBSERVED_DAYS_BELOW_MINIMUM"]'||
+    !record.id||!record.sample_key||record.requirements?.min_days!==5||
+    record.requirements?.min_train_samples<60||record.requirements?.min_eval_samples<30||
+    !Number.isInteger(record.observed_days)||record.observed_days<3||record.observed_days>=5)return null;
+  const allowed=new Set(['JOINT_CALIBRATION_NOT_VALIDATED','OBSERVED_DAYS_INVALID','CALIBRATION_VERSION_MISMATCH']);
+  const check=validateJointCalibration(record,{asOf,stage,modelRevision});
+  if(check.ok||check.reasons.some(reason=>!allowed.has(reason)))return null;
+  const stored=time(typeof record.created_date==='string'&&!/(?:Z|[+-]\d{2}:?\d{2})$/.test(record.created_date)?record.created_date+'Z':record.created_date),available=time(record.available_at),now=time(asOf);
+  if(stored===null||available===null||now===null||stored>now||available>now)return null;
+  if(!['PRE','FINAL'].includes(stage)||model?.stage!==stage||model.revision!==modelRevision||
+    model.probability_calibrated!==false||model.feature_revision!==record.feature_revision||
+    modelConfiguration(model).key!==record.configuration_key)return null;
+  const base=baseDistribution(model);if(base.reason)return null;
+  const vector=transform(base.vector,record.parameter.head_scale,record.parameter.conditional_scale,record.parameter.head_bias??null);
+  if(!vector||vector.some(v=>!finite(v)||v<0)||Math.abs(vector.reduce((a,b)=>a+b,0)-1)>DISTRIBUTION_TOLERANCE)return null;
+  const order=v=>TICKETS.map((ticket,i)=>({ticket,p:v[i]})).sort((a,b)=>b.p-a.p||a.ticket.localeCompare(b.ticket)).slice(0,12).map(r=>r.ticket);
+  const heads=v=>headFromVector(v).sort((a,b)=>b.probability-a.probability||a.boat_number-b.boat_number).map(r=>({boat_number:r.boat_number,probability:r.probability}));
+  return {revision:'V8_JOINT_SHADOW_1',status:'SHADOW_ONLY',candidate_id:record.id,sample_key:record.sample_key,
+    candidate_available_at:record.available_at,candidate_created_at:record.created_date,generated_at:asOf,stage,
+    evaluation_last_date:record.eval_period.last_race_date,observed_days:record.observed_days,
+    current_head:heads(base.vector),candidate_head:heads(vector),current_top12:order(base.vector),candidate_top12:order(vector)};
+}

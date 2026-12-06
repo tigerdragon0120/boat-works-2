@@ -250,6 +250,8 @@ export function buildResearchRow({ race, forecast = null, verification = null, r
       calibration: probability.calibration || 'UNCALIBRATED', probability_calibrated: probability.probability_calibrated === true,
       head_basis: probability.head_basis || null, conditional_basis: probability.conditional_basis || null,
       head: (probability.head || []).slice(0, 6), top: probability.top || null,
+      learning_shadow:forecast?.record_mode!=='REPLAY'&&forecast?.probability_model?.learning_shadow?.status==='SHADOW_ONLY'
+        ?forecast.probability_model.learning_shadow:null,
       combination_count: probability.checks?.combination_count ?? null,
       probability_sum: probability.checks?.probability_sum ?? null,
       head_marginal_max_error: probability.checks?.head_marginal_max_error ?? null,

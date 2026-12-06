@@ -12,6 +12,7 @@ import {buildVenueEvidence,venueEvidenceKey,applyVenueToScenarios,buildFinalTick
   FINAL_SELECTION_REVISION,FINAL_BUY_POLICY_REVISION} from './v8FinalTickets.js';
 import {validateVenueWeatherProfile,compactVenueWeatherProfile,matchVenueWeather,applyVenueWeatherToScenarios} from './v8VenueWeather.js';
 import {buildClassPlacement,PLACEMENT_REVISION} from './v8ClassPlacement.js';
+import {buildJointShadow} from './v8JointCalibration.js';
 import {buildTrifectaProbability,buildScenarioHeadBaseline,TRIFECTA_PROBABILITY_REVISION} from './v8TrifectaProbability.js';
 import {computeExpectedRecovery,describeBuyWithExpectedValue,applyExpectedValueBuyGate,EXPECTED_VALUE_REVISION} from './v8ExpectedValue.js';
 import {buildHeadAlternatives,HEAD_ALTERNATIVES_REVISION} from './v8HeadAlternatives.js';
@@ -445,7 +446,7 @@ function weatherProfileEvidence(input,baseline,race,stage,now,replay){
     newer_profile_available:!!prior&&!!current&&hash(prior)!==hash(current)};
 }
 function buildForecast({ race, entries = [], stage, now: nowText, baseline = null, odds = null, weather = null, originalExhibition = null,venueProfile=null,venueSujiProfile=null,venueWeatherProfile=null,
-  meetForm=null,placementProfile=null,calibration=null,calibrationCheck=null }, replay = false) {
+  meetForm=null,placementProfile=null,calibration=null,calibrationCheck=null,shadowCandidate=null }, replay = false) {
   const now = forecastTime(nowText), deadline = forecastTime(race?.deadline);
   if (!STAGES.includes(stage)) return { ok: false, reason: 'INVALID_STAGE' };
   if (!race?.id || !/^\d{4}-\d{2}-\d{2}_\d{2}_\d{2}$/.test(race?.race_key || '')
@@ -663,6 +664,8 @@ function buildForecast({ race, entries = [], stage, now: nowText, baseline = nul
   const probabilityModel=buildTrifectaProbability({boats:allEvaluated,scenarios,placement:classPlacement,stage,
     exhibitionComplete:complete,calibration:replay?null:calibration,asOf:nowText,
     venueSujiProfile:venueEvidence.suji.profile,venueProfile:venueEvidence.profile});
+  const shadow=!replay&&(!calibration)&&(!['FINAL'].includes(stage)||complete)?buildJointShadow(probabilityModel,shadowCandidate,{asOf:nowText,stage,modelRevision:TRIFECTA_PROBABILITY_REVISION}):null;
+  if(shadow)probabilityModel.learning_shadow=shadow;
   const modelTickets = modelTicketRankings({boats:allEvaluated,scenarios,stage,exhibitionComplete:complete,
     venueSujiProfile:venueEvidence.suji.profile,venueProfile:venueEvidence.profile,limit:120});
   const scoreRuleConsistency=buildTicketConsistency({scenarios,tickets:modelTickets.improved});
