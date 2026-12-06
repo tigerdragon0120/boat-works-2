@@ -1,3 +1,4 @@
+import {finalSelectionResultView,finalSelectionStats} from './v8FinalTicketsView.js';
 import {studySettlementIndex} from './v8StudyView.js';
 const boat=n=>Number.isInteger(n)&&n>=1&&n<=6;
 const finite=n=>typeof n==='number'&&Number.isFinite(n);
@@ -12,7 +13,7 @@ export function headRecord(f,v){
  const h=headDistribution(f),winner=Number(v.result_trifecta[0]);
  if(!h)return null;
  const rank=h.findIndex(x=>x.boat_number===winner)+1;if(!rank)return null;
- const selected=f.final_selection?.tickets,known=Array.isArray(selected)&&selected.length>0&&selected.every(ticket)&&new Set(selected).size===selected.length&&f.final_selection?.ticket_count===selected.length;
+ const selected=f.final_selection?.tickets,selection=finalSelectionResultView(f,v),known=selection.status==='SETTLED'&&selection.hit===selected.includes(v.result_trifecta);
  const heads=known?[...new Set(selected.map(x=>Number(x[0])))]:null;
  const b=f.boats?.find(x=>x.boat_number===winner),w=h[rank-1],top=h[0];
  const form=f.provenance?.meet_form_key;
@@ -44,8 +45,8 @@ export function headSummary(rows){
 export function headCohorts(summary,data){
  const index=studySettlementIndex([...(data.verifications||[]),...(data.buy_verifications||[])]);
  const allowed=new Set(summary.studyRows.map(r=>r.race.id));
- const make=fs=>[...new Map(fs.filter(f=>f.stage==='FINAL'&&allowed.has(f.race_id)).map(f=>[f.id,f])).values()].map(f=>headRecord(f,index.get(f.id))).filter(Boolean);
- return {buy:make((data.buy_forecasts||[]).filter(f=>f.decision?.status==='BUY')),all:make(summary.studyRecords)};
+ const make=(fs,buyOnly=false)=>[...new Map(fs.filter(f=>f.stage==='FINAL'&&allowed.has(f.race_id)).map(f=>[f.id,f])).values()].map(f=>headRecord(f,index.get(f.id))).filter(Boolean).map(r=>buyOnly&&finalSelectionStats([fs.find(f=>f.id===r.id)],index,{buyOnly:true}).n!==1?{...r,heads:null,covered:null}:r);
+ return {buy:make((data.buy_forecasts||[]).filter(f=>f.decision?.status==='BUY'),true),all:make(summary.studyRecords)};
 }
 export function pairedHeads(studyRows){
  const pairs=[];

@@ -99,6 +99,25 @@ export default async function(req:Request):Promise<Response>{
       });
       return Response.json({ok:true,race_date:day,ranks},{headers:{'Cache-Control':'private, no-store'}});
     }
+    if(mode==='verification'&&body.course_items!==undefined){
+      const day=body.race_date,items=body.course_items;
+      const validTicket=(t:any)=>typeof t==='string'&&/^[1-6]-[1-6]-[1-6]$/.test(t)&&new Set(t.split('-')).size===3;
+      const validId=(id:any)=>typeof id==='string'&&/^[a-zA-Z0-9_-]{5,80}$/.test(id);
+      if(body.days!==1||!dateValid(day)||day<jstDate(-6)||day>jstDate()||!Array.isArray(items)||items.length<1||items.length>100||
+         items.some((i:any)=>!i||!validId(i.id)||!validId(i.raceId)||!validTicket(i.actual))||new Set(items.map((i:any)=>i.id)).size!==items.length)
+        return Response.json({ok:false,error:'INVALID_COURSE_REQUEST'},{status:400});
+      phase='READ_ACTUAL_COURSES';
+      const rows=await readV8Rows(sr.RaceResult,{id:{$in:items.map((i:any)=>i.id)},race_id:{$in:items.map((i:any)=>i.raceId)}},{budget:Math.min(budget,Date.now()+9000),maxPages:2,fields:['id','race_id','result_trifecta','is_finished','result_status','boats.boat_number','boats.finish_order','boats.course']});
+      const groups=groupBy(rows,'id');
+      const courses=items.flatMap((i:any)=>{
+        const group=groups.get(i.id),r=group?.length===1?group[0]:null;
+        if(!r||r.race_id!==i.raceId||r.result_trifecta!==i.actual||r.is_finished!==true||r.result_status!=='RESULT_FINAL'||!Array.isArray(r.boats))return [];
+        const winners=r.boats.filter((b:any)=>b.boat_number===Number(i.actual[0])&&b.finish_order===1);
+        const course=winners.length===1?winners[0].course:null;
+        return Number.isInteger(course)&&course>=1&&course<=6?[{id:i.id,raceId:i.raceId,course}]:[];
+      });
+      return Response.json({ok:true,race_date:day,courses},{headers:{'Cache-Control':'private, no-store'}});
+    }
     let query:any={},raceQuery:any={},races:any[]=[],dates:string[]=[];
     if(mode==='race'){
       if(typeof body.race_id!=='string'||!/^[a-zA-Z0-9_-]{5,80}$/.test(body.race_id))return Response.json({ok:false,error:'INVALID_RACE'},{status:400});
