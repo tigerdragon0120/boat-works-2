@@ -38,12 +38,12 @@ function providerProjection(row,fields){
   return visit(row,'');
 }
 
-async function exercise(t,{body={mode:'race',race_id:race.id},raceRows=[race],forecasts=[forecast()],verifications=[],external=[],odds=[],oddsReadError=null,failRaceCursor=false,failEntityCursor=null,raceReadErrors=[],raceLookupError=null,mockReadTimers=false,admin=false,repositoryOverrides={},projectFields=false}={}){
+async function exercise(t,{body={mode:'race',race_id:race.id},raceRows=[race],forecasts=[forecast()],verifications=[],external=[],results=[],odds=[],oddsReadError=null,failRaceCursor=false,failEntityCursor=null,raceReadErrors=[],raceLookupError=null,mockReadTimers=false,admin=false,repositoryOverrides={},projectFields=false}={}){
   t.mock.timers.enable({apis:mockReadTimers?['Date','setTimeout']:['Date'],now:NOW});
   t.mock.method(console,'error',()=>{});
   t.mock.method(console,'info',()=>{});
   const calls=[];
-  const rowsByEntity={Race:raceRows,V8RaceForecast:forecasts,V8ExternalPrediction:external,V8ForecastVerification:verifications,V8TheoryTrial:[],OddsSnapshot:odds};
+  const rowsByEntity={Race:raceRows,V8RaceForecast:forecasts,V8ExternalPrediction:external,V8ForecastVerification:verifications,V8TheoryTrial:[],RaceResult:results,OddsSnapshot:odds};
   const sr={};
   for(const [name,rows] of Object.entries(rowsByEntity)){
     sr[name]={
@@ -376,4 +376,25 @@ test('optional rank lookup does not invent a rank for incomplete saved model',as
  const f={...forecast(),probability_model:{status:'READY',combinations:[{ticket:'1-2-3',probability:1}]}};
  const out=await exercise(t,{body:{mode:'verification',days:1,race_date:race.race_date,rank_items:[{id:f.id,ticket:'1-2-3'}]},admin:true,projectFields:true,forecasts:[f]});
  assert.equal(out.response.status,200);assert.deepEqual(out.body.ranks,[]);
+});
+
+test('head projection preserves only compact head and boat inputs',async t=>{
+ const f={...forecast(),probability_model:{status:'READY',head:[{boat_number:1,probability:.6,course_rate:50,private:'hidden'}],combinations:[{ticket:'1-2-3',probability:.6}],private:'hidden'},boats:[{boat_number:1,observed_course:2,meet_form:{score_adjustment:2,private:'hidden'},private:'hidden'}]};
+ const out=await exercise(t,{body:{mode:'verification',days:1},admin:true,projectFields:true,forecasts:[f]});
+ assert.equal(out.response.status,200);
+ const item=out.body.forecasts[0];
+ assert.deepEqual(item.probability_model.head,[{boat_number:1,probability:.6,course_rate:50}]);
+ assert.deepEqual(item.boats,[{boat_number:1,observed_course:2,meet_form:{score_adjustment:2}}]);
+ assert.equal(item.probability_model.combinations,undefined);
+});
+test('actual winning course lookup uses matching final result, not the boat number',async t=>{
+ const body={mode:'verification',days:1,race_date:race.race_date,course_items:[{id:'result-001',raceId:race.id,actual:'1-2-3'}]};
+ const result={id:'result-001',race_id:race.id,result_trifecta:'1-2-3',result_status:'RESULT_FINAL',is_finished:true,boats:[{boat_number:1,finish_order:1,course:2}]};
+ const out=await exercise(t,{body,admin:true,projectFields:true,results:[result]});
+ assert.equal(out.response.status,200);assert.deepEqual(out.body.courses,[{id:result.id,raceId:race.id,course:2}]);assert.equal(out.calls.length,1);
+});
+test('actual winning course does not infer a missing course or accept unmatched results',async t=>{
+ const body={mode:'verification',days:1,race_date:race.race_date,course_items:[{id:'result-001',raceId:race.id,actual:'1-2-3'}]};
+ const out=await exercise(t,{body,admin:true,projectFields:true,results:[{id:'result-001',race_id:race.id,result_trifecta:'1-2-3',result_status:'RESULT_FINAL',is_finished:true,boats:[{boat_number:1,finish_order:1}]}]});
+ assert.equal(out.response.status,200);assert.deepEqual(out.body.courses,[]);
 });
