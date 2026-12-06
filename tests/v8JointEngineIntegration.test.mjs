@@ -6,7 +6,7 @@ import { buildTrifectaProbability, buildScenarioHeadBaseline, validateTrifectaDi
 import { buildFinalTicketSelection } from '../base44/shared/v8FinalTickets.js';
 import { rankScenarioTicketCandidates } from '../base44/shared/v8ScenarioTickets.js';
 import { buildPlacementProfile } from '../base44/shared/v8ClassPlacement.js';
-import { buildJointCalibration } from '../base44/shared/v8JointCalibration.js';
+import { buildJointCalibration, buildJointShadow, validateJointCalibration } from '../base44/shared/v8JointCalibration.js';
 import { validateVenueProfile } from '../base44/shared/v8VenueProfileSource.js';
 import { buildVenueSujiProfile } from '../base44/shared/v8VenueSuji.js';
 
@@ -158,7 +158,7 @@ function placementHistory(record, winner = 2, count = 30) {
   return Array.from({ length: count }, (_, index) => {
     const generated = Date.parse('2026-11-01T02:00:00Z') + Math.floor(index / 12) * 86400000 + index % 12 * 600000;
     const deadline = generated + 180000, result = deadline + 180000, date = iso(generated).slice(0, 10);
-    const key = `${date}_01_${String(index % 12 + 1).padStart(2, '0')}`;
+    const key = `${date}_01_${String(index % perDay + 1).padStart(2, '0')}`;
     return { race_key: key, venue_code: '01', stage: 'FINAL', record_mode: 'LIVE', forecast_key: key + '|FINAL',
       built_at: iso(result + 1000), coverage: { has_result: true }, result: { trifecta: order.slice(0, 3).join('-') },
       snapshot: { generated_at: iso(generated), forecast_created_at: iso(generated + 500), input_as_of: iso(generated - 1000),
@@ -339,12 +339,12 @@ function tightEntries() {
     local_win_rate: points[index], national_2rate: top2[index], motor_f2_rate: top2[index],
     avg_st: .1 + .035 * index, section_finishes: index < 3 ? '1-2-1' : '5-6-6' }));
 }
-function calibrationFor(record) {
+function calibrationFor(record,{days=10,perDay=12,expected='VALIDATED'}={}) {
   const probability = { ...clone(record.probability_model), source: 'STORED' };
-  const rows = Array.from({ length: 120 }, (_, index) => {
-    const generated = Date.parse('2026-11-01T02:00:00Z') + Math.floor(index / 12) * 86400000 + index % 12 * 600000;
+  const rows = Array.from({ length: days*perDay }, (_, index) => {
+    const generated = Date.parse('2026-11-01T02:00:00Z') + Math.floor(index / perDay) * 86400000 + index % perDay * 600000;
     const deadline = generated + 180000, finished = deadline + 180000, date = iso(generated).slice(0, 10);
-    const key = `${date}_01_${String(index % 12 + 1).padStart(2, '0')}`;
+    const key = `${date}_01_${String(index % perDay + 1).padStart(2, '0')}`;
     return { race_key: key, race_date: date, venue_code: '01', stage: 'FINAL', record_mode: 'LIVE',
       forecast_id: 'historical-' + index, forecast_key: key + '|FINAL', forecast_revision: record.revision,
       built_at: iso(finished + 7000), coverage: { has_result: true }, probability: clone(probability),
@@ -353,7 +353,7 @@ function calibrationFor(record) {
       result: { trifecta: probability.top.ticket, payout: 1000 } };
   });
   const value = buildJointCalibration({ rows, now: '2026-11-21T02:00:00.000Z', stage: 'FINAL', modelRevision: TRIFECTA_PROBABILITY_REVISION });
-  assert.equal(value.status, 'VALIDATED', JSON.stringify(value.reasons));
+  assert.equal(value.status, expected, JSON.stringify(value.reasons));
   return value;
 }
 
@@ -401,4 +401,27 @@ test('validated EV PASS/BLOCK propagates the final status and flags consistently
   assert.equal(low.expected_value.buy_gate_applied, true);
   assert.equal(low.expected_value.buy_gate_reason, 'EXPECTED_RECOVERY_BELOW_100');
   checkSameRanking(low);
+});
+
+
+test('day-insufficient candidate generates a frozen parallel prediction without changing the official selection or EV',()=>{
+ const args=makeArgs({source:tightEntries(),venueProfile:venueProfile(),price:100});
+ const ordinary=forecast(args);
+ const candidate={...calibrationFor(ordinary,{days:3,perDay:40,expected:'INSUFFICIENT_DATA'}),id:'shadow-1',created_date:'2026-11-21T02:00:01'};
+ assert.deepEqual(candidate.reasons,['OBSERVED_DAYS_BELOW_MINIMUM']);
+ assert.equal(validateJointCalibration(candidate,{asOf:finalNow,stage:'FINAL',modelRevision:TRIFECTA_PROBABILITY_REVISION}).ok,false);
+ const shadow=forecast({...args,shadowCandidate:candidate});
+ assert.equal(shadow.probability_model.learning_shadow?.status,'SHADOW_ONLY');
+ assert.equal(shadow.probability_model.learning_shadow.candidate_top12.length,12);
+ assert.equal(shadow.probability_model.learning_shadow.candidate_head.length,6);
+ assert.equal(shadow.probability_model.probability_calibrated,false);
+ assert.deepEqual(shadow.decision,ordinary.decision);
+ assert.deepEqual(shadow.final_selection,ordinary.final_selection);
+ assert.deepEqual(shadow.expected_value,ordinary.expected_value);
+ assert.deepEqual(shadow.research_tickets,ordinary.research_tickets);
+ assert.equal(shadow.forecast_key,ordinary.forecast_key);
+ const opt={asOf:finalNow,stage:'FINAL',modelRevision:TRIFECTA_PROBABILITY_REVISION};
+ assert.equal(buildJointShadow(ordinary.probability_model,{...candidate,created_date:'2026-11-23T00:00:00Z'},opt),null);
+ assert.equal(buildJointShadow(ordinary.probability_model,{...candidate,reasons:['OBSERVED_DAYS_BELOW_MINIMUM','MANUAL_DIAGNOSTIC_ONLY']},opt),null);
+ assert.equal(buildJointShadow(ordinary.probability_model,{...candidate,parameter:{...candidate.parameter,head_bias:[10,0,0,0,0,0]}},opt),null);
 });
