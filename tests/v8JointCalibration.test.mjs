@@ -7,7 +7,7 @@ import { readFile } from 'node:fs/promises';
 const source = await readFile(new URL('../base44/shared/v8JointCalibration.js', import.meta.url), 'utf8');
 const {
   JOINT_CALIBRATION_REVISION, JOINT_MODEL_ID, selectJointCalibrationSamples,
-  buildJointCalibration, validateJointCalibration, applyJointCalibration,
+  buildJointCalibration, validateJointCalibration, applyJointCalibration, compareJointIncumbent,
 } = await import('data:text/javascript;base64,' + Buffer.from(source).toString('base64'));
 
 const REV = 'V8_TRIFECTA_PROB_4_JOINT';
@@ -384,4 +384,26 @@ test('identical data at a later refresh has the same stable sample and artifact 
   assert.equal(later.sample_key, calibrated.sample_key);
   assert.equal(later.version, calibrated.version);
   assert.notEqual(later.computed_at, calibrated.computed_at);
+});
+
+test('learned head correction is bounded, authenticated and can change the winner ranking',()=>{
+  const rows=fixture();
+  // The source model ranks boat 1 first; consistent observed outcomes favor boat 2.
+  for(let i=0;i<rows.length;i++) {
+    const h=[.35,.33,.08,.08,.08,.08];
+    const combos=tickets.map((ticket,j)=>({ticket,probability:h[Math.floor(j/20)]/20}));
+    rows[i].probability={...rows[i].probability,combinations:combos,head:headOf(combos)};
+    rows[i].result.trifecta=tickets[(i%5===0?0:20)+(i%20)];
+  }
+  const learned=buildJointCalibration({rows,...OPT});
+  assert.equal(learned.status,'VALIDATED',JSON.stringify(learned.reasons));
+  assert.ok(learned.parameter.head_bias?.every(x=>Math.abs(x)<=.4));
+  const applied=applyJointCalibration(rows[0].probability,learned,VALIDATE);
+  assert.equal(applied.ok,true);
+  assert.equal(applied.model.head[0].boat_number,2);
+  assert.equal(validateJointCalibration({...learned,parameter:{...learned.parameter,head_bias:[9,0,0,0,0,0]}},VALIDATE).ok,false);
+  assert.equal(compareJointIncumbent(learned,learned,rows,NOW).status,'REJECTED');
+  const previous={...learned,parameter:{...learned.parameter,head_bias:[0,0,0,0,0,0]}};
+  const held=compareJointIncumbent(learned,previous,rows,NOW);
+  assert.ok(held.reasons.includes('INCUMBENT_UNSEEN_EVAL_INSUFFICIENT'));
 });

@@ -31,7 +31,7 @@ export async function loadLearningInputs(sr,{asOf=null,stage=null,modelRevision=
   if(!cache||cache.sr!==sr||cache.modelRevision!==modelRevision||now-cache.loaded>60000){
     const [p,c]=await Promise.all([
       sr.EngineCalibration.filter({engine:PLACEMENT_PROFILE_ENGINE},{sort:'-computed_at',limit:30}),
-      sr.EngineCalibration.filter({engine:CALIBRATION_MODEL_ID,model_revision:modelRevision},{sort:'-computed_at',limit:60}),
+      sr.EngineCalibration.filter({engine:CALIBRATION_MODEL_ID,model_revision:modelRevision,feature_revision:PROBABILITY_FEATURE_REVISION,status:'VALIDATED'},{sort:'-computed_at',limit:60}),
     ]);
     cache={sr,modelRevision,loaded:now,profiles:list(p),calibrations:list(c)};
   }
@@ -183,7 +183,7 @@ export async function refreshV8JointLearning(client,{date=null,days=7,budgetMs=4
       const sr=client.asServiceRole.entities,started=Date.now(),now=new Date(started).toISOString();
       const day=dateValid(date)&&date<=jstDate(-1)?date:jstDate(-1),end=started+guard.remaining();
       const dates=Array.from({length:Math.max(5,Math.min(7,Number(days)||7))},(_,i)=>new Date(Date.parse(day+'T00:00:00Z')-i*86400000).toISOString().slice(0,10));
-      const index=await readV8Rows(sr.V8RaceResearch,{race_date:{$in:dates},stage:target,'revisions.research_table':'V8_RESEARCH_TABLE_3_JOINT_CONTEXT'},
+      const index=await readV8Rows(sr.V8RaceResearch,{race_date:{$in:dates},stage:target,'revisions.research_table':'V8_RESEARCH_TABLE_3_JOINT_CONTEXT','probability.revision':TRIFECTA_PROBABILITY_REVISION,'probability.feature_revision':PROBABILITY_FEATURE_REVISION},
         {budget:Math.min(end-7000,Date.now()+15000),maxPages:35,fields:JOINT_INDEX_FIELDS});
       const selected=selectJointResearchIndex(index,now);
       const full=[];

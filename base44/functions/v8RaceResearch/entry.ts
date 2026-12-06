@@ -5,7 +5,7 @@
 import {createClientFromRequest} from 'npm:@base44/sdk@0.8.60';
 import {jstDate,dateValid} from '../../shared/v8Repository.js';
 import {buildResearchRows,readResearchRows} from '../../shared/v8ResearchTableStore.js';
-import {refreshV8Learning,refreshV8JointLearning,MAX_LOOKBACK_DAYS} from '../../shared/v8Calibration.js';
+import {refreshV8JointLearning} from '../../shared/v8Calibration.js';
 
 export default async function(req:Request):Promise<Response>{
   const client=createClientFromRequest(req);let user:any=null;
