@@ -185,18 +185,31 @@ export async function refreshV8JointLearning(client,{date=null,days=7,budgetMs=4
       const sr=client.asServiceRole.entities,started=Date.now(),now=new Date(started).toISOString();
       const day=dateValid(date)&&date<=jstDate(-1)?date:jstDate(-1),end=started+guard.remaining();
       const dates=Array.from({length:Math.max(5,Math.min(7,Number(days)||7))},(_,i)=>new Date(Date.parse(day+'T00:00:00Z')-i*86400000).toISOString().slice(0,10));
-      const filter={race_date:{$in:dates},stage:target,'revisions.research_table':'V8_RESEARCH_TABLE_3_JOINT_CONTEXT'};
-      const readDeadline=Math.min(end-9000,Date.now()+16000);
-      const [index,eligible]=await Promise.all([
-        readV8Rows(sr.V8RaceResearch,filter,{budget:readDeadline,maxPages:40,fields:JOINT_INDEX_FIELDS}),
-        readV8Rows(sr.V8RaceResearch,{...filter,'probability.source':'STORED','probability.revision':TRIFECTA_PROBABILITY_REVISION,'probability.feature_revision':PROBABILITY_FEATURE_REVISION,'probability.status':'READY'},
-          {budget:readDeadline,maxPages:25,fields:['id']})
-      ]);
+      let phase='INDEX',indexCount=0,eligibleCount=0,selectedCount=0,hydratedCount=0;
+      try{
+      // Small independent days avoid a single oversized multi-day cursor.
+      const index=[],eligible=[];
+      const readDeadline=Math.min(end-12000,Date.now()+20000);
+      for(let i=0;i<dates.length;i+=2){
+        const parts=await Promise.all(dates.slice(i,i+2).map(async d=>{
+          const filter={race_date:d,stage:target,'revisions.research_table':'V8_RESEARCH_TABLE_3_JOINT_CONTEXT'};
+          const [a,b]=await Promise.all([
+            readV8Rows(sr.V8RaceResearch,filter,{budget:readDeadline,maxPages:12,fields:JOINT_INDEX_FIELDS}),
+            readV8Rows(sr.V8RaceResearch,{...filter,'probability.source':'STORED','probability.revision':TRIFECTA_PROBABILITY_REVISION,'probability.feature_revision':PROBABILITY_FEATURE_REVISION,'probability.status':'READY'},
+              {budget:readDeadline,maxPages:8,fields:['id']})
+          ]);
+          return [a,b];
+        }));
+        for(const [a,b] of parts){index.push(...a);eligible.push(...b);}
+        indexCount=index.length;eligibleCount=eligible.length;
+      }
+      phase='SELECT';
       const eligibleIds=new Set(eligible.map(r=>r.id));
-      const selected=selectJointResearchIndex(index,now,PROBABILITY_FEATURE_REVISION,eligibleIds);
+      const selected=selectJointResearchIndex(index,now,PROBABILITY_FEATURE_REVISION,eligibleIds);selectedCount=selected.length;
       if(eligible.length&&!index.some(r=>eligibleIds.has(r.id)))throw new Error('JOINT_INDEX_MISMATCH');
       // A missing top-level projection must not be reported as no training data.
       if(index.some(r=>!r.snapshot||!r.coverage||!r.research_key))throw new Error('JOINT_INDEX_PROJECTION_INCOMPLETE');
+      phase='HYDRATE';
       const full=[];
       const chunks=[];for(let i=0;i<selected.length;i+=40)chunks.push(selected.slice(i,i+40));
       for(let i=0;i<chunks.length;i+=3){
@@ -212,17 +225,25 @@ export async function refreshV8JointLearning(client,{date=null,days=7,budgetMs=4
           if(row.research_key!==r.research_key||row.forecast_id!==r.forecast_id||row.race_key!==r.race_key||row.result?.trifecta!==r.result?.trifecta||row.built_at!==r.built_at||!jointSource(row.probability,PROBABILITY_FEATURE_REVISION))throw new Error('JOINT_SOURCE_CHANGED');
           // Retain only learning fields, not the provider's detailed scenario evidence.
           const p=row.probability;row.probability={source:p.source,revision:p.revision,stage:p.stage,status:p.status,feature_revision:p.feature_revision,head_temperature:p.head_temperature,role_temperature:p.role_temperature,probability_calibrated:p.probability_calibrated,calibration:p.calibration,calibration_model:p.calibration_model,head:p.head?.map(h=>({boat_number:h.boat_number,probability:h.probability})),combinations:p.combinations?.map(c=>({ticket:c.ticket,probability:c.probability})),base_head:p.base_head?.map(h=>({boat_number:h.boat_number,probability:h.probability})),base_combinations:p.base_combinations?.map(c=>({ticket:c.ticket,probability:c.probability}))};
-          full.push(row);
+          full.push(row);hydratedCount=full.length;
         }
         }));
       }
+      phase='FIT';
       guard.check(4000);
       const calibration=await candidateAgainstIncumbent(sr,buildJointCalibration({rows:full,now,stage:target,modelRevision:TRIFECTA_PROBABILITY_REVISION}),full,now,guard);
+      phase='SAVE';
       guard.check(1500);
       const saved=await saveRecord(sr,{engine:CALIBRATION_MODEL_ID,...calibration,lookback_days:dates.length,
         sample_count:(calibration.train_period?.count||0)+(calibration.eval_period?.count||0)},guard);
       return {ok:true,stage:target,date:day,read_days:dates,index_rows:index.length,selected_rows:selected.length,
         status:calibration.status,eligible_index_rows:eligible.length,selection:calibration.selection,train:calibration.train_period,eval:calibration.eval_period,
         reasons:calibration.reasons,metrics:calibration.metrics,saved:saved.created};
+      }catch(error){
+        const raw=String(error?.message||'');
+        const reason=/^INCOMPLETE_READ:[a-z_]+$/.test(raw)||/^JOINT_[A-Z_]+$/.test(raw)||error?.research_deferred===true?raw:'JOINT_WORK_FAILED';
+        const diagnostic={phase,index_rows:indexCount,eligible_rows:eligibleCount,selected_rows:selectedCount,hydrated_rows:hydratedCount,http_status:Number.isInteger(error?.http_status)?error.http_status:null};
+        return {ok:false,status:'DEFERRED',reason,stage:target,date:day,diagnostic,retry:'NEXT_RUN'};
+      }
     });
 }

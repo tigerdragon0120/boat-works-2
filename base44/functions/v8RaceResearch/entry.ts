@@ -23,7 +23,7 @@ export default async function(req:Request):Promise<Response>{
       const result=body?.stage==='PLACEMENT'||(!body?.stage&&hour===3)
         ?await refreshV8Learning(client,{date:jstDate(-1),days:7,budgetMs:Number(body?.budgetMs)||40000,placementOnly:true})
         :await refreshV8JointLearning(client,{date,days:7,stage:body?.stage,budgetMs:Number(body?.budgetMs)||40000});
-      console.info('[V8_LEARNING_RUN]',JSON.stringify({ok:result.ok,status:result.status,reason:result.reason,stage:result.stage,selected_rows:result.selected_rows,selection:result.selection,read_days:result.read_days,duration_ms:result.duration_ms}));
+      console.info('[V8_LEARNING_RUN]',JSON.stringify({ok:result.ok,status:result.status,reason:result.reason,diagnostic:result.diagnostic,stage:result.stage,selected_rows:result.selected_rows,selection:result.selection,read_days:result.read_days,duration_ms:result.duration_ms}));
       return Response.json(result);
     }
     return Response.json(mode==='build'?await buildResearchRows(sr,date,body):await readResearchRows(sr,date,body));
