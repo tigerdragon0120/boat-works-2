@@ -185,6 +185,19 @@ export function buildResearchRow({ race, forecast = null, verification = null, r
   ));
   const hasResult = resultComplete(result);
   const hasResultSummary = resultSummaryAvailable(result);
+  const shadow=forecast?.probability_model?.learning_shadow;
+  const actual=result?.result_trifecta;
+  const shadowResult=forecast?.record_mode!=='REPLAY'&&shadow?.status==='SHADOW_ONLY'&&hasResult
+    &&verification?.source_kind==='FORECAST'&&verification?.forecast_id===forecast.id
+    &&verification.status==='SETTLED'&&verification.result_trifecta===actual
+    &&typeof actual==='string'&&/^[1-6]-[1-6]-[1-6]$/.test(actual)&&new Set(actual.split('-')).size===3
+    &&shadow.generated_at===forecast.generated_at&&time(shadow.candidate_available_at)<=time(forecast.generated_at)
+    &&Array.isArray(shadow.current_top12)&&shadow.current_top12.length===12
+    &&Array.isArray(shadow.candidate_top12)&&shadow.candidate_top12.length===12
+    ?{status:'SETTLED_SHADOW',candidate_id:shadow.candidate_id,sample_key:shadow.sample_key,
+      actual, current_hit:shadow.current_top12.includes(actual),candidate_hit:shadow.candidate_top12.includes(actual),
+      current_head_hit:shadow.current_head?.[0]?.boat_number===Number(actual[0]),
+      candidate_head_hit:shadow.candidate_head?.[0]?.boat_number===Number(actual[0])}:null;
   const weatherStatus = forecast?.weather_evidence?.status || (forecast ? 'UNAVAILABLE' : null);
   const weatherApplied = forecast?.weather_evidence?.applied === true;
   const missing = [...new Set([
@@ -252,6 +265,7 @@ export function buildResearchRow({ race, forecast = null, verification = null, r
       head: (probability.head || []).slice(0, 6), top: probability.top || null,
       learning_shadow:forecast?.record_mode!=='REPLAY'&&forecast?.probability_model?.learning_shadow?.status==='SHADOW_ONLY'
         ?forecast.probability_model.learning_shadow:null,
+      learning_shadow_result:shadowResult,
       combination_count: probability.checks?.combination_count ?? null,
       probability_sum: probability.checks?.probability_sum ?? null,
       head_marginal_max_error: probability.checks?.head_marginal_max_error ?? null,

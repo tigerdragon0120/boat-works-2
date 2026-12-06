@@ -158,7 +158,7 @@ function placementHistory(record, winner = 2, count = 30) {
   return Array.from({ length: count }, (_, index) => {
     const generated = Date.parse('2026-11-01T02:00:00Z') + Math.floor(index / 12) * 86400000 + index % 12 * 600000;
     const deadline = generated + 180000, result = deadline + 180000, date = iso(generated).slice(0, 10);
-    const key = `${date}_01_${String(index % perDay + 1).padStart(2, '0')}`;
+    const key = `${date}_01_${String(index % 12 + 1).padStart(2, '0')}`;
     return { race_key: key, venue_code: '01', stage: 'FINAL', record_mode: 'LIVE', forecast_key: key + '|FINAL',
       built_at: iso(result + 1000), coverage: { has_result: true }, result: { trifecta: order.slice(0, 3).join('-') },
       snapshot: { generated_at: iso(generated), forecast_created_at: iso(generated + 500), input_as_of: iso(generated - 1000),
