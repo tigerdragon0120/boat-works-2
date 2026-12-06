@@ -277,11 +277,12 @@ export function selectJointCalibrationSamples(rows = [], { now = null, stage = n
 // P'(head) ∝ P(head)^headScale.
 // P'(ordered 2nd/3rd | head) ∝ P(ordered 2nd/3rd | head)^conditionalScale.
 // Exact zeroes stay zero; epsilon is used ONLY inside log-loss evaluation.
-function transform(vector, headScale, conditionalScale) {
+const validBias=b=>Array.isArray(b)&&b.length===6&&b.every(x=>finite(x)&&Math.abs(x)<=.400000001);
+function transform(vector, headScale, conditionalScale, headBias=null) {
   const total = vector.reduce((sum, value) => sum + value, 0);
   const original = vector.map(value => value / total);
   const masses = headFromVector(original).map(row => row.probability);
-  const headWeights = masses.map(value => Math.pow(value, headScale));
+  const headWeights = masses.map((value,i) => Math.pow(value, headScale)*Math.exp(headBias?.[i]||0));
   const headTotal = headWeights.reduce((sum, value) => sum + value, 0);
   const output = Array(120).fill(0);
   for (let head = 0; head < 6; head++) {
@@ -298,33 +299,53 @@ function transform(vector, headScale, conditionalScale) {
   return output.map(value => value / outputTotal);
 }
 
-function metric(samples, headScale, conditionalScale) {
+function metric(samples, headScale, conditionalScale, headBias=null) {
   if (!samples.length) return null;
-  let logloss = 0, brier = 0, zeroOutcomes = 0;
+  let logloss = 0, brier = 0, zeroOutcomes = 0, headLoss=0, top1=0, top2=0, top12=0;
   for (const sample of samples) {
-    const values = transform(sample.vector, headScale, conditionalScale);
+    const values = transform(sample.vector, headScale, conditionalScale, headBias);
     const actual = values[sample.actual_index];
     if (!finite(actual)) return null;
     if (actual === 0) zeroOutcomes += 1;
+    const winner=Math.floor(sample.actual_index/20);
+    const heads=headFromVector(values).sort((a,b)=>b.probability-a.probability||a.boat_number-b.boat_number);
+    headLoss-=Math.log(Math.max(EPSILON_FOR_LOG_LOSS,heads.find(h=>h.boat_number===winner+1).probability));
+    top1+=Number(heads[0].boat_number===winner+1);top2+=Number(heads.slice(0,2).some(h=>h.boat_number===winner+1));
+    const rank=values.reduce((n,p,i)=>n+Number(p>actual||(p===actual&&i<sample.actual_index)),1);
+    top12+=Number(rank<=12);
     logloss -= Math.log(Math.max(EPSILON_FOR_LOG_LOSS, actual));
     brier += Math.max(0, values.reduce((sum, value) => sum + value * value, 0) - 2 * actual + 1);
   }
   return {
     scope: SCOPE, count: samples.length, logloss: logloss / samples.length,
-    brier: brier / samples.length, zero_probability_outcomes: zeroOutcomes,
+    brier: brier / samples.length, zero_probability_outcomes: zeroOutcomes, head_logloss:headLoss/samples.length, head_top1:top1, head_top2:top2, top12_hits:top12,
   };
 }
 
+// Learn bounded residual boat-number biases using training outcomes only.
+function learnedHeadBias(samples,scale){
+  const actual=Array(6).fill(0),expected=Array(6).fill(0);
+  for(const row of samples){
+    actual[Math.floor(row.actual_index/20)]++;
+    const masses=headFromVector(row.vector).map(x=>Math.pow(x.probability,scale)),total=masses.reduce((s,x)=>s+x,0);
+    masses.forEach((x,i)=>{expected[i]+=x/total;});
+  }
+  return actual.map((x,i)=>Math.max(-.4,Math.min(.4,Math.log((x+20)/(expected[i]+20)))));
+}
 function fit(samples) {
   if (!samples.length) return null;
   let best = null;
   for (const headScale of SCALE_GRID) for (const conditionalScale of SCALE_GRID) {
-    const result = metric(samples, headScale, conditionalScale);
-    if (!result) continue;
-    const distance = Math.abs(Math.log(headScale)) + Math.abs(Math.log(conditionalScale));
-    if (!best || result.logloss < best.metric.logloss - 1e-12
-      || (Math.abs(result.logloss - best.metric.logloss) <= 1e-12 && distance < best.distance)) {
-      best = { head_scale: headScale, conditional_scale: conditionalScale, metric: result, distance };
+    const residual=learnedHeadBias(samples,headScale);
+    for(const intensity of [0,.5,1]){
+      const headBias=intensity===0?null:residual.map(x=>x*intensity);
+      const result = metric(samples, headScale, conditionalScale,headBias);
+      if (!result) continue;
+      const distance = Math.abs(Math.log(headScale)) + Math.abs(Math.log(conditionalScale))+intensity*.1;
+      if (!best || result.logloss < best.metric.logloss - 1e-12
+        || (Math.abs(result.logloss - best.metric.logloss) <= 1e-12 && distance < best.distance)) {
+        best = { head_scale: headScale, conditional_scale: conditionalScale,head_bias:headBias, metric: result, distance };
+      }
     }
   }
   return best;
@@ -367,7 +388,7 @@ function metricValid(value, count) {
     && value.zero_probability_outcomes >= 0 && value.zero_probability_outcomes <= count;
 }
 
-function evaluationReasons(metrics, trainCount, evalCount) {
+function evaluationReasons(metrics, trainCount, evalCount, bias=null) {
   const reasons = [];
   if (!metricValid(metrics?.train, trainCount) || !metricValid(metrics?.unfitted_train, trainCount)
     || !metricValid(metrics?.eval, evalCount) || !metricValid(metrics?.unfitted_eval, evalCount)) {
@@ -375,6 +396,14 @@ function evaluationReasons(metrics, trainCount, evalCount) {
   }
   if (metrics.eval.logloss > metrics.unfitted_eval.logloss + METRIC_TOLERANCE) reasons.push('HELDOUT_JOINT_LOGLOSS_REGRESSION');
   if (metrics.eval.brier > metrics.unfitted_eval.brier + METRIC_TOLERANCE) reasons.push('HELDOUT_JOINT_BRIER_REGRESSION');
+  if(bias!==null){
+    const m=metrics.eval,b=metrics.unfitted_eval;
+    if(![m,b].every(x=>finite(x.head_logloss)&&x.head_logloss>=0&&['head_top1','head_top2','top12_hits'].every(k=>Number.isInteger(x[k])&&x[k]>=0&&x[k]<=evalCount)))reasons.push('HELDOUT_HEAD_METRICS_INVALID');
+    else {
+      if(m.head_logloss>b.head_logloss+METRIC_TOLERANCE)reasons.push('HELDOUT_HEAD_LOGLOSS_REGRESSION');
+      if(m.head_top1<b.head_top1||m.head_top2<b.head_top2||m.top12_hits<b.top12_hits)reasons.push('HELDOUT_HEAD_OR_TOP12_REGRESSION');
+    }
+  }
   // A power transform cannot repair absent support. Keep these races in the
   // metrics, but do not certify their impossible-outcome distribution for EV.
   if (metrics.train.zero_probability_outcomes > 0 || metrics.eval.zero_probability_outcomes > 0) {
@@ -413,10 +442,10 @@ export function buildJointCalibration({ rows = [], now = null, stage = null, mod
   if (train.length && !fitted) reasons.push('JOINT_FIT_FAILED');
   const metrics = {
     train: fitted?.metric || null,
-    eval: fitted ? metric(evaluation, fitted.head_scale, fitted.conditional_scale) : null,
+    eval: fitted ? metric(evaluation, fitted.head_scale, fitted.conditional_scale,fitted.head_bias) : null,
     unfitted_train: metric(train, 1, 1), unfitted_eval: metric(evaluation, 1, 1),
   };
-  const qualityReasons = fitted && evaluation.length ? evaluationReasons(metrics, train.length, evaluation.length) : [];
+  const qualityReasons = fitted && evaluation.length ? evaluationReasons(metrics, train.length, evaluation.length,fitted.head_bias) : [];
   const insufficient = reasons.length > 0;
   reasons.push(...qualityReasons);
   const sampleKey = hash(used.map(sample => [
@@ -432,7 +461,7 @@ export function buildJointCalibration({ rows = [], now = null, stage = null, mod
     status: insufficient ? 'INSUFFICIENT_DATA' : qualityReasons.length ? 'REJECTED' : 'VALIDATED',
     reasons: [...new Set(reasons)], version: null, sample_key: sampleKey,
     parameter: fitted ? { head_scale: fitted.head_scale, conditional_scale: fitted.conditional_scale,
-      transform: TRANSFORM, conditional_scope: 'ORDERED_SECOND_THIRD_GIVEN_HEAD', scale_grid: [...SCALE_GRID] } : null,
+      transform: TRANSFORM, conditional_scope: 'ORDERED_SECOND_THIRD_GIVEN_HEAD', scale_grid: [...SCALE_GRID], ...(fitted.head_bias?{head_bias:fitted.head_bias}: {}) } : null,
     requirements, observed_days: observedDays, span_days: spanDays,
     train_period: period(train), eval_period: period(evaluation), metrics,
     available_at: now, computed_at: now,
@@ -477,7 +506,7 @@ export function validateJointCalibration(record, { asOf = null, stage = null, mo
   const parameter = record.parameter;
   if (!parameter || parameter.transform !== TRANSFORM
     || parameter.conditional_scope !== 'ORDERED_SECOND_THIRD_GIVEN_HEAD'
-    || !SCALE_GRID.includes(parameter.head_scale) || !SCALE_GRID.includes(parameter.conditional_scale)) {
+    || !SCALE_GRID.includes(parameter.head_scale) || !SCALE_GRID.includes(parameter.conditional_scale) || (parameter.head_bias!=null&&!validBias(parameter.head_bias))) {
     reasons.push('JOINT_CALIBRATION_PARAMETERS_INVALID');
   }
   if (record.validation_policy !== VALIDATION_POLICY || record.source_policy !== SOURCE_POLICY
@@ -515,7 +544,7 @@ export function validateJointCalibration(record, { asOf = null, stage = null, mo
     if (clock.evalResults > clock.computed || clock.computed > clock.available) reasons.push('CALIBRATION_AVAILABILITY_ORDER_INVALID');
     if (nowMs !== null && clock.available > nowMs) reasons.push('CALIBRATION_FROM_FUTURE');
   }
-  reasons.push(...evaluationReasons(record.metrics, train.count, evaluation.count));
+  reasons.push(...evaluationReasons(record.metrics, train.count, evaluation.count,record.parameter?.head_bias??null));
   if (!text(record.sample_key) || record.version !== versionFor(record)) reasons.push('CALIBRATION_VERSION_MISMATCH');
   return { ok: reasons.length === 0, reasons: [...new Set(reasons)],
     scope: SCOPE, parameter: reasons.length ? null : { ...record.parameter } };
@@ -524,7 +553,7 @@ export function validateJointCalibration(record, { asOf = null, stage = null, mo
 function modelOutput(model, vector, base, extras) {
   const combinations = TICKETS.map((ticket, index) => ({ ticket, probability: vector[index] }))
     .sort((a, b) => b.probability - a.probability || a.ticket.localeCompare(b.ticket));
-  const head = headFromVector(vector).sort((a, b) => b.probability - a.probability || a.boat_number - b.boat_number);
+  const head = headFromVector(vector).map(row=>({...model.head?.find(h=>h.boat_number===row.boat_number),...row})).sort((a, b) => b.probability - a.probability || a.boat_number - b.boat_number);
   const top6 = combinations.slice(0, 6).map(row => row.ticket), top12 = combinations.slice(0, 12).map(row => row.ticket);
   const recorded = Array.isArray(model.agreement?.recorded_top6) ? model.agreement.recorded_top6 : [];
   return {
@@ -564,7 +593,7 @@ function applyModel(model, record, { asOf = null, stage = null, modelRevision = 
     probability_calibrated: false, calibration: 'UNCALIBRATED', calibration_scope: null,
     calibration_model: null, calibration_check: calibrationCheck,
   });
-  const vector = transform(base.vector, record.parameter.head_scale, record.parameter.conditional_scale);
+  const vector = transform(base.vector, record.parameter.head_scale, record.parameter.conditional_scale,record.parameter.head_bias??null);
   return modelOutput(model, vector, base, {
     probability_calibrated: true, calibration: 'CALIBRATED_MODEL_APPLIED', calibration_scope: SCOPE,
     score_type: 'CALIBRATED_TRIFECTA_JOINT_PROBABILITY',
@@ -572,7 +601,7 @@ function applyModel(model, record, { asOf = null, stage = null, modelRevision = 
       model_id: record.model_id, revision: record.revision, model_revision: record.model_revision,
       stage: record.stage, scope: SCOPE, feature_revision: record.feature_revision,
       version: record.version, calibration_key: record.calibration_key, available_at: record.available_at,
-      parameter: { head_scale: record.parameter.head_scale, conditional_scale: record.parameter.conditional_scale },
+      parameter: { head_scale: record.parameter.head_scale, conditional_scale: record.parameter.conditional_scale, ...(record.parameter.head_bias?{head_bias:[...record.parameter.head_bias]}:{}) },
     },
     calibration_check: calibrationCheck,
   });

@@ -77,6 +77,9 @@ function jointCalibrationMatches(forecast,model) {
     ||parameter?.transform!=='HEAD_AND_WITHIN_HEAD_POWER_1'||parameter.conditional_scope!=='ORDERED_SECOND_THIRD_GIVEN_HEAD'
     ||!scales.includes(parameter.head_scale)||!scales.includes(parameter.conditional_scale)
     ||proof.parameter?.head_scale!==parameter.head_scale||proof.parameter?.conditional_scale!==parameter.conditional_scale)return false;
+  const bias=parameter.head_bias??null,proofBias=proof.parameter?.head_bias??null;
+  if(bias!==null&&(!Array.isArray(bias)||bias.length!==6||!bias.every(x=>finite(x)&&Math.abs(x)<=.400000001)))return false;
+  if(JSON.stringify(bias)!==JSON.stringify(proofBias))return false;
   const key=['V8_TRIFECTA_JOINT',model.revision,forecast.stage,model.feature_revision,calibrationConfigurationKey(model)].join('|');
   if(proof.calibration_key!==key||forecast.provenance?.calibration_key!==key+'@'+proof.version
     ||forecast.provenance?.calibration_status!=='VALIDATED')return false;
@@ -85,7 +88,7 @@ function jointCalibrationMatches(forecast,model) {
   // Reapply the saved head/within-head power transform to the preserved raw
   // distribution. A calibrated flag or matching identifier alone is not proof.
   const rawSum=base.combinations.reduce((sum,row)=>sum+row.probability,0);
-  const heads=base.head.map(row=>({...row,weight:Math.pow(row.probability/rawSum,parameter.head_scale)}));
+  const heads=base.head.map(row=>({...row,weight:Math.pow(row.probability/rawSum,parameter.head_scale)*Math.exp(bias?.[row.boat_number-1]||0)}));
   const headTotal=heads.reduce((sum,row)=>sum+row.weight,0),actual=new Map(model.combinations.map(row=>[row.ticket,row.probability]));
   const transformed=[];
   for(const head of heads){

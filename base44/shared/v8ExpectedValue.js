@@ -79,7 +79,8 @@ function calibrationIdentityMatches(model, record) {
   return keys.every(key => identity[key] === record[key])
     && time(identity.available_at) === time(record.available_at)
     && identity.parameter?.head_scale === record.parameter?.head_scale
-    && identity.parameter?.conditional_scale === record.parameter?.conditional_scale;
+    && identity.parameter?.conditional_scale === record.parameter?.conditional_scale
+    && JSON.stringify(identity.parameter?.head_bias??null)===JSON.stringify(record.parameter?.head_bias??null);
 }
 
 function quoteRows(odds) {
