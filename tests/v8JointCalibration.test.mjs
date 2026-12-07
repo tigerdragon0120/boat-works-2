@@ -407,3 +407,13 @@ test('learned head correction is bounded, authenticated and can change the winne
   const held=compareJointIncumbent(learned,previous,rows,NOW);
   assert.ok(held.reasons.includes('INCUMBENT_UNSEEN_EVAL_INSUFFICIENT'));
 });
+
+test('daily learning ledger accounts for every accepted and used race without merging dates',()=>{
+ const record=buildJointCalibration({rows:fixture(),...OPT});
+ const days=record.selection.daily_counts;
+ assert.equal(days.length,record.observed_days);
+ assert.equal(days.reduce((s,d)=>s+d.accepted,0),record.selection.accepted_races);
+ assert.equal(days.reduce((s,d)=>s+d.train,0),record.train_period.count);
+ assert.equal(days.reduce((s,d)=>s+d.evaluation,0),record.eval_period.count);
+ assert.ok(days.every(d=>d.train+d.evaluation<=d.accepted&&!(d.train&&d.evaluation)));
+});
