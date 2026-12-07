@@ -36,7 +36,7 @@ test('completed historical work still gives today the next turn and completed to
 
 const source=readFileSync(new URL('../base44/functions/v8CompleteRaceResearch/entry.ts',import.meta.url),'utf8');
 const start=source.indexOf('export async function runV8CompleteRaceResearch');
-const runner=stripTypeScriptTypes(source.slice(start,source.indexOf('\nexport default',start))).replace('export async function','async function');
+const runner=stripTypeScriptTypes(source.slice(source.indexOf('const QUEUE_FIELDS='),source.indexOf('\nexport default',start))).replace('export async function','async function');
 function environment(t,{races,queue=[]}){
  t.mock.timers.enable({apis:['Date'],now:NOW});
  const data={Race:structuredClone(races),V8ResearchDay:structuredClone(queue),V8RaceForecast:[],V8ForecastVerification:[],RaceResult:[]},calls=[];
@@ -45,7 +45,7 @@ function environment(t,{races,queue=[]}){
   update:async(id,value)=>{const row=rows.find(item=>item.id===id);Object.assign(row,structuredClone(value));return structuredClone(row);}
  }]));
  const matches=(row,query)=>Object.entries(query).every(([key,value])=>value&&typeof value==='object'&&'$in'in value?value.$in.includes(row[key]):row[key]===value);
- const deps={acquireLock:async()=> 'lock',releaseLock:async()=>{},jstDate:()=>TODAY,dateValid,readV8Rows:async(entity,query)=>{calls.push({name:entity.name,query});return structuredClone(data[entity.name].filter(row=>matches(row,query)));},buildRaceProgress,selectResearchDay,researchDayComplete,researchWindowDates,researchBootstrapDates,recoverRaceResearchInputs:async()=>({next_cursor:0,failures:[]}),runV8ReplayForecasts:async()=>({created:0,errors:0,next_cursor:0}),runV8VerifyForecasts:async()=>({created:0,errors:0}),SETTLEMENT_REVISION};
+ const deps={acquireLock:async()=> 'lock',releaseLock:async()=>{},jstDate:()=>TODAY,dateValid,readV8Rows:async(entity,query)=>{calls.push({name:entity.name,query});return structuredClone(data[entity.name].filter(row=>matches(row,query)));},buildRaceProgress,selectResearchDay,researchDayComplete,researchWindowDates,researchBootstrapDates,recoverRaceResearchInputs:async()=>({next_cursor:0,failures:[]}),runV8ReplayForecasts:async()=>({created:0,errors:0,next_cursor:0}),runV8VerifyForecasts:async()=>({created:0,errors:0}),readResearchForecastIndex:async(entity,query)=>structuredClone(data[entity.name].filter(row=>matches(row,query))),buildResearchRows:async()=>({ok:true}),SETTLEMENT_REVISION};
  const run=new Function(...Object.keys(deps),runner+'\nreturn runV8CompleteRaceResearch;')(...Object.values(deps));
  return {data,calls,run:options=>run({asServiceRole:{entities}},options||{})};
 }
