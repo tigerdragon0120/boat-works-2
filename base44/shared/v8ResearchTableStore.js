@@ -182,7 +182,7 @@ function latestByResearchKey(rows){
 }
 async function readDayState(sr,date,budget){
   const rows=await readV8Rows(sr.V8ResearchDay,{race_date:date},{budget,maxPages:3,sort:'created_date',
-    fields:['id','race_date','research_table_cursor','created_date']});
+    fields:['id','race_date','research_table_cursor','created_date','completed_at']});
   return [...rows].sort((a,b)=>clock(a,['created_date'])-clock(b,['created_date'])||String(a.id).localeCompare(String(b.id)))[0]||null;
 }
 
@@ -224,6 +224,12 @@ async function buildResearchRowsUnlocked(sr,date,options={}){
   let index=units.findIndex(unit=>unit.race.race_key===previous.next_race_key&&unit.stage===previous.next_stage);
   if(index<0)index=0;
   let cycles=Number.isInteger(previous.cycles)?previous.cycles:0,visited=0;
+  // A sweep that started before the final result is not a final sweep.
+  // Persist a target across invocations; if starting mid-cycle, two wraps
+  // ensure every race/stage was revisited after physical completion.
+  const completedFor=state?.completed_at&&Number.isFinite(Date.parse(state.completed_at))?state.completed_at:null;
+  const finalTarget=completedFor?(previous.final_sweep_for===completedFor&&Number.isInteger(previous.final_sweep_target_cycle)
+    ?previous.final_sweep_target_cycle:cycles+(index===0?1:2)):null;
   let batchSize=Math.max(1,Math.min(BATCH_RACES,Number(previous.batch_races)||BATCH_RACES));
   const visitedKeys=new Set();
   const failures=new Map((Array.isArray(previous.failed_units)?previous.failed_units:[])
@@ -365,7 +371,9 @@ async function buildResearchRowsUnlocked(sr,date,options={}){
   if(failures.size)summary.ok=false;
   summary.sweep_complete=visited>=units.length;
   const cursor={revision:RESEARCH_TABLE_REVISION,next_race_key:units[index].race.race_key,next_stage:units[index].stage,
-    cycles,batch_races:batchSize,updated_at:new Date().toISOString(),failed_units:[...failures.values()]};
+    cycles,batch_races:batchSize,updated_at:new Date().toISOString(),failed_units:[...failures.values()],
+    ...(completedFor?{final_sweep_for:completedFor,final_sweep_target_cycle:finalTarget,
+      finalized_for:cycles>=finalTarget&&!failures.size?completedFor:null}:{})};
   summary.cursor={next_race_key:cursor.next_race_key,next_stage:cursor.next_stage,cycles};
   if(!dryRun){
     try{

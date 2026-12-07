@@ -22,8 +22,11 @@ export default async function(req:Request):Promise<Response>{
       const hour=new Date(Date.now()+9*3600000).getUTCHours();
       const result=body?.stage==='PLACEMENT'||(!body?.stage&&hour===3)
         ?await refreshV8Learning(client,{date:jstDate(-1),days:7,budgetMs:Number(body?.budgetMs)||40000,placementOnly:true})
-        :await refreshV8JointLearning(client,{date,days:7,stage:body?.stage,budgetMs:Number(body?.budgetMs)||40000});
-      console.info('[V8_LEARNING_RUN]',JSON.stringify({ok:result.ok,status:result.status,reason:result.reason,diagnostic:result.diagnostic,stage:result.stage,selected_rows:result.selected_rows,selection:result.selection,read_days:result.read_days,duration_ms:result.duration_ms}));
+        :await refreshV8JointLearning(client,{date,
+            // Two overnight passes widen the rolling training window. Other
+            // hourly runs remain bounded to seven days if the longer read defers.
+            days:!body?.stage&&(hour===4||hour===5)?14:7,stage:body?.stage,budgetMs:Number(body?.budgetMs)||40000});
+      console.info('[V8_LEARNING_RUN]',JSON.stringify({ok:result.ok,status:result.status,reason:result.reason,diagnostic:result.diagnostic,stage:result.stage,selected_rows:result.selected_rows,selection:result.selection,read_days:result.read_days,record_id:result.record_id,duration_ms:result.duration_ms}));
       return Response.json(result);
     }
     return Response.json(mode==='build'?await buildResearchRows(sr,date,body):await readResearchRows(sr,date,body));

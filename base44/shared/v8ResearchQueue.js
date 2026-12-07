@@ -16,11 +16,19 @@ export function researchBootstrapDates(races,queue,today,requestedDate=null){
   return [...present].filter(date=>!existing.has(date)).sort((a,b)=>Number(b===today)-Number(a===today)||b.localeCompare(a));
 }
 
+// Physical result coverage alone is not enough: after the final result,
+ // finish a durable research-table sweep before retiring a historical date.
+export function researchSweepPending(row){
+  if(row?.status!=='COMPLETE'||!Number.isFinite(utcMs(row.completed_at)))return false;
+  const cursor=row.research_table_cursor;
+  return cursor?.finalized_for!==row.completed_at||!Array.isArray(cursor?.failed_units)||cursor.failed_units.length>0;
+}
+
 export function selectResearchDay(rows,today,requestedDate=null){
   if(!dateValid(today)||requestedDate&&!dateValid(requestedDate))throw new Error('INVALID_RESEARCH_DATE');
   const groups=groupBy(rows,'race_date');
   if([...groups.values()].some(group=>group.length!==1))throw new Error('AMBIGUOUS_RESEARCH_DAY');
-  const eligible=rows.filter(row=>dateValid(row.race_date)&&row.race_date<=today&&(requestedDate?row.race_date===requestedDate:row.race_date===today||row.status!=='COMPLETE'));
+  const eligible=rows.filter(row=>dateValid(row.race_date)&&row.race_date<=today&&(requestedDate?row.race_date===requestedDate:row.race_date===today||row.status!=='COMPLETE'||researchSweepPending(row)));
   const leastRecentlyAttempted=(a,b)=>(utcMs(a.last_attempt_at)||0)-(utcMs(b.last_attempt_at)||0)||a.race_date.localeCompare(b.race_date);
   if(requestedDate)return eligible.sort(leastRecentlyAttempted)[0]||null;
   const current=eligible.find(row=>row.race_date===today),backlog=eligible.filter(row=>row.race_date!==today).sort(leastRecentlyAttempted);

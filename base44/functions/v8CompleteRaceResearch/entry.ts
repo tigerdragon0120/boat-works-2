@@ -11,7 +11,7 @@ import {runV8VerifyForecasts} from '../../shared/v8VerificationRunner.js';
 import {SETTLEMENT_REVISION} from '../../shared/v8Settlement.js';
 import {buildResearchRows} from '../../shared/v8ResearchTableStore.js';
 
-const QUEUE_FIELDS=['id','race_date','status','last_attempt_at','attempt_count','recovery_cursor','replay_cursor'];
+const QUEUE_FIELDS=['id','race_date','status','last_attempt_at','attempt_count','recovery_cursor','replay_cursor','completed_at','research_table_cursor'];
 const PROGRESS_RACE_FIELDS=['id','race_key','race_date','venue_code','race_number','deadline','status','exhibition_ready'];
 const PROGRESS_VERIFICATION_FIELDS=['id','revision','source_kind','forecast_id','verification_key','status','race_id','race_key','race_date'];
 const PROGRESS_RESULT_FIELDS=['id','race_id','is_finished','result_status'];
@@ -73,7 +73,7 @@ export async function runV8CompleteRaceResearch(client:any,options:any={}){
     }
     const complete=researchDayComplete(progress.coverage,races);
     const update:any={status:complete?'COMPLETE':'PARTIAL',coverage:progress.coverage,recovery_cursor:summary.recovery?.next_cursor??day.recovery_cursor??0,replay_cursor:summary.forecasts?.next_cursor??day.replay_cursor??0,input_failures:summary.recovery?.failures||[],last_summary:{...summary,pending:summary.pending.slice(0,200)},last_error:summary.errors.map((row:any)=>row.phase+':'+row.reason).join(' / ').slice(0,500)};
-    if(complete)update.completed_at=new Date().toISOString();
+    if(complete)update.completed_at=day.status==='COMPLETE'&&day.completed_at?day.completed_at:new Date().toISOString();
     await sr.V8ResearchDay.update(day.id,update);
     return {...summary,status:update.status,duration_ms:Date.now()-started,completed_at:new Date().toISOString()};
   }catch(error:any){

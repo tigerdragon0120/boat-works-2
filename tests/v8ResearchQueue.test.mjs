@@ -64,3 +64,13 @@ test('actual coordinator does not create empty or future race dates',async t=>{
  const env=environment(t,{races:[raceFor('2026-11-23','future')]});
  const result=await env.run();assert.equal(result.skipped,'no_pending_dates');assert.deepEqual(env.data.V8ResearchDay,[]);
 });
+
+test('a physically completed day stays in the queue until its final research sweep finishes',()=>{
+ const completed_at='2026-11-21T12:00:00Z';
+ const day=item('2026-11-21',{status:'COMPLETE',completed_at,research_table_cursor:{cycles:4,failed_units:[]}});
+ assert.equal(selectResearchDay([day],TODAY)?.race_date,day.race_date);
+ day.research_table_cursor.finalized_for=completed_at;
+ assert.equal(selectResearchDay([day],TODAY),null);
+ day.research_table_cursor.failed_units=[{key:'missing'}];
+ assert.equal(selectResearchDay([day],TODAY)?.race_date,day.race_date);
+});

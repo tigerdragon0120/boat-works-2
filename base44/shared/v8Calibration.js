@@ -194,7 +194,7 @@ export async function refreshV8JointLearning(client,{date=null,days=7,budgetMs=4
     {budgetMs:budget,fnName:'refreshV8JointLearning',minWorkMs:8000},async guard=>{
       const sr=client.asServiceRole.entities,started=Date.now(),now=new Date(started).toISOString();
       const day=dateValid(date)&&date<=jstDate(-1)?date:jstDate(-1),end=started+guard.remaining();
-      const dates=Array.from({length:Math.max(5,Math.min(7,Number(days)||7))},(_,i)=>new Date(Date.parse(day+'T00:00:00Z')-i*86400000).toISOString().slice(0,10));
+      const dates=Array.from({length:Math.max(5,Math.min(14,Math.floor(Number(days)||7)))},(_,i)=>new Date(Date.parse(day+'T00:00:00Z')-i*86400000).toISOString().slice(0,10));
       let phase='INDEX',indexCount=0,eligibleCount=0,selectedCount=0,hydratedCount=0;
       try{
       // Small independent days avoid a single oversized multi-day cursor.
@@ -242,13 +242,22 @@ export async function refreshV8JointLearning(client,{date=null,days=7,budgetMs=4
       phase='FIT';
       guard.check(4000);
       const calibration=await candidateAgainstIncumbent(sr,buildJointCalibration({rows:full,now,stage:target,modelRevision:TRIFECTA_PROBABILITY_REVISION}),full,now,guard);
+      // The saved learning receipt describes EVERY queried date, including
+      // zero eligible samples. A completed computation is not model adoption.
+      const counts=new Map((calibration.selection?.daily_counts||[]).map(row=>[row.race_date,row]));
+      calibration.selection={...calibration.selection,target_day:day,read_days:[...dates],
+        daily_counts:[...dates].reverse().map(d=>({
+          race_date:d,selected:selected.filter(row=>row.race_date===d).length,
+          accepted:counts.get(d)?.accepted||0,train:counts.get(d)?.train||0,
+          evaluation:counts.get(d)?.evaluation||0,
+        }))};
       phase='SAVE';
       guard.check(1500);
       const saved=await saveRecord(sr,{engine:CALIBRATION_MODEL_ID,...calibration,lookback_days:dates.length,
         sample_count:(calibration.train_period?.count||0)+(calibration.eval_period?.count||0)},guard);
       return {ok:true,stage:target,date:day,read_days:dates,index_rows:index.length,selected_rows:selected.length,
         status:calibration.status,eligible_index_rows:eligible.length,selection:calibration.selection,train:calibration.train_period,eval:calibration.eval_period,
-        reasons:calibration.reasons,metrics:calibration.metrics,saved:saved.created};
+        reasons:calibration.reasons,metrics:calibration.metrics,saved:saved.created,record_id:saved.id};
       }catch(error){
         const raw=String(error?.message||'');
         const reason=/^INCOMPLETE_READ:[a-z_]+$/.test(raw)||/^JOINT_[A-Z_]+$/.test(raw)||error?.research_deferred===true?raw:'JOINT_WORK_FAILED';

@@ -472,6 +472,11 @@ export function buildJointCalibration({ rows = [], now = null, stage = null, mod
       rejected_rows: selection.rejected_rows, rejection_counts: selection.rejection_counts,
       duplicate_rows: selection.duplicate_rows, legacy_live_inferred: selection.legacy_live_inferred,
       purged_train_count: split.purged_train_count,
+      daily_counts: [...new Set(selection.samples.map(sample=>sample.race_date))].sort().map(date=>({
+        race_date:date,accepted:selection.samples.filter(sample=>sample.race_date===date).length,
+        train:train.filter(sample=>sample.race_date===date).length,
+        evaluation:evaluation.filter(sample=>sample.race_date===date).length,
+      })),
     },
     retry_conditions: {
       required_train_samples: minTrain, have_train_samples: train.length,

@@ -346,3 +346,14 @@ test('research lock respects long retry-after and never acquires',async()=>{
  const result=await withResearchLease(sr,'long-rate-limit',{budgetMs:10000,fnName:'test'},async()=>{throw Error('must not run');});
  assert.equal(result.ok,false);assert.equal(result.diagnostic.http_status,429);assert.equal(attempts,1);assert.equal(sr.ProcessLock.rows.length,0);
 });
+
+test('historical completed day records a post-completion sweep separately from result coverage',async()=>{
+ const {sr}=fixture();
+ const day=sr.V8ResearchDay.rows[0];day.status='COMPLETE';day.completed_at=iso(Date.now()-1000);
+ const result=await buildResearchRows(sr,DATE,{max_rows:120});
+ assert.equal(result.cursor_saved,true);
+ const cursor=day.research_table_cursor;
+ assert.equal(cursor.final_sweep_for,day.completed_at);
+ assert.equal(cursor.finalized_for,day.completed_at);
+ assert.equal(cursor.failed_units.length,0);
+});
