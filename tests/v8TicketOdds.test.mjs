@@ -83,7 +83,7 @@ test('V9 display falls back to one saved quote on a missing or incomplete curren
   const saved={status:'AVAILABLE',snapshot};
   const args={tickets,race,now:NOW,savedDisplayOdds:saved};
   const fallback=buildV9DisplayOdds({...args,displayOdds:{status:'UNAVAILABLE',snapshot:null}});
-  assert.equal(fallback.saved,true);assert.equal(fallback.composite,20/3);
+  assert.equal(fallback.saved,true);assert.ok(Math.abs(fallback.composite-20/3)<1e-12);
   const partial={status:'AVAILABLE',snapshot:{...snapshot,odds_map:{'1-2-3':50}}};
   assert.deepEqual(buildV9DisplayOdds({...args,displayOdds:partial}).quotes,{'1-2-3':10,'1-3-2':20});
   assert.equal(buildV9DisplayOdds({...args,blocked:true}).available,0);

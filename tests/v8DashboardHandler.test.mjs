@@ -399,3 +399,13 @@ test('actual winning course does not infer a missing course or accept unmatched 
  const out=await exercise(t,{body,admin:true,projectFields:true,results:[{id:'result-001',race_id:race.id,result_trifecta:'1-2-3',result_status:'RESULT_FINAL',is_finished:true,boats:[{boat_number:1,finish_order:1}]}]});
  assert.equal(out.response.status,200);assert.deepEqual(out.body.courses,[]);
 });
+
+test('race API exposes saved V9 quote separately if odds read fails',async t=>{
+  const saved={...forecast('FINAL'),revision:'V9_FORECAST_1_ADAPTIVE',final_selection:{price_checked:true,odds_snapshot_id:'saved-odds',odds_captured_at:'2026-11-23T05:19:00Z',odds:{'1-2-3':10}}};
+  const out=await exercise(t,{forecasts:[saved],oddsReadError:sourceError(403)});
+  assert.equal(out.response.status,200);
+  assert.equal(out.body.display_odds.status,'UNAVAILABLE');
+  assert.equal(out.body.saved_display_odds.status,'AVAILABLE');
+  assert.equal(out.body.saved_display_odds.snapshot.id,'saved-odds');
+  assert.deepEqual(out.body.saved_display_odds.snapshot.odds_map,{'1-2-3':10});
+});
