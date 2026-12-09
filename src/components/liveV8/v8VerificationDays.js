@@ -10,5 +10,5 @@ export function validateVerificationDay(data,date){
 export function combineVerificationDays(days,requestedDates){
   const loaded=requestedDates.filter(date=>days[date]).map(date=>validateVerificationDay(days[date],date));
   if(!loaded.length)return null;
-  return {ok:true,mode:'verification',race_date:loaded[0].race_date,...Object.fromEntries(arrays.map(key=>[key,loaded.flatMap(day=>day[key])]))};
+  return {ok:true,mode:'verification',race_date:loaded[0].race_date,...Object.fromEntries(arrays.map(key=>[key,loaded.flatMap(day=>day[key])])),v9_history:loaded.every(day=>Array.isArray(day.v9_history))?loaded.flatMap(day=>day.v9_history):null};
 }

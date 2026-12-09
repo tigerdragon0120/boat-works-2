@@ -5,6 +5,7 @@ import {jstDate,dateValid,readV8Rows,canonicalForecasts,canonicalReplayForecasts
 import {utcMs} from '../../shared/v7FeatureObservation.js';
 import {SETTLEMENT_REVISION} from '../../shared/v8Settlement.js';
 import {selectDisplayOddsSnapshot} from '../../shared/v8DisplayOdds.js';
+import {buildV9HistoricalRows} from '../../shared/v9HistoricalResearch.js';
 
 const compactRace=(r:any)=>({id:r.id,race_key:r.race_key,race_date:r.race_date,venue_code:r.venue_code,venue_name:r.venue_name||r.venue,race_number:r.race_number,deadline:r.deadline,status:r.status,exhibition_ready:r.exhibition_ready,is_womens:r.is_womens,series_name:r.series_name});
 // Verification consumes an index of immutable predictions, not the boat/source
@@ -19,6 +20,8 @@ const verificationFields:Record<string,string[]>={
     'probability_model.status','probability_model.revision','probability_model.head_basis','probability_model.head_temperature','probability_model.calibration','probability_model.probability_calibrated',
     'probability_model.head.boat_number','probability_model.head.probability','probability_model.head.course_rate','probability_model.head.prior_source','probability_model.head.non_course_score',
     'boats.boat_number','boats.observed_course','boats.local_win_rate','boats.avg_st','boats.motor_2rate','boats.exhibition_time','boats.exhibition_st','boats.meet_form.score_adjustment',
+    'boats.active','boats.is_absent','boats.is_scratched','boats.expected_course','boats.national_win_rate','boats.sum_speed_score','boats.exhibition_flying','boats.exhibition_late',
+    'boats.racer_parameters.profile_valid','boats.racer_parameters.selected_course','boats.racer_parameters.sample_size','boats.racer_parameters.adjusted.first_rate','boats.racer_parameters.adjusted.second_rate','boats.racer_parameters.adjusted.third_rate',
     'final_selection.revision','final_selection.status','final_selection.stage','final_selection.probability_calibrated',
     'final_selection.tickets','final_selection.ticket_count','final_selection.policy_revision',
     'final_selection.ranked_tickets.rank','final_selection.ranked_tickets.ticket','final_selection.ranked_tickets.score'],
@@ -207,6 +210,7 @@ export default async function(req:Request):Promise<Response>{
     const payload={ok:true,mode,generated_at:new Date(now).toISOString(),race_date:dates[0]||races[0]?.race_date,
       races:races.map(compactRace),forecasts:[...selected.values()].map(publicForecast),
       ...(mode==='race'?{display_odds:displayOdds}:{}),
+      ...(mode==='verification'?{v9_history:buildV9HistoricalRows([...selected.values()],verified)}:{}),
       replay_forecasts:[...replaySelected.values()].map(row=>({...publicOverview('V8RaceForecast',row),effective_status:'REPLAY'})),replay_verifications:replayVerified.map(publicVerification),race_progress:progress.rows,
       buy_forecasts:buys.map(publicForecast),
       verifications:verified.map(publicVerification),buy_verifications:buyVerified.map(publicVerification),

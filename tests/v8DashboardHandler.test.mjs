@@ -7,12 +7,13 @@ import * as repository from '../base44/shared/v8Repository.js';
 import {utcMs} from '../base44/shared/v7FeatureObservation.js';
 import {SETTLEMENT_REVISION} from '../base44/shared/v8Settlement.js';
 import {selectDisplayOddsSnapshot} from '../base44/shared/v8DisplayOdds.js';
+import {buildV9HistoricalRows} from '../base44/shared/v9HistoricalResearch.js';
 import {isReplay} from '../src/components/liveV8/v8StudyView.js';
 
 const handlerSource=readFileSync(new URL('../base44/functions/v8ReadDashboard/entry.ts',import.meta.url),'utf8').replace(/^import .*;\r?\n/gm,'');
 const executable=stripTypeScriptTypes(handlerSource).replace('export default async function','return async function');
 const names=['jstDate','dateValid','readV8Rows','canonicalForecasts','canonicalReplayForecasts','latestForecasts','firstBuyForecasts','currentDecision','groupBy','publicRow','buildRaceProgress','isCompleteFinalForecast'];
-const factory=new Function('createClientFromRequest',...names,'utcMs','SETTLEMENT_REVISION','selectDisplayOddsSnapshot',executable);
+const factory=new Function('createClientFromRequest',...names,'utcMs','SETTLEMENT_REVISION','selectDisplayOddsSnapshot','buildV9HistoricalRows',executable);
 const clientSource=readFileSync(new URL('../src/components/liveV8/v8Client.js',import.meta.url),'utf8').replace(/^import .*;\r?\n/gm,'').replace(/^export /gm,'');
 const displayDecision=new Function('isReplay',clientSource+'\nreturn displayDecision;')(isReplay);
 const NOW=Date.parse('2026-11-23T05:30:00.000Z');
@@ -63,7 +64,7 @@ async function exercise(t,{body={mode:'race',race_id:race.id},raceRows=[race],fo
     };
   }
   const client={auth:{me:async()=>admin?{role:'admin'}:null},asServiceRole:{entities:sr}};
-  const handler=factory(()=>client,...names.map(name=>repositoryOverrides[name]||repository[name]),utcMs,SETTLEMENT_REVISION,selectDisplayOddsSnapshot);
+  const handler=factory(()=>client,...names.map(name=>repositoryOverrides[name]||repository[name]),utcMs,SETTLEMENT_REVISION,selectDisplayOddsSnapshot,buildV9HistoricalRows);
   const response=await handler(new Request('https://test.invalid/dashboard',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)}));
   return {response,body:await response.json(),calls};
 }
