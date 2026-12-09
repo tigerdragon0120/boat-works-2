@@ -4,7 +4,7 @@ import {buildV9Distribution,compareV9Plans,V9_COUNTS} from '../base44/shared/v9A
 const boats=Array.from({length:6},(_,i)=>({boat_number:i+1,expected_course:i+1,observed_course:i+1,national_win_rate:7-i*.3,local_win_rate:6,motor_2rate:30+i,avg_st:.15,exhibition_st:.12,sum_speed_score:50,active:true}));
 const race={id:'race1',deadline:'2026-12-10T03:00:00Z',status:'scheduled'};
 const now='2026-12-10T02:55:00Z';
-const oddsFor=(rows)=>({id:'snapshot1',race_id:race.id,stage:'FINAL',captured_at:'2026-12-10T02:53:00Z',fetched_at:'2026-12-10T02:53:01Z',created_date:'2026-12-10T02:53:02Z',available_at:'2026-12-10T02:53:02Z',odds_map:Object.fromEntries(rows.map((r,i)=>[r.ticket,i===0?5:20+i]))});
+const oddsFor=(rows)=>({id:'snapshot1',race_id:race.id,stage:'FINAL',captured_at:'2026-12-10T02:53:00Z',fetched_at:'2026-12-10T02:53:01Z',created_date:'2026-12-10T02:53:02Z',available_at:'2026-12-10T02:53:02Z',odds_map:Object.fromEntries(rows.map((r,i)=>[r.ticket,i===0?5:i===1?120:20+i]))});
 const dist=buildV9Distribution({boats,stage:'FINAL',exhibitionComplete:true});
 const input={boats,stage:'FINAL',exhibitionComplete:true,race,now,odds:oddsFor(dist.combinations)};
 test('all 120 unique outcomes, normalized with exact head marginal',()=>{
