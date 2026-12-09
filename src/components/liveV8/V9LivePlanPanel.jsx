@@ -1,14 +1,41 @@
 import React from 'react';
+
+const colors={
+  1:'border-slate-400 bg-white text-slate-900',
+  2:'border-slate-900 bg-slate-900 text-white',
+  3:'border-red-600 bg-red-600 text-white',
+  4:'border-blue-600 bg-blue-600 text-white',
+  5:'border-yellow-400 bg-yellow-400 text-slate-950',
+  6:'border-emerald-600 bg-emerald-600 text-white',
+};
 const pct=x=>Number.isFinite(x)?(100*x).toFixed(1)+'%':'—';
-export default function V9LivePlanPanel({forecast}){
+const oddsText=x=>Number.isFinite(x)&&x>=1?x.toLocaleString('ja-JP',{minimumFractionDigits:1,maximumFractionDigits:1})+'倍':'—';
+const ticketValid=t=>typeof t==='string'&&/^[1-6]-[1-6]-[1-6]$/.test(t)&&new Set(t.split('-')).size===3;
+function BoatNumbers({ticket}){
+  return <span className="inline-flex items-center gap-0.5" role="img" aria-label={ticket.split('-').map((n,i)=>(i+1)+'着'+n+'号艇').join('、')}>
+    {ticket.split('-').map((n,i)=><React.Fragment key={i}>{i>0&&<span aria-hidden="true" className="px-0.5 text-xs font-bold text-slate-400">−</span>}<span aria-hidden="true" className={'inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-md border text-xl font-black tabular-nums '+colors[n]}>{n}</span></React.Fragment>)}
+  </span>;
+}
+
+export default function V9LivePlanPanel({forecast,blocked=false}){
   const plan=forecast.final_selection,v9=forecast.provenance?.v9;
-  const rows=v9?.plans?.filter(p=>p.basis==='PROBABILITY_ORDER')||[];
-  return <section className="rounded-xl border border-sky-200 bg-white p-4 space-y-3">
-    <h5 className="text-sm font-black text-sky-900">V9 ADAPTIVE・保存した研究候補</h5>
-    <p className="text-xs text-slate-600">未校正のモデル。購入判断ではなく、締切前の固定予想として検証します。自動BUYは保留。</p>
-    <p className="text-lg font-black">{plan?.ticket_count||0}点 <span className="text-xs font-normal">仮想比較用</span></p>
-    <div className="flex flex-wrap gap-2">{(plan?.tickets||[]).map(t=><span key={t} className="rounded border border-slate-200 bg-slate-50 px-2 py-1 font-mono text-sm">{t}</span>)}</div>
-    <details><summary className="cursor-pointer text-xs font-bold text-sky-800">4〜24点の比較・保存時オッズ</summary><div className="overflow-x-auto mt-2"><table className="w-full text-xs text-left"><thead><tr>{['点数','モデル比重','合成オッズ','万舟候補'].map(x=><th key={x} className="p-2">{x}</th>)}</tr></thead><tbody>{rows.map(p=><tr key={p.ticket_count} className="border-t"><td className="p-2">{p.ticket_count}点</td><td className="p-2">{pct(p.estimated_hit_probability)}</td><td className="p-2">{p.composite_odds?.toFixed(2)??'—'}</td><td className="p-2">{p.high_payout_count??'—'}</td></tr>)}</tbody></table></div></details>
-    <p className="text-[11px] text-slate-500">参考の展開図は旧データ処理由来。V9の予測比重とは別です。</p>
+  const rows=Array.isArray(v9?.plans)?v9.plans.filter(p=>p.basis==='PROBABILITY_ORDER'):[];
+  const tickets=Array.isArray(plan?.tickets)&&plan.tickets.every(ticketValid)&&new Set(plan.tickets).size===plan.tickets.length&&plan.ticket_count===plan.tickets.length?plan.tickets:[];
+  const oddsValid=!blocked&&tickets.length>0&&plan?.price_checked===true&&tickets.every(t=>Number.isFinite(plan.odds?.[t])&&plan.odds[t]>=1);
+  const composite=oddsValid&&Number.isFinite(plan.composite_odds)&&plan.composite_odds>0?plan.composite_odds.toFixed(2)+'倍':'—';
+  const high=oddsValid?tickets.filter(t=>plan.odds[t]>=100).length:null;
+  return <section className="overflow-hidden rounded-xl border border-sky-200 bg-white" aria-label="V9保存買い目">
+    <header className="space-y-3 border-b border-sky-100 bg-sky-50/60 p-3 sm:p-4">
+      <div className="flex flex-wrap items-center justify-between gap-2"><h5 className="text-base font-black text-sky-900">V9 {forecast.stage==='FINAL'?'直前':'事前'}の買い目</h5><span className="rounded-md bg-amber-50 px-2 py-1 text-xs font-semibold text-amber-900">研究用・BUY保留</span></div>
+      <div className="grid grid-cols-3 gap-2">{[['点数',tickets.length?tickets.length+'点':'—'],['合成オッズ',composite],['100倍以上',high===null?'—':high+'点']].map(([label,value])=><div key={label} className="min-w-0 rounded-lg border border-sky-100 bg-white p-2 sm:p-3"><p className="text-[10px] font-semibold text-slate-500">{label}</p><p className="mt-1 text-base font-black tabular-nums text-slate-900 sm:text-xl">{value}</p></div>)}</div>
+      <p className="text-[11px] text-slate-600">保存時オッズ · {tickets.length?'保存順に表示':'買い目の保存待ち'}</p>
+    </header>
+    {tickets.length>0?<ol className="grid grid-cols-1 gap-2 p-3 min-[400px]:grid-cols-2 lg:grid-cols-1 xl:grid-cols-2" aria-label="保存順の三連単">
+      {tickets.map((t,i)=><li key={t} className="flex min-w-0 items-center gap-1.5 rounded-lg border border-slate-200 px-2 py-2.5"><span className="w-5 shrink-0 text-center text-xs font-bold tabular-nums text-slate-500">{i+1}</span><BoatNumbers ticket={t}/><span className="ml-auto shrink-0 text-right text-xs font-semibold tabular-nums text-slate-700">{oddsValid?oddsText(plan.odds[t]):'—'}</span></li>)}
+    </ol>:<p className="p-4 text-sm text-slate-600">有効な保存買い目を確認できません。</p>}
+    <footer className="space-y-3 border-t border-slate-100 p-3">
+      <details><summary className="cursor-pointer text-xs font-bold text-sky-800">4〜24点の比較・保存時オッズ</summary><div className="mt-2 overflow-x-auto"><table className="w-full text-left text-xs"><thead><tr>{['点数','モデル比重','合成オッズ','万舟候補'].map(x=><th key={x} className="p-2">{x}</th>)}</tr></thead><tbody>{rows.map(p=><tr key={p.ticket_count} className="border-t"><td className="p-2">{p.ticket_count}点</td><td className="p-2">{pct(p.estimated_hit_probability)}</td><td className="p-2">{!blocked&&Number.isFinite(p.composite_odds)?p.composite_odds.toFixed(2):'—'}</td><td className="p-2">{!blocked?(p.high_payout_count??'—'):'—'}</td></tr>)}</tbody></table></div></details>
+      <p className="text-[11px] leading-5 text-slate-500">未校正の研究予想です。自動BUYは保留。合成オッズ・100倍以上の件数は保存時点の値であり、確定払戻ではありません。参考の展開図は旧データ処理由来です。</p>
+    </footer>
   </section>;
 }
