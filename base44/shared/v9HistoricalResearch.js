@@ -6,9 +6,9 @@ const time=x=>{
 };
 const validTicket=t=>typeof t==='string'&&/^[1-6]-[1-6]-[1-6]$/.test(t)&&new Set(t.split('-')).size===3;
 const band=p=>p<1000?'LT1000':p<3000?'1000_2999':p<5000?'3000_4999':p<10000?'5000_9999':p<30000?'10000_29999':'GE30000';
-// Retrospective only. Recompute from the immutable, pre-cutoff forecast inputs,
+// V9 LIVE uses its saved ranking; retrospective recomputation uses immutable pre-cutoff inputs,
 // never from results, never from an after-the-fact source. Result is used only
-// after the complete ranking is produced. No actual purchase or LIVE V9 claim.
+// after the complete ranking is produced. No actual purchase.
 export function buildV9HistoricalRows(forecasts=[],verifications=[]){
   const byId=new Map();
   for(const v of verifications){

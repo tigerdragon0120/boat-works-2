@@ -10,3 +10,9 @@ test('settlement preserves point counts, observed payout, retrospective designat
 test('reject replay, cutoff and future source data',()=>{for(const change of [{record_mode:'REPLAY'},{created_date:f.deadline},{input_as_of:f.deadline},{exhibition_complete:false}])assert.deepEqual(buildV9HistoricalRows([{...f,...change}],[v]),[]);});
 test('exclude refund, pending, conflicting settlement, insufficient inputs',()=>{assert.equal(buildV9HistoricalRows([f],[])[0].status,'RESULT_PENDING');assert.equal(buildV9HistoricalRows([f],[v,v])[0].status,'RESULT_CONFLICT');assert.equal(buildV9HistoricalRows([f],[{...v,status:'EXCLUDED_REFUND'}])[0].status,'EXCLUDED_REFUND');assert.equal(buildV9HistoricalRows([{...f,boats:[]}],[v])[0].status,'INPUT_MISSING');});
 test('latest record per race and stage does not use superseded result',()=>{assert.equal(buildV9HistoricalRows([f,{...f,id:'new',generated_at:'2026-12-09T01:01:00Z',created_date:'2026-12-09T01:01:01Z'}],[v])[0].status,'RESULT_PENDING');});
+test('V9 live uses frozen ranking, not a recomputed or result-selected list',()=>{
+  const rank=buildV9Distribution({boats,stage:'FINAL',exhibitionComplete:true}).combinations.slice(0,24).map(r=>r.ticket);
+  const live={...f,revision:'V9_FORECAST_1_ADAPTIVE',provenance:{v9:{revision:'V9_ADAPTIVE_RESEARCH_1',ranked24:rank}}};
+  const miss=buildV9Distribution({boats,stage:'FINAL',exhibitionComplete:true}).combinations[30].ticket;
+  const [r]=buildV9HistoricalRows([live],[{...v,result_trifecta:miss}]);assert.equal(r.mode,'LIVE');assert.equal(r.status,'SETTLED');assert.ok(r.plans.every(p=>!p.hit));assert.equal(r.actual_rank,null);
+});

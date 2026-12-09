@@ -5,7 +5,7 @@ import {stripTypeScriptTypes} from 'node:module';
 import {runV8LiveCapture,selectCaptureBaseline} from '../base44/shared/v8LiveCapture.js';
 import {runV8LiveGeneration} from '../base44/shared/v8LiveGeneration.js';
 import {buildVenueSujiProfile} from '../base44/shared/v8VenueSuji.js';
-import {FINAL_BUY_POLICY_REVISION} from '../base44/shared/v8FinalTickets.js';
+import {V9_POLICY,V9_FORECAST_REVISION,buildV9LiveForecast} from '../base44/shared/v9LiveForecast.js';
 import {buildRaceForecast} from '../base44/shared/v8ForecastEngine.js';
 import {parseOfficialVenueProfile} from '../base44/shared/v8VenueProfileSource.js';
 import {makeVenueProfileRecord} from '../base44/shared/v8VenueStore.js';
@@ -105,10 +105,10 @@ test('V8 FINAL preserves its PRE baseline and never reads or writes V7 predictio
   assert.equal(result.ok,true);assert.equal(result.v8.final,1);
   const v8=state.tables.V8RaceForecast.find(row=>row.stage==='FINAL');
   assert.equal(v8.provenance.prediction_id,null);
-  assert.equal(v8.decision.strategy,FINAL_BUY_POLICY_REVISION);
-  assert.equal(v8.decision.status,'WATCH');assert.equal(v8.research_tickets.length,8);
+  assert.equal(v8.revision,V9_FORECAST_REVISION);assert.equal(v8.decision.strategy,V9_POLICY);
+  assert.equal(v8.decision.status,'WATCH');assert.ok([4,6,8,10,12,16,18,24].includes(v8.research_tickets.length));
   assert.deepEqual(v8.decision.tickets,v8.final_selection.tickets);
-  assert.ok(v8.final_selection.tickets.length>=6&&v8.final_selection.tickets.length<=12);
+  assert.ok([4,6,8,10,12,16,18,24].includes(v8.final_selection.tickets.length));assert.equal(v8.provenance.v9.auto_buy,false);
   assert.equal(v8.comparison.baseline_id,baseline.id);
   assert.deepEqual(state.tables.V8RaceForecast.find(row=>row.id===baseline.id),baseline);
   assert.deepEqual(state.tables.PredictionV7,[old]);
@@ -365,7 +365,7 @@ test('hydration retains the same frozen PRE venue and produces the same before-c
   baseline.provenance.venue_snapshot_id=source.id;
   const entries=entriesFor(race,true),state=setup(t,{races:[race],entries,forecasts:[baseline]});
   const result=await runV8LiveCapture(state.client),saved=state.tables.V8RaceForecast.at(-1);
-  const expected=buildRaceForecast({race,entries:entries.map(entry=>({...entry,
+  const expected=buildV9LiveForecast({race,entries:entries.map(entry=>({...entry,
     v8_frame_tendencies:{registration_number:entry.registration_number,...emptyFrameTendencies({asOf:new Date(NOW).toISOString(),status:'UNAVAILABLE'})}})),
     stage:'FINAL',now:new Date(NOW).toISOString(),baseline}).record;
   assert.equal(result.final,1);assert.equal(saved.comparison.baseline_id,baseline.id);
