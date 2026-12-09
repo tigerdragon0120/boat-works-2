@@ -14,7 +14,7 @@ export default function Verification() {
         <p className="mt-2 text-sm leading-6 text-slate-600">
           V9の点数別・配当別の事後検証と旧V8の保存実績を区別して表示します。
           締切前に保存した予想と、締切後に補完した予想の成績を分けて表示します。
-          V9の本番切替前は事後検証のみです。
+          V9の締切前保存と事後比較を区別し、自動BUYは保留します。
         </p>
       </header>
       <V8Verification />

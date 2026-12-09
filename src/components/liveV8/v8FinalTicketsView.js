@@ -38,12 +38,12 @@ function basicFinalSelection(forecast) {
   const plan=forecast?.final_selection;
   const empty=kind=>({kind,available:false,plan:plan||null,tickets:[],ranked:[],count:0});
   if(!plan)return empty('LEGACY');
-  if(plan.revision!==FINAL_SELECTION_REVISION||!['BUY','WATCH','WAIT','SKIP','REPLAY'].includes(plan.status)
+  if(![FINAL_SELECTION_REVISION,'V9_FINAL_SELECTION_1'].includes(plan.revision)||!['BUY','WATCH','WAIT','SKIP','REPLAY'].includes(plan.status)
     ||!['DAY_BEFORE','PRE','FINAL'].includes(forecast.stage)||plan.stage!==forecast.stage)return empty('INVALID');
   if(Array.isArray(plan.tickets)&&!plan.tickets.length&&plan.ticket_count===0&&Array.isArray(plan.ranked_tickets)
     &&!plan.ranked_tickets.length&&['WAIT','SKIP','REPLAY'].includes(plan.status))return empty(plan.status==='REPLAY'?'REPLAY':'WAIT');
   const tickets=plan.tickets,ranked=plan.ranked_tickets;
-  if(!Array.isArray(tickets)||tickets.length<6||tickets.length>12||plan.ticket_count!==tickets.length
+  if(!Array.isArray(tickets)||(plan.revision==='V9_FINAL_SELECTION_1'?![4,6,8,10,12,16,18,24].includes(tickets.length):tickets.length<6||tickets.length>12)||plan.ticket_count!==tickets.length
     ||plan.policy_revision===HIT_FIRST_12_POLICY&&tickets.length!==FINAL_TICKET_BUDGET
     ||!tickets.every(ticketValid)||new Set(tickets).size!==tickets.length||!Array.isArray(ranked)||ranked.length!==tickets.length
     ||!ranked.every(row=>row&&Number.isInteger(row.rank)))return empty('INVALID');
@@ -306,6 +306,7 @@ export function finalSelectionDecision(forecast, race, now = Date.now(), {blocke
   if (!view.available || forecast.exhibition_complete !== true || forecast.quality === 'PARTIAL') return state('WAIT', '展示・入力情報待ち', 'amber');
   if (effective === 'WAIT' && forecast.decision?.status === 'BUY') return state('STALE', '再確認待ち', 'amber', '保存したBUY判定の有効時刻・オッズ・買い目を再確認します。');
   const status = effective || forecast.decision?.status || view.plan.status;
+  if (status === 'BUY' && view.plan.revision==='V9_FINAL_SELECTION_1') return state('WATCH', 'V9検証・保留', 'amber');
   if (status === 'BUY') {
     const generated = time(forecast.generated_at), created = time(forecast.created_date), expires = time(view.plan.valid_until);
     const decisionExpires = time(forecast.decision?.valid_until), odds = finalSelectionOdds(forecast, race, now);
@@ -318,7 +319,7 @@ export function finalSelectionDecision(forecast, race, now = Date.now(), {blocke
       || now >= expires || now >= decisionExpires || odds.stale) return state('STALE', '再確認待ち', 'amber', '保存したBUY判定の有効時刻・オッズ・買い目を再確認します。');
     return state('BUY', 'BUY', 'emerald');
   }
-  return ({WATCH: state('WATCH', '候補・保留', 'amber'), SKIP: state('SKIP', '見送り'), WAIT: state('WAIT', '情報待ち', 'amber')})[status]
+  return ({WATCH: state('WATCH', view.plan.revision==='V9_FINAL_SELECTION_1'?'V9検証・保留':'候補・保留', 'amber'), SKIP: state('SKIP', '見送り'), WAIT: state('WAIT', '情報待ち', 'amber')})[status]
     || state('WAIT', '判定待ち', 'amber');
 }
 

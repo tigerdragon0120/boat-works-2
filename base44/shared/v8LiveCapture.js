@@ -3,7 +3,7 @@ import {acquireLock,releaseLock} from './concurrencyLock.js';
 import {selectV7RaceEntries} from './v7RaceEntrySelector.js';
 import {utcMs} from './v7FeatureObservation.js';
 import {readMeetHistory,buildMeetForm} from './v8MeetForm.js';
-import {buildRaceForecast,FORECAST_REVISION} from './v8ForecastEngine.js';
+import {buildV9LiveForecast as buildRaceForecast,V9_FORECAST_REVISION as FORECAST_REVISION} from './v9LiveForecast.js';
 import {loadLearningInputs} from './v8Calibration.js';
 import {TRIFECTA_PROBABILITY_REVISION} from './v8TrifectaProbability.js';
 import {jstDate,readV8Rows,groupBy,chronological,canonicalForecasts} from './v8Repository.js';
@@ -38,7 +38,7 @@ const FORECAST_INDEX_FIELDS=['id','revision','forecast_key','race_id','race_key'
   'stage','record_mode','deadline','generated_at','created_date','updated_date','input_as_of','quality','exhibition_complete','research_tickets',
   'provenance.recent_lane_snapshot_id','provenance.venue_snapshot_id','provenance.venue_read_snapshot_id',
   'provenance.venue_suji_snapshot_id','provenance.venue_suji_read_snapshot_id',
-  'provenance.venue_weather_snapshot_id','provenance.venue_weather_read_snapshot_id','provenance.empirical_read_key','provenance.meet_form_key','provenance.lineup_context_key',
+  'provenance.venue_weather_snapshot_id','provenance.venue_weather_read_snapshot_id','provenance.empirical_read_key','provenance.meet_form_key','provenance.lineup_context_key','provenance.placement_profile_key','provenance.calibration_key',
   'final_selection.revision','final_selection.policy_revision','final_selection.stage','final_selection.ticket_count',
   'final_selection.tickets','final_selection.head_boats','final_selection.ranked_tickets.rank',
   'final_selection.ranked_tickets.ticket','final_selection.ranked_tickets.score'];
@@ -319,7 +319,7 @@ export async function runV8LiveCapture(client,options={}){
       const learning=await loadLearningInputs(sr,{asOf:new Date().toISOString(),stage,modelRevision:TRIFECTA_PROBABILITY_REVISION})
         .catch(()=>({placementProfile:null,calibration:null,calibrationCheck:{ok:false,reasons:['CALIBRATION_READ_FAILED']}}));
       const learningProfileKey=learning.placementProfile?.sample_key||null;
-      const learningCalibrationKey=learning.calibration?String(learning.calibration.calibration_key||'')+'@'+(learning.calibration.version??'unversioned'):null;
+      const learningCalibrationKey=null;
       const sameLearning=record=>(record?.provenance?.placement_profile_key??null)===learningProfileKey
         &&(record?.provenance?.calibration_key??null)===learningCalibrationKey;
       const priorStage=records.filter(row=>row.revision===FORECAST_REVISION&&row.stage===stage).sort(chronological).at(-1);
@@ -343,7 +343,7 @@ export async function runV8LiveCapture(client,options={}){
       const lastFinal=records.filter(r=>r.stage==='FINAL').sort(chronological).at(-1);
       const lastFinalAt=utcMs(lastFinal?.generated_at);
       const lastFinalComplete=lastFinal?.revision===FORECAST_REVISION&&lastFinal?.quality==='CAPTURED'&&lastFinal.exhibition_complete===true
-        &&Array.isArray(lastFinal.research_tickets)&&lastFinal.research_tickets.length===8;
+        &&Array.isArray(lastFinal.research_tickets)&&lastFinal.research_tickets.length>=4&&lastFinal.research_tickets.length<=24;
       const unchangedInputs=[race,...entries].every(row=>{
         const at=utcMs(row.updated_date||row.created_date);
         return at!=null&&lastFinalAt!=null&&at<=lastFinalAt;

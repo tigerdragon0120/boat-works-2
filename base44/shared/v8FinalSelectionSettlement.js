@@ -3,8 +3,8 @@
 import {validTicket} from './v8ExternalEvidence.js';
 
 export const FINAL_SELECTION_VERIFICATION_REVISION='V8_FINAL_SELECTION_VERIFICATION_1';
-export const validSavedFinalSelection=selection=>selection?.revision==='V8_FINAL_SELECTION_1'
-  &&Array.isArray(selection.tickets)&&selection.tickets.length>=6&&selection.tickets.length<=12
+export const validSavedFinalSelection=selection=>['V8_FINAL_SELECTION_1','V9_FINAL_SELECTION_1'].includes(selection?.revision)
+  &&Array.isArray(selection.tickets)&&(selection.revision==='V9_FINAL_SELECTION_1'?[4,6,8,10,12,16,18,24].includes(selection.tickets.length):selection.tickets.length>=6&&selection.tickets.length<=12)
   &&selection.tickets.every(validTicket)&&new Set(selection.tickets).size===selection.tickets.length
   &&selection.ticket_count===selection.tickets.length;
 

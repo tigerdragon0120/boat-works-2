@@ -73,7 +73,7 @@ export default function V8Verification() {
       <div className="mt-4 flex flex-wrap gap-2" aria-label="検証集計期間">{[['TODAY','今日'],['YESTERDAY','昨日'],['ALL','直近7日間'],['DATE','日付指定']].map(([key,label])=><button type="button" key={key} aria-pressed={buyPeriod===key} onClick={()=>setBuyPeriod(key)} className={`rounded-lg border px-3 py-2 text-xs font-bold ${buyPeriod===key?'border-sky-700 bg-sky-700 text-white':'border-sky-200 bg-white text-sky-800'}`}>{label}</button>)}</div>
       {buyPeriod==='DATE'&&<label className="mt-3 block max-w-xs text-xs text-slate-600">開催日（直近7日間）<input type="date" className={FIELD_CLASS} min={oldest} max={today} value={buyDate} onChange={event=>{if(event.target.value>=oldest&&event.target.value<=today)setBuyDate(event.target.value);}}/></label>}
       <p role="status" className="mt-3 text-xs text-slate-600">{periodLabel} · 読込済み {loadedDates.length}/{requestedDates.length}日{loading?' · 読込中…':''}{!completePeriod&&data?' · 以下は取得済みの日のみの暫定集計':''}{loadedDates.length?' · '+loadedDates.join('、'):''}</p>
-      <p className="mt-4 text-xs text-slate-600">V9実運用：未接続 · 旧V8の締切前入力を用いた事後比較</p>
+      <p className="mt-4 text-xs text-slate-600">V9締切前保存・事後比較を分けて集計 · 自動BUY保留</p>
     </header>
     <div className="space-y-5 p-4 sm:p-6">
       {error&&<p role="alert" className="rounded-lg border border-rose-200 bg-rose-50 p-3 text-sm text-rose-800">{error}</p>}

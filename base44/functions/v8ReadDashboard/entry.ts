@@ -16,7 +16,7 @@ const verificationFields:Record<string,string[]>={
   V8RaceForecast:['id','revision','forecast_key','race_id','race_key','race_date','venue_code','venue_name','race_number','deadline','stage','record_mode',
     'generated_at','created_date','input_as_of','quality','exhibition_complete','research_tickets','comparison.baseline_id','baseline_id',
     'decision.status','decision.tickets','decision.valid_until','decision.odds_captured_at',
-    'provenance.result_excluded','provenance.reconstruction','provenance.input_fields_whitelisted','provenance.meet_form_key',
+    'provenance.v9.ranked24','provenance.v9.revision','provenance.v9.selected_count','provenance.result_excluded','provenance.reconstruction','provenance.input_fields_whitelisted','provenance.meet_form_key',
     'probability_model.status','probability_model.revision','probability_model.head_basis','probability_model.head_temperature','probability_model.calibration','probability_model.probability_calibrated',
     'probability_model.head.boat_number','probability_model.head.probability','probability_model.head.course_rate','probability_model.head.prior_source','probability_model.head.non_course_score',
     'boats.boat_number','boats.observed_course','boats.local_win_rate','boats.avg_st','boats.motor_2rate','boats.exhibition_time','boats.exhibition_st','boats.meet_form.score_adjustment',

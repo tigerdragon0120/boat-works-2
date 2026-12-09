@@ -82,7 +82,7 @@ export function displayForecastStatus(forecast, now=Date.now(), race=null, {ambi
   if (race?.status==='cancelled' || effective==='CANCELLED') return {key:'CANCELLED',label:'中止',tone:'slate'};
   if (forecast && race && ((race.id && forecast.race_id!==race.id) || (race.race_key && forecast.race_key!==race.race_key) || currentDeadline==null || sourceDeadline!==currentDeadline)) return wait('レース情報の再確認待ち');
   const closed=()=>({key:'CLOSED',label:deadline!=null&&now<deadline&&race?.status!=='finished'?'締切直前':'締切済',tone:'slate'});
-  if (!forecast) return race?.status==='finished'||(deadline!=null&&now>=deadline-60000)?closed():{key:'WAIT',label:'V8予想の保存待ち',tone:'slate'};
+  if (!forecast) return race?.status==='finished'||(deadline!=null&&now>=deadline-60000)?closed():{key:'WAIT',label:'予想の保存待ち',tone:'slate'};
   const generated=timeMs(forecast.generated_at),created=timeMs(forecast.created_date);
   if (!forecast.id || !forecast.race_id || !forecast.race_key || !['DAY_BEFORE','PRE','FINAL'].includes(forecast.stage) || deadline==null || generated==null || created==null || generated>now || created>now || created<generated) return wait('保存記録の再確認待ち');
   const tickets=forecast.research_tickets;
@@ -93,10 +93,10 @@ export function displayForecastStatus(forecast, now=Date.now(), race=null, {ambi
   }
   if ((forecast.record_mode!=null&&forecast.record_mode!=='LIVE') || generated>=deadline-60000 || created>=deadline-60000) return wait('保存時刻の再確認待ち');
   if (race?.status==='finished' || effective==='CLOSED' || now>=deadline-60000) return closed();
-  if (!ticketsValid) return wait('V8買い目の保存待ち');
+  if (!ticketsValid) return wait('買い目の保存待ち');
   if (forecast.quality==='PARTIAL' || (forecast.stage==='FINAL'&&forecast.exhibition_complete!==true)) return {key:'PARTIAL',label:'展示・入力情報の確認待ち',tone:'amber'};
   if (forecast.stage!=='FINAL') return {key:'PRE',label:'事前保存・展示待ち',tone:'sky'};
-  return {key:'READY',label:'V8買い目・保存済み',tone:'emerald'};
+  return {key:'READY',label:'買い目・保存済み',tone:'emerald'};
 }
 export async function readV8Dashboard(parameters) {
   try {
