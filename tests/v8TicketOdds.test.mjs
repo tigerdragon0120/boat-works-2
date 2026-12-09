@@ -77,3 +77,15 @@ test('quote times retain the same meaning for JST and production UTC microsecond
   assert.equal(zoned.stale,false);
   assert.equal(zoned.composite,build().composite);
 });
+
+test('V9 display falls back to one saved quote on a missing or incomplete current snapshot',async()=>{
+  const {buildV9DisplayOdds}=await import('../src/components/liveV8/v8TicketOdds.js');
+  const saved={status:'AVAILABLE',snapshot};
+  const args={tickets,race,now:NOW,savedDisplayOdds:saved};
+  const fallback=buildV9DisplayOdds({...args,displayOdds:{status:'UNAVAILABLE',snapshot:null}});
+  assert.equal(fallback.saved,true);assert.equal(fallback.composite,20/3);
+  const partial={status:'AVAILABLE',snapshot:{...snapshot,odds_map:{'1-2-3':50}}};
+  assert.deepEqual(buildV9DisplayOdds({...args,displayOdds:partial}).quotes,{'1-2-3':10,'1-3-2':20});
+  assert.equal(buildV9DisplayOdds({...args,blocked:true}).available,0);
+  assert.equal(buildV9DisplayOdds({...args,race:{...race,id:'different'}}).available,0);
+});

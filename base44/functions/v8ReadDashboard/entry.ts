@@ -209,7 +209,19 @@ export default async function(req:Request):Promise<Response>{
     const publicVerification=(v:any)=>publicOverview('V8ForecastVerification',v);
     const payload={ok:true,mode,generated_at:new Date(now).toISOString(),race_date:dates[0]||races[0]?.race_date,
       races:races.map(compactRace),forecasts:[...selected.values()].map(publicForecast),
-      ...(mode==='race'?{display_odds:displayOdds}:{}),
+      ...(mode==='race'?{display_odds:displayOdds,
+        saved_display_odds:(()=>{
+          // Last verified V9 price reference, separate from current snapshot.
+          // The forecast's server creation time is the proof of availability,
+          // not a claimed quote creation timestamp.
+          const race=races[0];
+          const candidates=canonical.rows.filter(f=>f.race_id===race?.id&&f.stage==='FINAL'&&f.revision==='V9_FORECAST_1_ADAPTIVE'
+            &&f.final_selection?.price_checked===true&&f.final_selection?.odds_snapshot_id
+            &&utcMs(f.final_selection.odds_captured_at)!=null&&utcMs(f.final_selection.odds_captured_at)<=utcMs(f.generated_at));
+          const snapshot=selectDisplayOddsSnapshot(candidates.map(f=>({id:f.final_selection.odds_snapshot_id,race_id:f.race_id,stage:'FINAL',
+            captured_at:f.final_selection.odds_captured_at,created_date:f.created_date,odds_map:f.final_selection.odds})),race,now);
+          return {status:snapshot?'AVAILABLE':'MISSING',snapshot};
+        })()}:{}),
       ...(mode==='verification'?{v9_history:buildV9HistoricalRows([...selected.values()],verified)}:{}),
       replay_forecasts:[...replaySelected.values()].map(row=>({...publicOverview('V8RaceForecast',row),effective_status:'REPLAY'})),replay_verifications:replayVerified.map(publicVerification),race_progress:progress.rows,
       buy_forecasts:buys.map(publicForecast),

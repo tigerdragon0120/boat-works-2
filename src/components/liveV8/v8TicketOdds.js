@@ -36,3 +36,15 @@ export function buildTicketOdds({tickets = [], displayOdds, race, now = Date.now
     capturedAt: snapshot.captured_at, snapshotId: snapshot.id,
     stale: !historical && now - captured >= MAX_AGE_MS, historical};
 }
+
+
+// Display only: never use a saved or stale quote to alter a forecast or BUY.
+// The UI clock ticks every 15 seconds; use the current render time for a
+// freshly received response, and retain an independently verified fallback.
+export function buildV9DisplayOdds({tickets,displayOdds,savedDisplayOdds,race,now,blocked=false}={}){
+  const primary=buildTicketOdds({tickets,displayOdds,race,now,blocked});
+  if(blocked||primary.status==='AVAILABLE')return primary;
+  const fallback=buildTicketOdds({tickets,displayOdds:savedDisplayOdds,race,now,blocked});
+  if(fallback.available>primary.available)return {...fallback,saved:true};
+  return primary;
+}
