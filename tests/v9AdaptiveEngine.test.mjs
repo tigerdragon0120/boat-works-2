@@ -47,3 +47,11 @@ test('odds do not alter outcome probability',()=>{
 test('no BUY before own model validation even when hypothetical return high',()=>{
   assert.equal(compareV9Plans({...input,odds:{...input.odds,odds_map:Object.fromEntries(dist.combinations.map(r=>[r.ticket,1000]))}}).auto_buy,false);
 });
+test('legacy LOCAL collector uses actual server creation time without invented timestamps',()=>{
+  const legacy={...input.odds,source:'LOCAL',fetched_at:null,available_at:null};
+  assert.equal(compareV9Plans({...input,odds:legacy}).quote_status,'COMPLETE');
+  for(const change of [{source:'UNKNOWN'},{created_date:'2026-12-10T02:56:00Z'},{created_date:'2026-12-10T02:52:00Z'},{captured_at:'2026-12-10T02:50:00Z'},{available_at:'bad'},{synthetic:true}]){
+    const result=compareV9Plans({...input,odds:{...legacy,...change}});
+    assert.notEqual(result.quote_status,'COMPLETE');assert.equal(result.auto_buy,false);
+  }
+});

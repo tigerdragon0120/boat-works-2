@@ -38,7 +38,7 @@ export function buildV9LiveForecast(input){
     calibration_key:null,calibration_status:'UNVALIDATED',expected_value_gate:'HOLD',odds_snapshot_id:finalSelection.odds_snapshot_id,odds_used:priceChecked,
     v9:{revision:V9_MODEL_REVISION,quote_status:v9.quote_status||null,selected_count:tickets.length,plans:v9.plans,ranked24:v9.model.combinations.slice(0,24).map(x=>x.ticket),auto_buy:false}};
   if(priceChecked){
-    const sourceTimes=[input.odds.captured_at,input.odds.created_date,input.odds.available_at,input.odds.fetched_at,r.input_as_of].map(s=>Date.parse(/(?:Z|[+-]\d{2}:?\d{2})$/.test(s)?s:s+'Z'));
+    const sourceTimes=[input.odds.captured_at,input.odds.created_date,input.odds.available_at,input.odds.fetched_at,r.input_as_of].filter(s=>s!=null).map(s=>Date.parse(/(?:Z|[+-]\d{2}:?\d{2})$/.test(s)?s:s+'Z'));
     if(sourceTimes.every(Number.isFinite))r.input_as_of=new Date(Math.max(...sourceTimes)).toISOString();
   }
   if(!selected)r.quality='PARTIAL';

@@ -77,7 +77,13 @@ function validateQuotes({race,stage,now,odds,model}){
   if(stage!=='FINAL'||at===null||deadline===null||at>=deadline-60000||['finished','cancelled'].includes(race?.status))return {ok:false,reason:'NOT_LIVE_FINAL'};
   const captured=stamp(odds?.captured_at),created=stamp(odds?.created_date),fetched=stamp(odds?.fetched_at),available=stamp(odds?.available_at);
   if(!race?.id||!odds?.id||odds.race_id!==race.id||odds.stage!=='FINAL'||odds.synthetic===true||odds.odds_map?.__synthetic===true)return {ok:false,reason:'INVALID_ODDS_IDENTITY'};
-  if([captured,created,fetched,available].some(t=>t===null||t>at||t>=deadline-60000)||at-captured>300000||fetched<captured||created<fetched||available<fetched)return {ok:false,reason:'ODDS_TIME_INVALID'};
+  // The existing LOCAL collector writes captured_at and server-created_date,
+  // but not fetched_at/available_at. The creation time proves the snapshot
+  // existed; do not manufacture missing source timestamps.
+  const legacyLocal=odds.source==='LOCAL'&&odds.fetched_at==null&&odds.available_at==null;
+  const required=legacyLocal?[captured,created]:[captured,created,fetched,available];
+  if(required.some(t=>t===null||t>at||t>=deadline-60000)||at-captured>=300000||created<captured
+    ||(!legacyLocal&&(fetched<captured||created<fetched||available<fetched)))return {ok:false,reason:'ODDS_TIME_INVALID'};
   const map=new Map();
   for(const r of model.combinations){
     const raw=odds.odds_map?.[r.ticket];
