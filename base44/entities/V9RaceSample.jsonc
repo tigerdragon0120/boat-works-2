@@ -1,0 +1,153 @@
+{
+  "name": "V9RaceSample",
+  "type": "object",
+  "description": "\u78ba\u5b9a\u3057\u305f1\u30ec\u30fc\u30b9\u3092\u5b66\u7fd2\u7528\u306b\u5727\u7e2e\u3057\u305f\u8ffd\u8a18\u5c02\u7528\u30b5\u30f3\u30d7\u30eb\u3002\u4e88\u60f3\u6642\u70b9\u306e\u8247\u30fb\u9032\u5165\u30fb\u74b0\u5883\u3068\u3001\u78ba\u5b9a\u3057\u305f\u7740\u9806\u30fb\u5b9f\u9032\u5165\u30fb\u6c7a\u307e\u308a\u624b\u30fb\u6255\u623b\u3092\u540c\u3058\u884c\u306b\u56fa\u5b9a\u3059\u308b\u3002\u8247\u756a\u3068\u5b9f\u969b\u306e\u9032\u5165\u30b3\u30fc\u30b9\u306f\u5225\u9805\u76ee\u3067\u4fdd\u6301\u3057\u3001\u4e0d\u660e\u306a\u74b0\u5883\u5024\u306f0\u3084\u63a8\u6e2c\u5024\u3067\u88dc\u5b8c\u3057\u306a\u3044\u3002\u65e2\u5b58\u306e\u4e88\u60f3\u30fb\u7167\u5408\u30fb\u7d50\u679c\u8a18\u9332\u306f\u5909\u66f4\u3057\u306a\u3044\u3002",
+  "properties": {
+    "sample_key": {
+      "type": "string",
+      "description": "race_key|\u30b5\u30f3\u30d7\u30eb\u7248\u3002\u540c\u3058\u30ec\u30fc\u30b9\u304b\u3089\u4e8c\u91cd\u306b\u4f5c\u3089\u306a\u3044\u3002"
+    },
+    "revision": {
+      "type": "string",
+      "description": "\u30b5\u30f3\u30d7\u30eb\u751f\u6210\u65b9\u5f0f\u306e\u7248"
+    },
+    "race_key": {
+      "type": "string"
+    },
+    "race_id": {
+      "type": "string"
+    },
+    "race_date": {
+      "type": "string",
+      "format": "date"
+    },
+    "venue_code": {
+      "type": "string"
+    },
+    "venue_name": {
+      "type": "string"
+    },
+    "race_number": {
+      "type": "number"
+    },
+    "grade": {
+      "type": "string",
+      "description": "SG/G1/G2/G3/\u4e00\u822c\u6226\u306a\u3069\u958b\u50ac\u30b0\u30ec\u30fc\u30c9"
+    },
+    "is_womens": {
+      "type": "boolean"
+    },
+    "series_day": {
+      "type": "number",
+      "description": "\u958b\u50ac\u4f55\u65e5\u76ee\u304b"
+    },
+    "program_role": {
+      "type": "string",
+      "description": "\u4e88\u9078/\u4e00\u822c\u6226/\u6e96\u512a\u52dd\u6226/\u512a\u52dd\u6226\u306a\u3069"
+    },
+    "race_type": {
+      "type": "string"
+    },
+    "stage": {
+      "type": "string",
+      "description": "\u63a1\u7528\u3057\u305f\u4e88\u60f3\u6bb5\u968e(PRE/FINAL)"
+    },
+    "source_research_key": {
+      "type": "string",
+      "description": "\u5143\u306b\u3057\u305fV8RaceResearch\u306eresearch_key"
+    },
+    "source_revision": {
+      "type": "string",
+      "description": "\u5143\u306b\u3057\u305f\u7814\u7a76\u8868\u306e\u7248"
+    },
+    "trifecta": {
+      "type": "string",
+      "description": "\u78ba\u5b9a\u4e09\u9023\u5358(\u8247\u756a\u9806)"
+    },
+    "payout": {
+      "type": "number",
+      "description": "\u78ba\u5b9a\u4e09\u9023\u5358\u6255\u623b(100\u5186\u3042\u305f\u308a)"
+    },
+    "payout_band": {
+      "type": "string",
+      "description": "\u914d\u5f53\u533a\u5206(LT1000/1000_2999/3000_4999/5000_9999/10000_29999/30000_99999/GE100000)"
+    },
+    "head_boat": {
+      "type": "number",
+      "description": "1\u7740\u8247\u306e\u8247\u756a"
+    },
+    "head_course": {
+      "type": "number",
+      "description": "1\u7740\u8247\u306e\u5b9f\u969b\u306e\u9032\u5165\u30b3\u30fc\u30b9(\u8247\u756a\u3068\u306f\u5225)"
+    },
+    "second_course": {
+      "type": "number"
+    },
+    "third_course": {
+      "type": "number"
+    },
+    "winning_method": {
+      "type": "string",
+      "description": "\u516c\u5f0f\u306b\u8a18\u9332\u3055\u308c\u305f\u6c7a\u307e\u308a\u624b\u3002\u4e0d\u660e\u306f\u672a\u8a2d\u5b9a\u306e\u307e\u307e\u3002"
+    },
+    "refund": {
+      "type": "boolean",
+      "description": "\u8fd4\u9084\u30fb\u5931\u683c\u7b49\u3092\u542b\u3080\u30ec\u30fc\u30b9\u304b"
+    },
+    "finish_order": {
+      "type": "array",
+      "items": {
+        "type": "number"
+      }
+    },
+    "result_source": {
+      "type": "string"
+    },
+    "environment": {
+      "type": "object",
+      "description": "\u7de0\u5207\u524d\u306e\u6c17\u8c61\u30fb\u6c34\u9762\u72b6\u614b\u3002\u98a8\u5411\u306f\u76f8\u5bfe\u533a\u5206(HEADWIND/TAILWIND/CROSSWIND/CALM)\u304c\u78ba\u8a8d\u3067\u304d\u305f\u5834\u5408\u306e\u307f\u5909\u63db\u3057\u3001\u78ba\u8a8d\u3067\u304d\u306a\u3044\u5834\u5408\u306fRAW:\u8b58\u5225\u5b50\u3068\u3057\u3066\u5834\u3054\u3068\u306b\u4fdd\u6301\u3059\u308b\u3002\u672a\u53d6\u5f97\u306f\u672a\u53d6\u5f97\u306e\u307e\u307e\u3002"
+    },
+    "boats": {
+      "type": "array",
+      "items": {
+        "type": "object"
+      },
+      "description": "6\u8247\u306e\u8247\u756a\u30fb\u4e88\u60f3\u6642\u306e\u9032\u5165\u30b3\u30fc\u30b9\u30fb\u5168\u56fd/\u5f53\u5730\u52dd\u7387\u30fb\u30e2\u30fc\u30bf\u30fc2\u9023\u7387\u30fb\u5e73\u5747ST\u30fb\u5c55\u793a\u5024\u30fb\u78ba\u5b9a\u7740\u9806\u30fb\u5b9f\u9032\u5165\u30b3\u30fc\u30b9\u30fb\u672c\u756aST"
+    },
+    "learning": {
+      "type": "object",
+      "description": "\u5b66\u7fd2\u5229\u7528\u53ef\u5426\u3068\u4e0d\u8db3\u7406\u7531\u3002\u7279\u5fb4\u91cf\u304c\u63c3\u308f\u306a\u3044\u884c\u3082\u914d\u5f53\u30fb\u6c7a\u307e\u308a\u624b\u306e\u96c6\u8a08\u306b\u306f\u4f7f\u3046\u3002"
+    },
+    "built_at": {
+      "type": "string",
+      "format": "date-time"
+    }
+  },
+  "required": [
+    "sample_key",
+    "race_key",
+    "race_date"
+  ],
+  "rls": {
+    "read": {
+      "user_condition": {
+        "role": "admin"
+      }
+    },
+    "create": {
+      "user_condition": {
+        "role": "none"
+      }
+    },
+    "update": {
+      "user_condition": {
+        "role": "none"
+      }
+    },
+    "delete": {
+      "user_condition": {
+        "role": "none"
+      }
+    }
+  }
+}

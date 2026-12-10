@@ -1,0 +1,50 @@
+{
+  "name": "V9 Learning Refresh",
+  "description": "\u78ba\u5b9a\u30ec\u30fc\u30b9\u304b\u3089V9\u306e\u5b66\u7fd2\u30b5\u30f3\u30d7\u30eb\u3068\u6761\u4ef6\u5225\u96c6\u8a08\u3092\u65e5\u6b21\u5dee\u5206\u3067\u4f5c\u6210\u3057\u3001\u5b66\u7fd2\u671f\u9593\u3068\u691c\u8a3c\u671f\u9593\u3092\u5206\u3051\u305f\u5b66\u7fd2\u30e2\u30c7\u30eb\u5019\u88dc\u3092\u4fdd\u5b58\u3002\u672c\u756a\u4e88\u60f3\u30fb\u8cfc\u5165\u5224\u5b9a\u306f\u5909\u66f4\u3057\u306a\u3044\u3002",
+  "trigger": {
+    "condition": null,
+    "config": {
+      "trigger_type": "scheduled",
+      "events": [],
+      "schedule_mode": "recurring",
+      "cron_expression": "21 3,15 * * *",
+      "one_time_date": null,
+      "timezone": "Asia/Tokyo",
+      "interval_value": null,
+      "interval_unit": null,
+      "interval_anchor": null,
+      "ends_type": "never",
+      "ends_on_date": null,
+      "ends_after_count": null
+    }
+  },
+  "definition": {
+    "document": {
+      "dsl": "1.0.0",
+      "name": "v9_learning_refresh",
+      "version": "1.0.0",
+      "namespace": "base44"
+    },
+    "do": [
+      {
+        "learn": {
+          "call": "invoke_backend_function",
+          "with": {
+            "function_name": "v9Learning",
+            "args": {
+              "action": "refresh",
+              "days": 2,
+              "fitDays": 21,
+              "budgetMs": 70000
+            }
+          },
+          "then": "end",
+          "x-base44": {
+            "title": "V9\u5b66\u7fd2\u30b5\u30f3\u30d7\u30eb\u3068\u5b66\u7fd2\u30e2\u30c7\u30eb\u3092\u66f4\u65b0",
+            "description": "\u78ba\u5b9a\u7d50\u679c\u304b\u30891\u30ec\u30fc\u30b91\u884c\u306e\u30b5\u30f3\u30d7\u30eb\u3092\u4f5c\u6210\u3057\u3001\u6761\u4ef6\u5225\u96c6\u8a08\u3068\u691c\u8a3c\u6e08\u307f\u30e2\u30c7\u30eb\u5019\u88dc\u3092\u4fdd\u5b58\u3002\u540c\u3058\u65e5\u306e\u4e8c\u91cd\u5b66\u7fd2\u306f\u3057\u307e\u305b\u3093\u3002"
+          }
+        }
+      }
+    ]
+  }
+}

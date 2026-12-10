@@ -1,10 +1,14 @@
 import React, {useState} from 'react';
 import V8Verification from '@/components/liveV8/V8Verification';
+import V9LearningPanel from '@/components/liveV8/V9LearningPanel';
 import V8PatternLab from '@/components/liveV7/V8PatternLab';
 import V8TheoryLab from '@/components/liveV7/V8TheoryLab';
+import {useAuth} from '@/lib/AuthContext';
 
 // V8自身の保存買い目を検証し、V8の詳細台帳は展開時に読み込む。
+// V9の実データ学習と類似レース分析は管理者だけに表示する。
 export default function Verification() {
+  const {user} = useAuth();
   const [showDetails,setShowDetails]=useState(false);
   return (
     <main className="mx-auto w-full max-w-7xl space-y-5 pb-12">
@@ -18,6 +22,7 @@ export default function Verification() {
         </p>
       </header>
       <V8Verification />
+      {user?.role === 'admin' && <V9LearningPanel />}
       <details className="rounded-2xl border border-slate-200 bg-white p-4" onToggle={event=>setShowDetails(event.currentTarget.open)}>
         <summary className="cursor-pointer font-bold text-slate-700">旧V8の理論別・レース傾向の検証（履歴）</summary>
         {showDetails && <div className="mt-4 space-y-5">
@@ -28,4 +33,3 @@ export default function Verification() {
     </main>
   );
 }
-
