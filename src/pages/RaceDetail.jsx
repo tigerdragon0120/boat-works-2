@@ -1,7 +1,5 @@
 import React, { useState, useEffect, useRef } from "react";
-import LiveV7Panel from "@/components/liveV7/LiveV7Panel";
-// V7は開始前・開始後で同じ画面を保持し、結果だけを追記する。
-import { liveV7 } from "@/liveV7/runtime";
+import V8RaceJourney from "@/components/liveV8/V8RaceJourney";
 import { useParams, Link } from "react-router-dom";
 import { base44 } from "@/api/base44Client";
 import {
@@ -17,14 +15,10 @@ import PredictionPanel from "@/components/race/PredictionPanel";
 import RaceFlowSimulation from "@/components/race/RaceFlowSimulation";
 import EntryTable from "@/components/race/EntryTable";
 import { getRaceResult } from "@/lib/raceResultService";
-import { useAuth } from "@/lib/AuthContext";
 import { ArrowLeft } from "lucide-react";
 
 export default function RaceDetail() {
   const { id } = useParams();
-  const { isAuthenticated } = useAuth();
-  // 端末側V7の観測はログイン時のみ。匿名は保存済み予想の閲覧だけにする。
-  useEffect(() => (isAuthenticated ? liveV7.watch(id) : undefined), [id, isAuthenticated]);
   const [race, setRace] = useState(null);
   const [entries, setEntries] = useState([]);
   // v61Stages: 合成(V6.1)の事前予想(PRE)と直前予想(FINAL)。
@@ -331,11 +325,9 @@ export default function RaceDetail() {
 
       <RaceFlowSimulation key={race.id} race={race} stage={stage} entries={entries} activePred={activePred} activeBoats={activeBoats} />
 
-      {/* 統合V7試験予想：既存データ読取のみ、購入判定・旧エンジン・履歴を変更しない
-          終了後は締切前に保存された予想（判定・買い目）と結果を表示する */}
-      <LiveV7Panel race={race} readOnly={!isAuthenticated || raceClosed} />
+      <V8RaceJourney race={race} entries={entries} />
 
-      {/* 詳しい払戻内訳はV7予想より下に表示し、結果到着時も予想の位置を動かさない。 */}
+      {/* 詳しい払戻内訳は保存予想より下に表示し、結果到着時も予想の位置を動かさない。 */}
       {raceResult && (raceResult.result_status === "RESULT_FINAL" || raceResult.is_finished) && (
         <div className="mb-4 rounded-xl border-2 border-rose-500 bg-white p-4 shadow-sm">
           <div className="flex flex-wrap items-center justify-between gap-2 mb-3">

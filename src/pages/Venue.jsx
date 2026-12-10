@@ -335,7 +335,7 @@ export default function Venue() {
       if (!saved) return;
       void refreshRaceResult(saved.race, saved.scope);
       void completeRaceData(saved.race, saved.entries, { scope: saved.scope });
-      // この画面の予想はUnifiedRaceViewのV8/V7。表示に使わないV6生成は起動しない。
+      // この画面の予想はUnifiedRaceViewの保存予想。表示に使わないV6生成は起動しない。
     } finally {
       if (savedRefreshInFlight.current === token) savedRefreshInFlight.current = null;
     }
