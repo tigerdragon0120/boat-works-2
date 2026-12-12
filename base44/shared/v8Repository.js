@@ -38,7 +38,7 @@ export async function readV8Rows(entity,query,{budget=Date.now()+25000,maxPages=
   let stopped=false,lastHttpStatus=null,lastTransient=false,retryBudgetExhausted=false;
   const fetchPage=async(q,options)=>{
     lastTransient=false;
-    const pageDeadline=Math.min(budget,Date.now()+READ_PAGE_TIMEOUT_MS);
+    let pageDeadline=Math.min(budget,Date.now()+READ_PAGE_TIMEOUT_MS);
     for(let attempt=0;attempt<3;attempt++){
       if(stopped||Date.now()>=pageDeadline){retryBudgetExhausted=true;throw new Error('READ_RETRY_BUDGET');}
       lastHttpStatus=null;lastTransient=false;
@@ -52,15 +52,23 @@ export async function readV8Rows(entity,query,{budget=Date.now()+25000,maxPages=
         lastHttpStatus=readHttpStatus(error);
         lastTransient=transientReadError(error,lastHttpStatus);
         if(stopped||attempt===2||!lastTransient)throw new Error('READ_ATTEMPT_FAILED');
-        const delay=Math.max(retryBackoff[attempt],retryAfterMs(error)??0);
-        if(!Number.isFinite(delay)||Date.now()+delay>=pageDeadline){retryBudgetExhausted=true;throw new Error('READ_RETRY_BUDGET');}
+        const retryAfter=retryAfterMs(error);
+        const delay=Math.max(retryBackoff[attempt],retryAfter??0);
+        if(!Number.isFinite(delay)||Date.now()+delay>=budget){retryBudgetExhausted=true;throw new Error('READ_RETRY_BUDGET');}
+        // 読取上限(429)のRetry-Afterが10秒を超える場合だけ、呼び出し側の予算内で
+        // 待って同じページから再開する。通信エラーは従来どおり短い待機で打ち切る。
+        if(retryAfter!=null&&delay>READ_PAGE_TIMEOUT_MS){
+          pageDeadline=Math.min(budget,Date.now()+Math.min(35000,delay+1500));
+        }
         await new Promise(resolve=>setTimeout(resolve,delay));
       }
     }
     throw new Error('READ_ATTEMPT_FAILED');
   };
+  // ページ単位の待機は呼び出し側の予算まで許容する(429の待機で打ち切らない)。
   const page=await fetchAllPaged(fetchPage,query,
-    {pageSize:200,maxPages,sort,deadlineMs:budget,pageTimeoutMs:READ_PAGE_TIMEOUT_MS});
+    {pageSize:200,maxPages,sort,deadlineMs:budget,
+      pageTimeoutMs:Math.min(40000,Math.max(READ_PAGE_TIMEOUT_MS,budget-Date.now()))});
   stopped=true;
   if(!page.complete){
     const failure=retryBudgetExhausted?'retry_budget_exhausted':String(page.error||'unknown');

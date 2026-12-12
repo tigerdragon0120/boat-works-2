@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   ODDS_COLLECTION_REVISION, ODDS_SLOTS, SCHEDULE_CADENCE_MS, currentOddsSlot, inspectOddsMap, planOddsCapture,
-  buildOddsObservation, collectionSlotCoverage, collectLiveOddsObservations, reusableOddsObservation,
+  buildOddsObservation, collectionSlotCoverage, collectLiveOddsObservations, reusableOddsObservation, summarizeOddsModes,
 } from '../base44/shared/v8OddsCollection.js';
 
 const cutoff = Date.parse('2026-12-02T03:00:00Z');
@@ -164,7 +164,11 @@ test('coverage includes every race and does not turn a missed slot into backfill
   const later=race({id:'r2',race_key:'later',deadline:iso(cutoff+60*60000)});
   const quality=collectionSlotCoverage({races:[race(),later],state:{races:{}},now:cutoff});
   assert.equal(quality.expected_races,2);
-  assert.equal(quality.slots.LATE.missed,1);
+  // 締切を過ぎたレースは回収できないため、処理待ちではなく期限超過として数える。
+  assert.equal(quality.slots.LATE.missed,0);
+  assert.equal(quality.slots.LATE.expired,1);
+  assert.equal(quality.expired_races,1);
+  assert.equal(quality.pending_races,0);
   assert.equal(quality.slots.LATE.not_due,1);
   assert.equal(quality.backfilled_live_observations,0);
 });
@@ -190,4 +194,42 @@ test('collection state has a stable revision and complete snapshot metadata', as
   assert.equal(final.collector_revision,ODDS_COLLECTION_REVISION);
   assert.equal(result.collection_quality.slots.LATE.complete,1);
   assert.equal(tables.V8ResearchDay[0].odds_collection_quality.expected_races,1);
+});
+
+test('legacy captures are counted separately and never reported as missing', () => {
+  const modes = summarizeOddsModes([
+    { race_key:'a', observation_key:'k', collector_revision:ODDS_COLLECTION_REVISION },
+    { race_key:'b' },
+    { race_key:'b' },
+    { race_key:'c', observation_key:'k2' },
+  ]);
+  assert.equal(modes.current_observations,2);
+  assert.equal(modes.legacy_observations,2);
+  assert.deepEqual(modes.legacy_races,['b']);
+  assert.equal(modes.current_race_count,2);
+  const quality = collectionSlotCoverage({ races:[race({race_key:'b'})], state:{races:{}},
+    now:cutoff-9*60000, legacyRaceKeys:['b'] });
+  assert.equal(quality.slots.T10.legacy_complete,1);
+  assert.equal(quality.slots.T10.missing,0);
+  assert.equal(quality.slots.EARLY.legacy_complete,1);
+  assert.equal(quality.slots.LATE.not_due,1);
+  assert.equal(quality.pending_races,0);
+  assert.equal(quality.legacy_races,1);
+});
+
+test('coverage separates work still possible from deadlines already passed', () => {
+  const open=race({race_key:'open',deadline:iso(cutoff+30*60000)});
+  const windowed=race({race_key:'windowed',deadline:iso(cutoff+8*60000)});
+  const closed=race({race_key:'closed',deadline:iso(cutoff-5*60000)});
+  const quality=collectionSlotCoverage({races:[open,windowed,closed],state:{races:{}},now:cutoff});
+  // 窓がまだ来ていないレースは処理待ちに数えない。
+  assert.equal(quality.slots.EARLY.not_due,1);
+  assert.equal(quality.slots.EARLY.missed,1);
+  // 窓を逃したが締切前のレースだけが処理待ち。
+  assert.equal(quality.pending_races,1);
+  assert.equal(quality.slots.T10.retry_pending,1);
+  // 締切を過ぎたレースは期限超過として分ける。
+  assert.equal(quality.expired_races,1);
+  assert.equal(quality.slots.EARLY.expired,1);
+  assert.equal(quality.missing_reasons.DEADLINE_PASSED_WITHOUT_CAPTURE,3);
 });

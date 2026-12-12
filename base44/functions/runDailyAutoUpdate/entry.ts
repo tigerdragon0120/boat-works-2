@@ -22,6 +22,7 @@ import { syncFinishedRace } from '../../shared/resultRaceState.js';
 import { isValidTrifecta } from '../../shared/resultEvidenceRules.js';
 import { acquireLock, releaseLock } from '../../shared/concurrencyLock.js';
 import { collectLiveOddsObservations } from '../../shared/v8OddsCollection.js';
+import { createRunReadCache } from '../../shared/runReadCache.js';
 import { parseOfficialMeetMetadata } from '../../shared/officialMeetMetadata.js';
 import { meetMetadataPatch } from '../../shared/meetMetadataPatch.js';
 
@@ -118,7 +119,7 @@ function uniqueEntriesByBoat(entries: any[]) {
 // =====================================================
 // STEP 1&6: 指定日付の番組表取得・保存
 // =====================================================
-async function fetchAndSaveRaceCards(base44: any, raceDate: string, timeBudgetMs: number, logs: string[], errors: string[], warnings: string[] = []) {
+async function fetchAndSaveRaceCards(base44: any, raceDate: string, timeBudgetMs: number, logs: string[], errors: string[], warnings: string[] = [], cache: any = null) {
   const sr = base44.asServiceRole.entities;
   const startTime = Date.now();
 
@@ -141,9 +142,14 @@ async function fetchAndSaveRaceCards(base44: any, raceDate: string, timeBudgetMs
   let dayLedgerReady = false;
   try {
     const budget = startTime + timeBudgetMs;
+    // 同一実行内の他フェーズが読んだ台帳を再利用する(読取上限対策)。
+    const loadLedger = (key: string, entity: any, sort: string, maxPages: number) => {
+      const read = () => readV8Rows(entity, {race_date:raceDate}, {budget,maxPages,sort});
+      return cache ? cache.once(key, read) : read();
+    };
     const [dayRaces, dayEntries] = await Promise.all([
-      readV8Rows(sr.Race, {race_date:raceDate}, {budget,maxPages:6,sort:'race_number'}),
-      readV8Rows(sr.RaceEntry, {race_date:raceDate}, {budget,maxPages:12,sort:'boat_number'}),
+      loadLedger('race|' + raceDate, sr.Race, 'race_number', 6),
+      loadLedger('entry|' + raceDate, sr.RaceEntry, 'boat_number', 12),
     ]);
     dayLedgerReady = dayRaces.length > 0 && dayEntries.length > 0;
     for (const row of dayRaces) {
@@ -554,8 +560,37 @@ async function fetchAndSaveExhibition(base44: any, raceDate: string, timeBudgetM
   const sr = base44.asServiceRole.entities;
   const startTime = Date.now();
 
-  const allRaces = uniqueRacesByKey(await sr.Race.filter({ race_date: raceDate }, 'deadline', 5000));
+  // 同一実行内の他フェーズが読んだ台帳を再利用する(読取上限対策)。
+  const cache = options.cache || null;
+  const readRaces = () => sr.Race.filter({ race_date: raceDate }, 'deadline', 5000);
+  const allRaces = uniqueRacesByKey(await (cache ? cache.once('race|' + raceDate, readRaces) : readRaces()));
   const races = options.liveOnly ? selectLiveInputRaces(allRaces, startTime) : allRaces;
+
+  // 出走表は対象レース分を1回だけまとめて読み、レースごとの再読取を廃止する。
+  // 台帳で確認できないレースだけ個別に読み直す(空を空と決めつけない)。
+  let entryIndex: Map<string, any[]> | null = null;
+  const readRaceEntries = async (raceKey: string): Promise<any[]> => {
+    if (entryIndex == null) {
+      const keys = [...new Set(races.map((race: any) => String(race.race_key || '')).filter(Boolean))];
+      const rows = keys.length
+        ? await readV8Rows(sr.RaceEntry, {race_key:{$in:keys}},
+            {budget:Math.min(startTime + timeBudgetMs, Date.now() + 12000), maxPages:12, sort:'boat_number'})
+        : [];
+      entryIndex = new Map();
+      for (const row of rows) {
+        const key = String(row.race_key || '');
+        if (!key) continue;
+        if (!entryIndex.has(key)) entryIndex.set(key, []);
+        entryIndex.get(key)!.push(row);
+      }
+    }
+    const hit = entryIndex.get(raceKey) || [];
+    if (hit.length) return hit;
+    const single = await readV8Rows(sr.RaceEntry, {race_key:raceKey},
+      {budget:Math.min(startTime + timeBudgetMs, Date.now() + 8000), maxPages:2, sort:'-updated_date'});
+    entryIndex.set(raceKey, single);
+    return single;
+  };
   let fetched = 0;
   // 展示が揃ったレースは、この回の最後にV7のFINAL判定へ回す
   const forecastReadyKeys = new Set<string>();
@@ -596,8 +631,7 @@ async function fetchAndSaveExhibition(base44: any, raceDate: string, timeBudgetM
 
     let entries: any[];
     try {
-      const stored = await readV8Rows(sr.RaceEntry, {race_key:race.race_key},
-        {budget:Math.min(startTime + timeBudgetMs, Date.now() + 8000), maxPages:2, sort:'-updated_date'});
+      const stored = await readRaceEntries(race.race_key);
       // A failed/partial read is not an empty ledger. Do not downgrade READY or
       // replace the saved original exhibition when its stored inputs are unknown.
       if (!stored.length || stored.length>6 || stored.some((entry: any) => entry.race_id !== race.id || entry.race_key !== race.race_key
@@ -1025,6 +1059,8 @@ async function fetchLiveOdds(base44: any, raceDate: string, timeBudgetMs: number
 
 async function autoUpdate(base44: any, today: string, tomorrow: string, timeBudgetMs: number, logs: string[], errors: string[], warnings: string[] = []) {
   const started = Date.now();
+  // この実行で読んだ台帳を後続フェーズで再利用する。
+  const runCache = createRunReadCache();
   const remaining = () => Math.max(0, timeBudgetMs - (Date.now() - started));
   const jstHour = parseInt(nowJSTTime().split(':')[0], 10), steps: string[] = [];
   const phases: any[] = [];
@@ -1058,7 +1094,7 @@ async function autoUpdate(base44: any, today: string, tomorrow: string, timeBudg
       return result;
     }, {ok:false,updated:0,checked:0});
     steps.push(`live_deadlines: 締切${Number(schedule.deadline_updated||0)}R補正・中止/順延${Number(schedule.disruption_updated||0)}R反映`);
-    const exhibition = await runPhase('exhibition', () => fetchAndSaveExhibition(base44, today, Math.min(30000, remaining()), logs, errors, {liveOnly:true,deferForecasts:true}, warnings), {fetched:0,ready_keys:[]});
+    const exhibition = await runPhase('exhibition', () => fetchAndSaveExhibition(base44, today, Math.min(30000, remaining()), logs, errors, {liveOnly:true,deferForecasts:true,cache:runCache}, warnings), {fetched:0,ready_keys:[]});
     steps.push(`exhibition: ${exhibition.failed ? '保留' : exhibition.fetched + 'R'}`);
     const odds = remaining() > 3000
       ? await runPhase('live_odds', () => fetchLiveOdds(base44, today, Math.min(18000, remaining()), logs, errors, warnings), {saved:0,ready_keys:[]})
@@ -1077,7 +1113,7 @@ async function autoUpdate(base44: any, today: string, tomorrow: string, timeBudg
     steps.push(`today_results: ${r.failed ? '保留' : r.fetched + 'R'}`);
   }
   if (remaining() > 8000) {
-    const r = await runPhase('today_card', () => fetchAndSaveRaceCards(base44, today, Math.min(20000, remaining()), logs, errors, warnings), {races:0,entries:0});
+    const r = await runPhase('today_card', () => fetchAndSaveRaceCards(base44, today, Math.min(20000, remaining()), logs, errors, warnings, runCache), {races:0,entries:0});
     steps.push(`today_card: ${r.failed ? '保留' : '+' + r.races + 'R/+' + r.entries + '艇'}`);
   }
   if (remaining() > 8000 && jstHour >= 16) {

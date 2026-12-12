@@ -4,6 +4,7 @@ import { getAutoUpdateStatus, runAutoUpdateStep } from "@/lib/dataManagementServ
 import { RefreshCw, Calendar, CheckCircle2, AlertTriangle, Loader2, Clock, Zap, Download, Flag, BarChart3, CloudDownload } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { VENUES } from "@/components/liveV8/v8Client";
+import CollectionGapPanel from "@/components/admin/CollectionGapPanel";
 
 async function readAutoUpdateStatus() {
   const response = await getAutoUpdateStatus();
@@ -124,7 +125,7 @@ export default function AutoUpdateSection() {
           <StatBox label="開催場" value={s.tomorrow_venues || 0} sub={`${(s.tomorrow_venue_codes || []).length}場`} color="emerald" />
           <StatBox label="Race数" value={s.tomorrow_races || 0} sub={`${s.tomorrow_entries || 0}艇`} color="slate" />
           <StatBox label="PRE予想" value={s.tomorrow_pre || 0} sub={`/ ${s.tomorrow_races || 0}R`} color={s.tomorrow_pre === s.tomorrow_races && s.tomorrow_races > 0 ? "emerald" : "amber"} />
-          <StatBox label="不足Race" value={s.tomorrow_incomplete || 0} sub={s.tomorrow_incomplete > 0 ? "要再取得" : "完璧"} color={s.tomorrow_incomplete > 0 ? "rose" : "emerald"} />
+          <StatBox label="不足Race" value={s.tomorrow_incomplete ?? "—"} sub={s.tomorrow_incomplete == null ? "未確認" : s.tomorrow_incomplete > 0 ? "要再取得" : "完璧"} color={s.tomorrow_incomplete == null ? "slate" : s.tomorrow_incomplete > 0 ? "rose" : "emerald"} />
         </div>
       </div>
 
@@ -170,17 +171,8 @@ export default function AutoUpdateSection() {
         </div>
       )}
 
-      {/* エラー一覧 */}
-      {s.errors?.length > 0 && !result && (
-        <div className="bg-rose-50 border border-rose-200 rounded-xl p-3">
-          <div className="text-xs font-bold text-rose-700 mb-1">直近エラー({s.errors.length}件)</div>
-          <div className="max-h-24 overflow-y-auto space-y-0.5">
-            {s.errors.slice(0, 10).map((e, i) => (
-              <div key={i} className="text-[10px] text-rose-700">{e}</div>
-            ))}
-          </div>
-        </div>
-      )}
+      {/* 取得ギャップ・警告・重大エラー */}
+      {!result && <CollectionGapPanel status={s} />}
     </div>
   );
 }

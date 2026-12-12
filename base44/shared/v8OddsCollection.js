@@ -58,6 +58,22 @@ export function inspectOddsMap(odds, race) {
       : missing.length ? 'ODDS_INCOMPLETE' : invalid.length ? 'ODDS_INVALID' : null,
   };
 }
+/** 新旧の収集方式を分けて数える。旧方式(observation_keyなし)の記録を欠損扱いしない。 */
+export function summarizeOddsModes(rows = []) {
+  const current = new Set(), legacy = new Set();
+  let currentObservations = 0, legacyObservations = 0;
+  for (const row of rows || []) {
+    const key = row?.race_key || row?.race_id;
+    if (!key) continue;
+    if (row?.observation_key || row?.collector_revision) { currentObservations++; current.add(String(key)); }
+    else { legacyObservations++; legacy.add(String(key)); }
+  }
+  const legacyRaces = [...legacy].filter(key => !current.has(key));
+  return { current_observations: currentObservations, legacy_observations: legacyObservations,
+    current_race_count: current.size, legacy_race_count: legacyRaces.length,
+    current_races: [...current], legacy_races: legacyRaces };
+}
+
 export const COLLECTION_STATUS = {
   ACQUIRED: 'ACQUIRED', REUSED: 'REUSED', NOT_PUBLISHED: 'NOT_PUBLISHED',
   BLOCKED: 'BLOCKED', FAILED: 'FAILED', DEFERRED: 'DEFERRED',
@@ -133,16 +149,19 @@ export function buildOddsObservation({ race, odds, requestStartedAt, fetchedAt, 
     time_basis: 'HTTP_RESPONSE_RECEIVED', collector_revision: ODDS_COLLECTION_REVISION,
   } };
 }
-export function collectionSlotCoverage({ races = [], state = {}, now } = {}) {
+export function collectionSlotCoverage({ races = [], state = {}, now, legacyRaceKeys = [] } = {}) {
   const at = oddsTime(now), slots = {}, reasons = {}, perRace = {}, statusTotals = {};
-  for (const slot of ODDS_SLOTS) slots[slot.name] = { complete: 0, missing: 0, not_due: 0, missed: 0, exhausted: 0, retry_pending: 0, statuses: {} };
-  let deadlineUnknown = 0, closed = 0, exhibitionReady = 0;
+  const legacySet = new Set((legacyRaceKeys || []).map(key => String(key)));
+  for (const slot of ODDS_SLOTS) slots[slot.name] = { complete: 0, legacy_complete: 0, missing: 0, not_due: 0, pending: 0, missed: 0, expired: 0, exhausted: 0, retry_pending: 0, statuses: {} };
+  let deadlineUnknown = 0, closed = 0, exhibitionReady = 0, legacyRaces = 0, pendingRaces = 0, expiredRaces = 0;
   for (const race of races) {
     const key = race.race_key || race.id;
     const deadline = oddsTime(race.deadline);
+    const legacy = legacySet.has(String(key));
+    if (legacy) legacyRaces++;
     if (race.exhibition_ready === true) exhibitionReady++;
-    if (deadline == null || at == null) { deadlineUnknown++; perRace[key] = { reason: 'DEADLINE_OR_TIME_UNKNOWN' }; continue; }
-    if (['cancelled', 'canceled'].includes(String(race.status || '').toLowerCase())) { closed++; perRace[key] = { reason: 'RACE_CANCELLED' }; continue; }
+    if (deadline == null || at == null) { deadlineUnknown++; perRace[key] = { reason: 'DEADLINE_OR_TIME_UNKNOWN', legacy }; continue; }
+    if (['cancelled', 'canceled'].includes(String(race.status || '').toLowerCase())) { closed++; perRace[key] = { reason: 'RACE_CANCELLED', legacy }; continue; }
     const own = {};
     for (const slot of ODDS_SLOTS) {
       const identity = `${ODDS_COLLECTION_REVISION}|${key}|${deadline}|${slot.name}`;
@@ -151,24 +170,38 @@ export function collectionSlotCoverage({ races = [], state = {}, now } = {}) {
       let status, reason = current?.last_reason || null;
       if (current?.status === 'READY' && current.snapshot_id && current.complete === true) status = 'complete';
       else if (at < deadline - slot.open_ms) status = 'not_due';
+      // 旧方式で取得済みのレースは、新方式の観測が無くても欠損に数えない。
+      else if (legacy) { status = 'legacy_complete'; reason = null; }
+      // 締切を過ぎたレースは取得できない。処理待ちではなく期限超過として分ける。
+      else if (at >= deadline) { status = 'expired'; reason = reason || 'DEADLINE_PASSED_WITHOUT_CAPTURE'; }
       else if (at >= deadline - slot.close_ms) { status = 'missed'; reason = reason || 'SLOT_WINDOW_MISSED'; }
       else if (Number(current?.attempts || 0) >= ODDS_MAX_ATTEMPTS) { status = 'exhausted'; reason = reason || 'ATTEMPTS_EXHAUSTED'; }
       else { status = 'retry_pending'; reason = reason || 'WAITING_FOR_CAPTURE'; }
       slots[slot.name][status]++;
-      if (status !== 'not_due' && status !== 'complete') slots[slot.name].missing++;
-      if (reason && status !== 'complete') reasons[reason] = (reasons[reason] || 0) + 1;
+      if (['retry_pending', 'missed', 'exhausted'].includes(status)) slots[slot.name].pending++;
+      if (status !== 'not_due' && status !== 'complete' && status !== 'legacy_complete') slots[slot.name].missing++;
+      if (reason && status !== 'complete' && status !== 'legacy_complete') reasons[reason] = (reasons[reason] || 0) + 1;
       const outcome = current?.last_status || null;
       if (outcome) {
         statusTotals[outcome] = (statusTotals[outcome] || 0) + 1;
         slots[slot.name].statuses[outcome] = (slots[slot.name].statuses[outcome] || 0) + 1;
       }
-      own[slot.name] = { status, reason, last_status: outcome, attempts: Number(current?.attempts || 0),
+      own[slot.name] = { status, reason, legacy, last_status: outcome, attempts: Number(current?.attempts || 0),
         snapshot_id: current?.snapshot_id || null, captured_at: current?.captured_at || null,
         valid_combinations: current?.valid_combinations ?? null, next_retry_at: current?.next_retry_at || null };
     }
+    const states = Object.values(own);
+    if (states.some(item => ['retry_pending', 'missed', 'exhausted'].includes(item.status))) pendingRaces++;
+    else if (states.some(item => item.status === 'expired')) expiredRaces++;
     perRace[key] = own;
   }
+  const totals = ODDS_SLOTS.reduce((sum, slot) => {
+    const row = slots[slot.name];
+    return { pending: sum.pending + row.pending, expired: sum.expired + row.expired, legacy: sum.legacy + row.legacy_complete };
+  }, { pending: 0, expired: 0, legacy: 0 });
   return { revision: ODDS_COLLECTION_REVISION, observed_at: at == null ? null : iso(at),
+    pending_slots: totals.pending, expired_slots: totals.expired, legacy_slots: totals.legacy,
+    pending_races: pendingRaces, expired_races: expiredRaces, legacy_races: legacyRaces,
     expected_races: races.length, deadline_unknown: deadlineUnknown, cancelled_races: closed,
     exhibition_ready_races: exhibitionReady, slots, missing_reasons: reasons, races: perRace,
     live_only: true, backfilled_live_observations: 0,
@@ -205,13 +238,33 @@ export async function collectLiveOddsObservations({ sr, raceDate, races = [], ca
   const deadline = oddsTime(budgetDeadline);
   if (!sr?.V8ResearchDay || !sr?.OddsSnapshot || typeof fetchOdds !== 'function' || deadline == null) throw new Error('ODDS_COLLECTION_INPUT_INVALID');
   if (now() >= deadline - saveReserveMs) return { ...report, deferred: 1, partial: true, reason: 'COLLECTOR_TIME_BUDGET' };
-  const days = asArray(await sr.V8ResearchDay.filter({ race_date: raceDate }, '-created_date', 3));
+  // 読取上限(429)は待って再開する。待っても解決しない場合だけ保留として返す。
+  const readDays = async () => {
+    for (let attempt = 0; ; attempt++) {
+      try { return asArray(await sr.V8ResearchDay.filter({ race_date: raceDate }, '-created_date', 3)); }
+      catch (error) {
+        const status = Number(error?.response?.status ?? error?.http_status ?? error?.status);
+        const limited = status === 429 || /rate\s*limit|too many requests|429/i.test(String(error?.message || ''));
+        const wait = attempt === 0 ? 3000 : 8000;
+        if (!limited || attempt >= 2 || now() + wait >= deadline - saveReserveMs) throw error;
+        await new Promise(resolve => setTimeout(resolve, wait));
+      }
+    }
+  };
+  const days = await readDays();
   if (!days) throw new Error('ODDS_DAY_STATE_READ_INVALID');
   let day = days[0] || null;
   const state = day?.odds_collection?.revision === ODDS_COLLECTION_REVISION
     ? JSON.parse(JSON.stringify(day.odds_collection)) : { revision: ODDS_COLLECTION_REVISION, races: {}, totals: {} };
   state.races = state.races || {};
   state.totals = state.totals || {};
+  // 新旧方式の実績は1日1回だけ集計して保持する(毎回の全件読取を避ける)。
+  if (!state.mode_summary) {
+    try {
+      const rows = asArray(await sr.OddsSnapshot.filter({ race_date: raceDate }, '-captured_at', 600)) || [];
+      state.mode_summary = { ...summarizeOddsModes(rows), computed_at: iso(now()) };
+    } catch { /* 読めない場合は未集計のまま。欠損扱いにはしない。 */ }
+  }
   const persist = async quality => {
     state.updated_at = iso(now());
     const fields = { odds_collection: state, ...(quality ? { odds_collection_quality: quality } : {}) };
@@ -345,7 +398,15 @@ export async function collectLiveOddsObservations({ sr, raceDate, races = [], ca
   } finally {
     report.ready_keys = [...ready];
     report.partial = report.failed > 0 || report.incomplete > 0 || report.deferred > 0;
-    report.collection_quality = collectionSlotCoverage({ races, state, now: now() });
+    report.collection_quality = collectionSlotCoverage({ races, state, now: now(),
+      legacyRaceKeys: state.mode_summary?.legacy_races || [] });
+    if (state.mode_summary) report.collection_quality.modes = {
+      current_observations: state.mode_summary.current_observations,
+      legacy_observations: state.mode_summary.legacy_observations,
+      current_race_count: state.mode_summary.current_race_count,
+      legacy_race_count: state.mode_summary.legacy_race_count,
+      computed_at: state.mode_summary.computed_at,
+    };
     report.collection_quality.last_run = {
       request_attempts: report.request_attempts, http_requests: report.http_requests,
       saved: report.saved, reused: report.reused,

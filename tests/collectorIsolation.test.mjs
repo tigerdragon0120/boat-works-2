@@ -102,7 +102,7 @@ function auto(t,failures={}){
     if(failures[name]){t.mock.timers.tick(failures[name].spend||0);throw failures[name].error;}
     return {ok:true,updated:1,checked:2,fetched:1,saved:1,ready_keys:[],races:1,entries:6};
   };
-  const run=bind('autoUpdate',{nowJSTTime:()=> '19:00',
+  const run=bind('autoUpdate',{nowJSTTime:()=> '19:00',createRunReadCache:()=>({once:(_key,load)=>Promise.resolve().then(load)}),
     refreshOfficialDeadlines:async(client,{date,deadlineMs})=>{assert.equal(date,TODAY);return phase('deadlines')(client,date,deadlineMs-Date.now());},
     fetchAndSaveExhibition:phase('exhibition'),
     fetchLiveOdds:phase('odds'),fetchAndSaveResults:phase('results'),fetchAndSaveRaceCards:phase('cards')});
