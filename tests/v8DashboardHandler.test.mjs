@@ -143,7 +143,21 @@ test('day overview does not issue any new odds reads or include display-only odd
   assert.equal(out.response.status,200);
   assert.equal(out.calls.some(call=>call.entity==='OddsSnapshot'),false);
   assert.equal(Object.hasOwn(out.body,'display_odds'),false);
-  assert.ok(out.calls.every(call=>!Object.hasOwn(call.options,'fields')));
+});
+
+test('day overview projects forecast and verification reads instead of loading full documents',async t=>{
+  const out=await exercise(t,{body:{mode:'day',race_date:race.race_date}});
+  assert.equal(out.response.status,200);
+  // 予想1件は約500KB。索引→選択→必要項目の順で読み、全項目の一括読取をしない。
+  const forecastCalls=out.calls.filter(call=>call.entity==='V8RaceForecast');
+  assert.ok(forecastCalls.length>=1);
+  assert.ok(forecastCalls.every(call=>Array.isArray(call.options.fields)&&call.options.fields.length));
+  const bodyCall=forecastCalls.find(call=>Array.isArray(call.query.id?.$in));
+  assert.ok(bodyCall);
+  assert.ok(bodyCall.query.id.$in.length<=2);
+  const verificationCalls=out.calls.filter(call=>call.entity==='V8ForecastVerification');
+  assert.ok(verificationCalls.length>=1);
+  assert.ok(verificationCalls.every(call=>Array.isArray(call.options.fields)&&call.options.fields.length));
 });
 
 test('closed-race odds selection keeps the last pre-deadline snapshot and never merges missing prices',()=>{

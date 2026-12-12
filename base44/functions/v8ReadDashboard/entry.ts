@@ -31,6 +31,16 @@ const verificationFields:Record<string,string[]>={
   V8ExternalPrediction:['id','use_scope','verification_eligible','race_id','race_key','race_date','venue_code','venue_name','race_number',
     'source_name','forecaster_name','stage','generated_at','recorded_at','created_date'],
 };
+// 予想1件は展開・根拠の生データを含み約500KB。1日分(約950件)を丸ごと読むと
+// 数百MBになり、読取がタイムアウトして収集と同時に表示できなくなる。
+// まず索引だけを読み、選ばれた行(各レースの最新段階・基準・価格確認済み)だけを
+// 本体として読み直す。表示に不要な生データは取得しない。
+const forecastIndexFields=['id','race_id','race_key','race_date','stage','revision','record_mode','forecast_key','deadline','created_date','generated_at','input_as_of','exhibition_complete','research_tickets','quality','priority_score','top_scenario_key','decision','comparison.baseline_id','baseline_id','final_selection.price_checked','final_selection.odds_snapshot_id','final_selection.odds_captured_at'];
+const dayForecastFields=['id','race_id','race_key','race_date','venue_code','venue_name','race_number','deadline','stage','record_mode','revision','forecast_key','generated_at','created_date','input_as_of','exhibition_complete','quality','research_tickets','priority_score','top_scenario_key','decision','final_selection','probability_model','comparison.baseline_id','baseline_id','scenarios.key','scenarios.label','scenarios.reason'];
+// 当日一覧も照合記録を全項目で返さない。表示と集計に必要な項目だけに絞る。
+const dayVerificationFields=[...verificationFields.V8ForecastVerification,'buy_hit','buy_stake','buy_return','settled_at','record_mode'];
+// レース本体も表示に必要な項目だけを読む(開催情報の生データは表示に使わない)。
+const raceDisplayFields=['id','race_key','race_date','venue_code','venue_name','venue','race_number','deadline','status','exhibition_ready','is_womens','series_name','scratched_boats'];
 const fieldTree=(fields:string[])=>{
   const tree:any={};
   for(const field of fields){
@@ -68,7 +78,7 @@ export default async function(req:Request):Promise<Response>{
   const readEntity=async(name:string,filter:any,options:any)=>{
     const readStarted=Date.now();
     try{
-      const fields=mode==='verification'?verificationFields[name]:null;
+      const fields=mode==='verification'?verificationFields[name]:mode==='day'&&name==='V8ForecastVerification'?dayVerificationFields:name==='Race'&&mode!=='verification'?raceDisplayFields:null;
       const rows=await readV8Rows(sr[name],filter,{...options,...(fields?{fields}:{})});
       readCounts[name]=(readCounts[name]||0)+rows.length;readElapsed[name]=(readElapsed[name]||0)+Math.max(0,Date.now()-readStarted);
       return rows;
@@ -163,8 +173,9 @@ export default async function(req:Request):Promise<Response>{
     // 比較・現地予想のタブは開いた時だけ読む(毎回の再読込を減らす)。
     const wantTheories=admin&&mode==='race'&&body.tabs==='theories';
     const wantExternal=admin&&mode!=='day'&&(mode!=='race'||body.tabs==='external');
+    const indexOnly=mode!=='verification';
     const [raw,externalRaw,verificationRaw,theories,displayOdds]=await Promise.all([
-      readEntity('V8RaceForecast',query,{budget,maxPages:mode==='race'?6:90}),
+      readEntity('V8RaceForecast',query,{budget,maxPages:mode==='race'?6:24,...(indexOnly?{fields:forecastIndexFields}:{})}),
       wantExternal?(mode==='race'?readOptional('V8ExternalPrediction',query,{budget:Math.min(budget,Date.now()+8000),maxPages:30}):readEntity('V8ExternalPrediction',query,{budget,maxPages:30})):Promise.resolve([]),
       // 集計を出す画面(検証・当日)は欠けたまま集計しない。レース詳細だけ補助扱いにする。
       mode!=='race'?readEntity('V8ForecastVerification',{...query,...(!admin?{source_kind:{$in:['FORECAST','REPLAY']}}:{})},{budget,maxPages:90})
@@ -202,6 +213,20 @@ export default async function(req:Request):Promise<Response>{
     for(const final of [...latest,...replayLatest].filter(r=>r.stage==='FINAL')){const id=final.comparison?.baseline_id,row=id&&byId.get(id);if(row&&['DAY_BEFORE','PRE'].includes(row.stage))(row.record_mode==='REPLAY'?replaySelected:selected).set(id,row);}
     const ids=new Set(selected.keys()),replayIds=new Set(replaySelected.keys()),buyIds=new Set(buys.map(b=>b.id));
     selectedCounts.forecasts=selected.size;selectedCounts.replay_forecasts=replaySelected.size;selectedCounts.buy_forecasts=buys.length;
+    // 選ばれた行だけを本体で読む(レース詳細は全項目、当日一覧は表示に必要な項目)。
+    const bodies=new Map<string,any>();
+    if(indexOnly){
+      phase='HYDRATE_FORECASTS';
+      const pricedIds=mode==='race'?canonical.rows.filter(f=>f.stage==='FINAL'&&f.final_selection?.price_checked===true&&f.final_selection?.odds_snapshot_id).map(f=>f.id):[];
+      const bodyIds=[...new Set<string>([...selected.keys(),...replaySelected.keys(),...buys.map(b=>b.id),...pricedIds])];
+      if(bodyIds.length){
+        const hydrated=await readEntity('V8RaceForecast',{id:{$in:bodyIds}},
+          {budget:Math.min(budget,Date.now()+12000),maxPages:mode==='race'?4:10,...(mode==='race'?{}:{fields:dayForecastFields})});
+        for(const row of hydrated)bodies.set(row.id,row);
+      }
+      selectedCounts.hydrated_forecasts=bodies.size;
+    }
+    const bodyOf=(row:any)=>bodies.get(row?.id)||row;
     phase='SELECT_VERIFICATIONS';
     const external=externalRaw.filter(r=>r.use_scope==='PRIVATE_RESEARCH');
     const externalIds=new Set(external.map(r=>r.id));
@@ -224,14 +249,14 @@ export default async function(req:Request):Promise<Response>{
     const publicForecast=(f:any)=>({...publicOverview('V8RaceForecast',f),effective_status:currentDecision(f,racesById.get(f.race_id),now)});
     const publicVerification=(v:any)=>publicOverview('V8ForecastVerification',v);
     const payload={ok:true,mode,generated_at:new Date(now).toISOString(),race_date:dates[0]||races[0]?.race_date,
-      races:races.map(compactRace),forecasts:[...selected.values()].map(publicForecast),
+      races:races.map(compactRace),forecasts:[...selected.values()].map(row=>publicForecast(bodyOf(row))),
       ...(mode==='race'?{display_odds:displayOdds,
         saved_display_odds:(()=>{
           // Last verified V9 price reference, separate from current snapshot.
           // The forecast's server creation time is the proof of availability,
           // not a claimed quote creation timestamp.
           const race=races[0];
-          const candidates=canonical.rows.filter(f=>f.race_id===race?.id&&f.stage==='FINAL'&&f.revision==='V9_FORECAST_1_ADAPTIVE'
+          const candidates=canonical.rows.map(bodyOf).filter(f=>f.race_id===race?.id&&f.stage==='FINAL'&&f.revision==='V9_FORECAST_1_ADAPTIVE'
             &&f.final_selection?.price_checked===true&&f.final_selection?.odds_snapshot_id
             &&utcMs(f.final_selection.odds_captured_at)!=null&&utcMs(f.final_selection.odds_captured_at)<=utcMs(f.generated_at));
           const snapshot=selectDisplayOddsSnapshot(candidates.map(f=>({id:f.final_selection.odds_snapshot_id,race_id:f.race_id,stage:'FINAL',
@@ -239,8 +264,8 @@ export default async function(req:Request):Promise<Response>{
           return {status:snapshot?'AVAILABLE':'MISSING',snapshot};
         })()}:{}),
       ...(mode==='verification'?{v9_history:buildV9HistoricalRows([...selected.values()],verified)}:{}),
-      replay_forecasts:[...replaySelected.values()].map(row=>({...publicOverview('V8RaceForecast',row),effective_status:'REPLAY'})),replay_verifications:replayVerified.map(publicVerification),race_progress:progress.rows,
-      buy_forecasts:buys.map(publicForecast),
+      replay_forecasts:[...replaySelected.values()].map(row=>({...publicOverview('V8RaceForecast',bodyOf(row)),effective_status:'REPLAY'})),replay_verifications:replayVerified.map(publicVerification),race_progress:progress.rows,
+      buy_forecasts:buys.map(row=>publicForecast(bodyOf(row))),
       verifications:verified.map(publicVerification),buy_verifications:buyVerified.map(publicVerification),
       external:external.map(row=>publicOverview('V8ExternalPrediction',row)),theories:theories.map(publicRow),ambiguous_race_keys:ambiguousRaceKeys,
       coverage:{...progress.coverage,expected_races:raceKeys.size,pending_races:progress.coverage.pending_races+ambiguousRaceKeys.length,captured_races:captured.size,missing_races:[...raceKeys].filter(k=>!captured.has(k)).length,

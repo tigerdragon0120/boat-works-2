@@ -32,6 +32,10 @@ const retryAfterMs=error=>{
   const at=Date.parse(value);
   return Number.isFinite(at)?Math.max(0,at-Date.now()):null;
 };
+// 索引の規則: 大きな台帳(V8RaceForecast: 1件約500KB・3万件超)は race_date /
+// race_id / forecast_key / id でのみ絞り込む。race_key 単独の条件は索引が無く
+// 全件走査になって読取がタイムアウトする(実測20秒)。race_key を使う場合は
+// 必ず race_date か race_id を併記する。
 export async function readV8Rows(entity,query,{budget=Date.now()+25000,maxPages=40,sort='-created_date',fields}={}) {
   // Match the deployed cursor contract used by existing successful collectors.
   // Arrays and incomplete pages are never interpreted as a complete ledger.
