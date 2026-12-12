@@ -5,6 +5,7 @@ import {stripTypeScriptTypes} from 'node:module';
 import {readV8Rows} from '../base44/shared/v8Repository.js';
 import {selectLiveInputRaces,isSavedExhibitionComplete} from '../base44/shared/liveInputPriority.js';
 import {buildCommittedExhibitionKey} from '../base44/shared/exhibitionInputKey.js';
+import {readSourceAccess,saveSourceAccess,isProviderBlocked,noteProviderResult} from '../base44/shared/sourceAccessGate.js';
 
 const source=readFileSync(new URL('../base44/functions/runDailyAutoUpdate/entry.ts',import.meta.url),'utf8');
 const start=source.indexOf('async function fetchAndSaveExhibition('),end=source.indexOf('\n}',start)+2;
@@ -33,6 +34,7 @@ function setup(t,{failedBoat=null,failedRace=false,sourceMissing=false,minutesTo
     const row=entries.find(entry=>entry.id===id);Object.assign(row,doc,{updated_date:new Date().toISOString()});return structuredClone(row);
   }}};
   const dependencies={readV8Rows,selectLiveInputRaces,isSavedExhibitionComplete,buildCommittedExhibitionKey,
+    readSourceAccess,saveSourceAccess,isProviderBlocked,noteProviderResult,
     uniqueRacesByKey:rows=>rows,VENUE_MAP:{'14':'鳴門'},
     fetchExhibitionSource:async()=>({ok:true,complete:!sourceMissing,primary_http_status:200,
       data:{entries:structuredClone(incoming),scratched_boats:[],active_boat_count:6,real_exhibition_count:6},

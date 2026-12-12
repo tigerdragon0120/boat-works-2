@@ -1,16 +1,22 @@
 // Bounded, resumable observations of the SAME live odds response used by V8.
 // Slots are collection windows, not claims that an observation occurred exactly
 // ten/five/two minutes before the deadline. Every record carries its real time.
-export const ODDS_COLLECTION_REVISION = 'V8_ODDS_COLLECTION_1';
+export const ODDS_COLLECTION_REVISION = 'V8_ODDS_COLLECTION_2';
 export const ODDS_CUTOFF_MS = 60_000;
 export const ODDS_MAX_ATTEMPTS = 3;
 export const ODDS_RETRY_DELAY_MS = 45_000;
 export const ODDS_SAVE_RESERVE_MS = 3_000;
+// The collector runs on the scheduler's minimum cadence (five minutes), so a
+// window narrower than the cadence is a lottery, not a plan: the previous
+// three-minute T5 window was hit 60% of the time and the one-minute T2 window
+// 10%. Every window below is at least one full cadence wide, which guarantees
+// exactly one observation inside it, and the last window is the final five
+// minutes before the cutoff (actual seconds are recorded on every snapshot).
+export const SCHEDULE_CADENCE_MS = 5 * 60_000;
 export const ODDS_SLOTS = [
   { name: 'EARLY', target_seconds: 1500, open_ms: 25 * 60_000, close_ms: 10 * 60_000 },
-  { name: 'T10', target_seconds: 600, open_ms: 10 * 60_000, close_ms: 5 * 60_000 },
-  { name: 'T5', target_seconds: 300, open_ms: 5 * 60_000, close_ms: 2 * 60_000 },
-  { name: 'T2', target_seconds: 120, open_ms: 2 * 60_000, close_ms: ODDS_CUTOFF_MS },
+  { name: 'T10', target_seconds: 600, open_ms: 11 * 60_000, close_ms: 6 * 60_000 },
+  { name: 'LATE', target_seconds: 120, open_ms: 6 * 60_000, close_ms: ODDS_CUTOFF_MS },
 ];
 const finite = value => typeof value === 'number' && Number.isFinite(value);
 const iso = value => new Date(value).toISOString();
@@ -52,6 +58,29 @@ export function inspectOddsMap(odds, race) {
       : missing.length ? 'ODDS_INCOMPLETE' : invalid.length ? 'ODDS_INVALID' : null,
   };
 }
+export const COLLECTION_STATUS = {
+  ACQUIRED: 'ACQUIRED', REUSED: 'REUSED', NOT_PUBLISHED: 'NOT_PUBLISHED',
+  BLOCKED: 'BLOCKED', FAILED: 'FAILED', DEFERRED: 'DEFERRED',
+};
+
+/** Distinguish a saved value, an access refusal, an unpublished source and a real failure. */
+export function classifyCollectionOutcome({ ok = false, complete = false, reused = false, http_status = null, reason = null } = {}) {
+  if (reused) return COLLECTION_STATUS.REUSED;
+  if (ok && complete) return COLLECTION_STATUS.ACQUIRED;
+  const status = Number(http_status);
+  if (status === 401 || status === 403) return COLLECTION_STATUS.BLOCKED;
+  if (status === 404) return COLLECTION_STATUS.NOT_PUBLISHED;
+  const text = String(reason || '');
+  if (/TIME_BUDGET|DEFERRED|COLLECTOR_TIME/.test(text)) return COLLECTION_STATUS.DEFERRED;
+  if (/NOT_PUBLISHED|UNPUBLISHED|NOT_YET|404/.test(text)) return COLLECTION_STATUS.NOT_PUBLISHED;
+  return COLLECTION_STATUS.FAILED;
+}
+
+export function httpStatusFromReason(reason) {
+  const match = String(reason || '').match(/HTTP[_ ]?(\d{3})/);
+  return match ? Number(match[1]) : null;
+}
+
 export function currentOddsSlot(race, now) {
   const at = oddsTime(now), deadline = oddsTime(race?.deadline);
   if (at == null || deadline == null) return { slot: null, reason: 'DEADLINE_OR_TIME_UNKNOWN' };
@@ -105,8 +134,8 @@ export function buildOddsObservation({ race, odds, requestStartedAt, fetchedAt, 
   } };
 }
 export function collectionSlotCoverage({ races = [], state = {}, now } = {}) {
-  const at = oddsTime(now), slots = {}, reasons = {}, perRace = {};
-  for (const slot of ODDS_SLOTS) slots[slot.name] = { complete: 0, missing: 0, not_due: 0, missed: 0, exhausted: 0, retry_pending: 0 };
+  const at = oddsTime(now), slots = {}, reasons = {}, perRace = {}, statusTotals = {};
+  for (const slot of ODDS_SLOTS) slots[slot.name] = { complete: 0, missing: 0, not_due: 0, missed: 0, exhausted: 0, retry_pending: 0, statuses: {} };
   let deadlineUnknown = 0, closed = 0, exhibitionReady = 0;
   for (const race of races) {
     const key = race.race_key || race.id;
@@ -128,7 +157,12 @@ export function collectionSlotCoverage({ races = [], state = {}, now } = {}) {
       slots[slot.name][status]++;
       if (status !== 'not_due' && status !== 'complete') slots[slot.name].missing++;
       if (reason && status !== 'complete') reasons[reason] = (reasons[reason] || 0) + 1;
-      own[slot.name] = { status, reason, attempts: Number(current?.attempts || 0),
+      const outcome = current?.last_status || null;
+      if (outcome) {
+        statusTotals[outcome] = (statusTotals[outcome] || 0) + 1;
+        slots[slot.name].statuses[outcome] = (slots[slot.name].statuses[outcome] || 0) + 1;
+      }
+      own[slot.name] = { status, reason, last_status: outcome, attempts: Number(current?.attempts || 0),
         snapshot_id: current?.snapshot_id || null, captured_at: current?.captured_at || null,
         valid_combinations: current?.valid_combinations ?? null, next_retry_at: current?.next_retry_at || null };
     }
@@ -138,8 +172,10 @@ export function collectionSlotCoverage({ races = [], state = {}, now } = {}) {
     expected_races: races.length, deadline_unknown: deadlineUnknown, cancelled_races: closed,
     exhibition_ready_races: exhibitionReady, slots, missing_reasons: reasons, races: perRace,
     live_only: true, backfilled_live_observations: 0,
-    narrowest_window_seconds: 60, configured_cadence_seconds: null,
-    capture_guaranteed: false, cost_status: 'NOT_MEASURED' };
+    narrowest_window_seconds: Math.round(Math.min(...ODDS_SLOTS.map(slot => slot.open_ms - slot.close_ms)) / 1000),
+    configured_cadence_seconds: SCHEDULE_CADENCE_MS / 1000,
+    capture_guaranteed: ODDS_SLOTS.every(slot => slot.open_ms - slot.close_ms >= SCHEDULE_CADENCE_MS),
+    status_totals: statusTotals, cost_status: 'NOT_MEASURED' };
 }
 
 export function reusableOddsObservation(row, race, observationKey, now) {
@@ -222,7 +258,7 @@ export async function collectLiveOddsObservations({ sr, raceDate, races = [], ca
         row.slots[plan.slot] = { ...row.slots[plan.slot], observation_key: plan.observation_key,
           status: 'READY', complete: true, snapshot_id: recovered.id, captured_at: recovered.captured_at,
           valid_combinations: recovered.valid_combinations, attempts: plan.attempts ?? row.slots[plan.slot]?.attempts ?? 0,
-          last_reason: null, next_retry_at: null };
+          last_status: COLLECTION_STATUS.REUSED, last_reason: null, next_retry_at: null };
         report.reused++;
         await preserveEarlyAnchor(race, row, recovered);
         await persist();
@@ -253,6 +289,7 @@ export async function collectLiveOddsObservations({ sr, raceDate, races = [], ca
           report.incomplete++;
           const inspection = observation.inspected;
           row.slots[plan.slot] = { ...row.slots[plan.slot], status: attempts >= ODDS_MAX_ATTEMPTS ? 'EXHAUSTED' : 'RETRY',
+            last_status: classifyCollectionOutcome({ reason: observation.reason }),
             last_reason: observation.reason, expected_combinations: inspection?.expected_count ?? null,
             valid_combinations: inspection?.valid_count ?? null,
             missing_tickets: (inspection?.missing || []).slice(0, 12), invalid_tickets: (inspection?.invalid || []).slice(0, 12) };
@@ -262,9 +299,16 @@ export async function collectLiveOddsObservations({ sr, raceDate, races = [], ca
         const record = observation.record;
         // If a slow request crossed a slot boundary, claim the response's real
         // slot and leave the prior one marked missed rather than backdating it.
-        const same = asArray(await sr.OddsSnapshot.filter({ observation_key: record.observation_key, stage: 'FINAL' }, '-captured_at', 2));
-        if (!same) throw new Error('ODDS_SNAPSHOT_READ_INVALID');
-        const reusable = same.find(item => reusableOddsObservation(item, race, record.observation_key, now()));
+        // A response inside its planned slot needs no second read: the read made
+        // before the request already established that no observation existed,
+        // and the collector holds the day's lease. Skipping it saves one list
+        // request per captured race, which the app-wide read limit counts.
+        let reusable = null;
+        if (record.observation_key !== plan.observation_key) {
+          const same = asArray(await sr.OddsSnapshot.filter({ observation_key: record.observation_key, stage: 'FINAL' }, '-captured_at', 2));
+          if (!same) throw new Error('ODDS_SNAPSHOT_READ_INVALID');
+          reusable = same.find(item => reusableOddsObservation(item, race, record.observation_key, now())) || null;
+        }
         const created = reusable || await sr.OddsSnapshot.create(record);
         if (!created?.id) throw new Error('ODDS_SNAPSHOT_SAVE_UNCONFIRMED');
         if (!reusable) { report.saved++; report.snapshot_writes++; state.totals.saved = Number(state.totals.saved || 0) + 1; }
@@ -276,7 +320,9 @@ export async function collectLiveOddsObservations({ sr, raceDate, races = [], ca
           complete: true, snapshot_id: created.id, captured_at: record.captured_at,
           fetched_at: record.fetched_at, available_at: record.available_at,
           valid_combinations: record.valid_combinations, expected_combinations: record.expected_combinations,
-          content_hash: record.content_hash, last_reason: null, next_retry_at: null };
+          content_hash: record.content_hash,
+          last_status: reusable ? COLLECTION_STATUS.REUSED : COLLECTION_STATUS.ACQUIRED,
+          last_reason: null, next_retry_at: null };
         await persist();
         if (race.exhibition_ready === true) ready.add(key);
         // Preserve the established first-odds anchor used for odds movement.
@@ -286,7 +332,9 @@ export async function collectLiveOddsObservations({ sr, raceDate, races = [], ca
         const reason = String(error?.message || 'ODDS_FETCH_OR_SAVE_FAILED').slice(0, 160);
         const slot = row.slots[plan.slot];
         if (slot?.status !== 'READY') row.slots[plan.slot] = { ...slot,
-          status: attempts >= ODDS_MAX_ATTEMPTS ? 'EXHAUSTED' : 'RETRY', last_reason: reason };
+          status: attempts >= ODDS_MAX_ATTEMPTS ? 'EXHAUSTED' : 'RETRY',
+          last_status: classifyCollectionOutcome({ reason, http_status: httpStatusFromReason(reason) }),
+          last_reason: reason };
         report.errors.push({ race_key: key, slot: plan.slot, reason });
         if (now() < deadline) await persist();
       }

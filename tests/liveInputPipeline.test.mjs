@@ -7,6 +7,7 @@ import { selectLiveInputRaces, isSavedExhibitionComplete } from '../base44/share
 import { fetchOriginalExhibition } from '../base44/shared/originalExhibition.js';
 import { readV8Rows } from '../base44/shared/v8Repository.js';
 import { buildCommittedExhibitionKey } from '../base44/shared/exhibitionInputKey.js';
+import { readSourceAccess, saveSourceAccess, isProviderBlocked, noteProviderResult } from '../base44/shared/sourceAccessGate.js';
 import { acquireLock, releaseLock } from '../base44/shared/concurrencyLock.js';
 import { collectLiveOddsObservations } from '../base44/shared/v8OddsCollection.js';
 
@@ -123,6 +124,7 @@ function setupExhibition(t, { failedBoat = null, alreadyComplete = true, origina
   };
   const run = bindFunction('fetchAndSaveExhibition', {
     readV8Rows, buildCommittedExhibitionKey,
+    readSourceAccess, saveSourceAccess, isProviderBlocked, noteProviderResult,
     uniqueRacesByKey: rows => rows, uniqueEntriesByBoat: rows => rows,
     selectLiveInputRaces, isSavedExhibitionComplete, VENUE_MAP: { '01': '桐生' },
     fetchExhibitionSource: async ({ race, entries, deadlineMs, skipPrimary }) => {
@@ -235,14 +237,14 @@ test('an elapsed cutoff skips the earliest race without starving the later live 
   assert.equal(tables.OddsSnapshot.length, 2, 'one immutable FINAL observation and its initial EARLY anchor');
   assert.ok(tables.OddsSnapshot.every(doc => doc.race_id === 'race-2'));
   const final = tables.OddsSnapshot.find(doc => doc.stage === 'FINAL');
-  assert.equal(final.observation_slot, 'T5');
+  assert.equal(final.observation_slot, 'LATE');
   assert.equal(final.valid_combinations, 120);
   assert.equal(final.captured_at, new Date(NOW + 1000).toISOString());
   assert.equal(final.fetched_at, final.captured_at);
   assert.equal(final.available_at, final.captured_at);
   const quality = tables.V8ResearchDay[0].odds_collection_quality;
-  assert.equal(quality.races[rows[0].race_key].T2.status, 'missed');
-  assert.equal(quality.races[rows[1].race_key].T5.status, 'complete');
+  assert.equal(quality.races[rows[0].race_key].LATE.status, 'missed');
+  assert.equal(quality.races[rows[1].race_key].LATE.status, 'complete');
   assert.equal(tables.ProcessLock[0].status, 'released');
   assert.deepEqual(errors, []);
 });

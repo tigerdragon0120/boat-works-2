@@ -5,6 +5,7 @@ import {stripTypeScriptTypes} from 'node:module';
 import {readV8Rows} from '../base44/shared/v8Repository.js';
 import {selectLiveInputRaces,isSavedExhibitionComplete} from '../base44/shared/liveInputPriority.js';
 import {buildCommittedExhibitionKey} from '../base44/shared/exhibitionInputKey.js';
+import {readSourceAccess,saveSourceAccess,isProviderBlocked,noteProviderResult} from '../base44/shared/sourceAccessGate.js';
 
 const source=readFileSync(new URL('../base44/functions/runDailyAutoUpdate/entry.ts',import.meta.url),'utf8');
 const NOW=Date.parse('2026-11-27T00:00:00Z'),TODAY='2026-11-27',TOMORROW='2026-11-28';
@@ -37,6 +38,7 @@ for(const failure of ['read','truncated','identity'])test(`failed ${failure} of 
   },update:async()=>assert.fail('unchanged saved inputs need no writes')}};
   const run=bind('fetchAndSaveExhibition',{
     uniqueRacesByKey:rows=>rows,readV8Rows,selectLiveInputRaces,isSavedExhibitionComplete,buildCommittedExhibitionKey,VENUE_MAP:{'14':'鳴門'},
+    readSourceAccess,saveSourceAccess,isProviderBlocked,noteProviderResult,
     fetchExhibitionSource:async({race,entries,deadlineMs,skipPrimary})=>{
       sourceCalls.push(race.id);assert.ok(deadlineMs<=NOW+30000);assert.equal(entries.length,6);assert.equal(skipPrimary,false);
       return {ok:true,complete:true,primary_http_status:200,
@@ -65,6 +67,7 @@ test('a complete BOATCAST fallback saves F values and skips a denied primary for
     update:async(id,patch)=>{entryWrites.push(id);const row=stored.find(row=>row.id===id);Object.assign(row,patch);return structuredClone(row);}}};
   const run=bind('fetchAndSaveExhibition',{
     uniqueRacesByKey:rows=>rows,readV8Rows,selectLiveInputRaces,isSavedExhibitionComplete,buildCommittedExhibitionKey,VENUE_MAP:{'14':'鳴門'},
+    readSourceAccess,saveSourceAccess,isProviderBlocked,noteProviderResult,
     fetchExhibitionSource:async({race,entries,deadlineMs,skipPrimary})=>{
       sourceCalls.push({id:race.id,skipPrimary});assert.equal(entries.length,6);assert.equal(deadlineMs,NOW+30000);
       const url='boatcast-fixture/'+race.race_key;

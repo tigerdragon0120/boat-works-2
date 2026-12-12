@@ -59,8 +59,19 @@ test('two incomplete sources never reuse old local values to claim completeness'
 test('both source failures return an explicit missing-data result without entries',async()=>{
   const result=await setup({fetchOfficial:async()=>({ok:false,status:403}),
     fetchBackup:async()=>({ok:false,reason:'SOURCE_HTTP_503',http_status:503})}).run();
-  assert.deepEqual(result,{ok:false,reason:'SOURCE_HTTP_503',http_status:503,primary_http_status:403});
+  assert.deepEqual(result,{ok:false,reason:'SOURCE_HTTP_503',http_status:503,primary_http_status:403,backup_http_status:503});
   assert.equal(result.data,undefined);
+});
+
+test('a backup source that already refused access is not requested again',async()=>{
+  const primaryCalls=[];
+  const state=setup({skipBackup:true,fetchOfficial:async()=>{primaryCalls.push('primary');return {ok:false,status:403};}});
+  const result=await state.run();
+  assert.equal(result.ok,false);
+  assert.equal(result.reason,'EXHIBITION_BACKUP_BLOCKED');
+  assert.equal(result.backup_skipped,true);
+  assert.deepEqual(primaryCalls,['primary']);
+  assert.deepEqual(state.calls.map(x=>x.type),[],'blocked backup must not be requested');
 });
 
 test('expired collection budget cannot start another network request',async()=>{

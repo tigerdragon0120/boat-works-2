@@ -14,6 +14,7 @@ import { planRaceCardEntries } from '../../shared/raceCardEntryPlan.js';
 import { fetchOriginalExhibition } from '../../shared/originalExhibition.js';
 import { buildCommittedExhibitionKey } from '../../shared/exhibitionInputKey.js';
 import { fetchExhibitionSource } from '../../shared/exhibitionSource.js';
+import { readSourceAccess, saveSourceAccess, isProviderBlocked, noteProviderResult } from '../../shared/sourceAccessGate.js';
 import { saveV8WeatherObservation } from '../../shared/v8WeatherEvidenceStore.js';
 import { refreshOfficialDeadlines, hasConfirmedOfficialDeadline } from '../../shared/officialLiveDeadlines.js';
 import { readResultCollectionPlan } from '../../shared/resultCollectionPlan.js';
@@ -525,7 +526,12 @@ async function fetchAndSaveExhibition(base44: any, raceDate: string, timeBudgetM
   let fetched = 0;
   // 展示が揃ったレースは、この回の最後にV7のFINAL判定へ回す
   const forecastReadyKeys = new Set<string>();
-  let primaryAccessDenied = false;
+  // 取得先ごとのアクセス状態。403を受けた取得先はクールダウン中スキップし、
+  // 全レースで同じ拒否を繰り返さない(公式のアクセス制限に従う)。
+  const access = await readSourceAccess(sr, raceDate);
+  let primaryAccessDenied = isProviderBlocked(access.map, 'BOATRACE', startTime);
+  let backupBlocked = isProviderBlocked(access.map, 'BOATCAST', startTime);
+  const outcomeCounts: any = { blocked: 0, not_published: 0, failed: 0 };
 
   for (const race of races) {
     if (Date.now() - startTime > timeBudgetMs) {
@@ -575,17 +581,45 @@ async function fetchAndSaveExhibition(base44: any, raceDate: string, timeBudgetM
       continue;
     }
     const acquired = await fetchExhibitionSource({race,entries,
-      deadlineMs:startTime + timeBudgetMs,skipPrimary:primaryAccessDenied});
-    if (acquired.primary_http_status === 403) primaryAccessDenied = true;
+      deadlineMs:startTime + timeBudgetMs,skipPrimary:primaryAccessDenied,skipBackup:backupBlocked});
+    const officialStatus = Number(acquired.primary_http_status);
+    if (officialStatus === 401 || officialStatus === 403) {
+      primaryAccessDenied = true;
+      noteProviderResult(access.map, 'BOATRACE', {http_status: officialStatus});
+    } else if (officialStatus === 200 || officialStatus === 404) {
+      noteProviderResult(access.map, 'BOATRACE', {http_status: officialStatus});
+    }
+    const backupStatus = Number(acquired.backup_http_status);
+    if (backupStatus === 401 || backupStatus === 403) {
+      backupBlocked = true;
+      noteProviderResult(access.map, 'BOATCAST', {http_status: backupStatus});
+    } else if (backupStatus === 200) {
+      noteProviderResult(access.map, 'BOATCAST', {http_status: 200});
+    }
     if (!acquired.ok) {
-      errors.push(`${venueName} R${raceNumber}: 展示の公式取得経路を確認できません（${acquired.reason}・次回再取得）`);
+      // 取得失敗・未公開・アクセス拒否を区別して記録する。
+      const status = Number(acquired.http_status) || officialStatus;
+      const outcome = status === 401 || status === 403 ? 'BLOCKED'
+        : status === 404 || /NOT_PUBLISHED|UNPUBLISHED/.test(String(acquired.reason || '')) ? 'NOT_PUBLISHED'
+          : /TIME_BUDGET/.test(String(acquired.reason || '')) ? 'DEFERRED'
+            : /BLOCKED/.test(String(acquired.reason || '')) ? 'BLOCKED' : 'FAILED';
+      if (outcome === 'BLOCKED') outcomeCounts.blocked++;
+      else if (outcome === 'NOT_PUBLISHED') outcomeCounts.not_published++;
+      else if (outcome !== 'DEFERRED') outcomeCounts.failed++;
+      const label = outcome === 'BLOCKED' ? 'は取得先がアクセスを拒否（クールダウン中は再試行しません）'
+        : outcome === 'NOT_PUBLISHED' ? 'は未公開'
+          : outcome === 'DEFERRED' ? 'は取得枠不足で保留' : 'の取得に失敗';
+      errors.push(`${venueName} R${raceNumber}: 展示${label}（${acquired.reason}・次回再取得）`);
       continue;
     }
     const parsed = {data:acquired.data};
     const url = acquired.source.url;
     const exhibitionCapturedAt = acquired.source.captured_at;
     if (acquired.source.provider === 'BOATCAST') logs.push(`${venueName} R${raceNumber}: BOATCASTの標準展示を照合して取得`);
-    if (!acquired.complete) errors.push(`${venueName} R${raceNumber}: 展示が未公開または一部不足（次回再取得）`);
+    if (!acquired.complete) {
+      outcomeCounts.not_published++;
+      errors.push(`${venueName} R${raceNumber}: 展示が未公開または一部不足（取得済みの値を保持し次回再取得）`);
+    }
     const entryByBoat = new Map(entries.map((e: any) => [Number(e.boat_number), e]));
     const registration = (entry: any) => String(entry?.registration_number ?? entry?.register_number ?? '').trim();
     if (parsed.data.entries.some((entry: any) => {
@@ -737,7 +771,11 @@ async function fetchAndSaveExhibition(base44: any, raceDate: string, timeBudgetM
     logs.push(`V8: 展示後予想 ${Number(v8?.v8?.final || 0)}R保存`);
     if (v8.ok === false) errors.push(`V8予想保存: ${v8.error || 'failed'}`);
   }
-  return { total: races.length, fetched, ready_keys: [...forecastReadyKeys], forecasts: v8, errors };
+  // Access state is kept with the day so the next run does not repeat a refusal.
+  await saveSourceAccess(sr, access.day, access.map, raceDate).catch(() => false);
+  return { total: races.length, fetched, ready_keys: [...forecastReadyKeys], forecasts: v8,
+    source_outcomes: outcomeCounts,
+    source_access: { official_blocked: primaryAccessDenied, backup_blocked: backupBlocked }, errors };
 }
 
 // =====================================================
@@ -908,7 +946,9 @@ async function fetchLiveOdds(base44: any, raceDate: string, timeBudgetMs: number
     const allRaces = uniqueRacesByKey(rows);
     const candidates = selectLiveInputRaces(allRaces, Date.now(), { horizonMinutes:25 });
     const result = await collectLiveOddsObservations({
-      sr, raceDate, races:allRaces, candidates, budgetDeadline:budget, maxRequests:12,
+      // Deadline order is preserved by the candidate selection, so a larger
+      // request cap still serves the nearest deadlines first.
+      sr, raceDate, races:allRaces, candidates, budgetDeadline:budget, maxRequests:20,
       fetchOdds:async (race: any, deadlineMs: number) => {
         const sourceUrl = buildUrl('odds3t', raceDate, race.venue_code, race.race_number);
         const res = await fetchHtml(sourceUrl, 0, { timeoutMs:6000, deadlineMs });
@@ -1046,8 +1086,8 @@ export default async function(req: Request) {
         result = await fetchAndSaveExhibition(base44, today, TIME_BUDGET, logs, errors);
         break;
       case 'odds_capture': {
-        // Bounded input-only entry point. The existing five-minute workflow
-        // may miss the narrow T2 window; such slots remain explicitly missing.
+        // Bounded input-only entry point. Every window is one scheduler cadence
+        // wide, so the final capture always falls inside the last five minutes.
         result = await fetchLiveOdds(base44, today, 20000, logs, errors);
         result.ok = result.failed === 0 && result.incomplete === 0 && result.deferred === 0;
         break;
@@ -1108,4 +1148,3 @@ export default async function(req: Request) {
     return Response.json({ ok: false, failed: true, status_saved:saved.saved, error: error.message, logs, errors }, { status: [401,403].includes(status) ? status : 500 });
   }
 }
-

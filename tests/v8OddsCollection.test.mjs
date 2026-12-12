@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  ODDS_COLLECTION_REVISION, currentOddsSlot, inspectOddsMap, planOddsCapture,
+  ODDS_COLLECTION_REVISION, ODDS_SLOTS, SCHEDULE_CADENCE_MS, currentOddsSlot, inspectOddsMap, planOddsCapture,
   buildOddsObservation, collectionSlotCoverage, collectLiveOddsObservations, reusableOddsObservation,
 } from '../base44/shared/v8OddsCollection.js';
 
@@ -30,10 +30,21 @@ function memoryStore(seed = {}) {
 test('slot boundaries are explicit and cutoff leaves no LIVE slot', () => {
   assert.equal(currentOddsSlot(race(),cutoff-11*60000).slot,'EARLY');
   assert.equal(currentOddsSlot(race(),cutoff-10*60000).slot,'T10');
-  assert.equal(currentOddsSlot(race(),cutoff-5*60000).slot,'T5');
-  assert.equal(currentOddsSlot(race(),cutoff-2*60000).slot,'T2');
+  assert.equal(currentOddsSlot(race(),cutoff-5*60000).slot,'LATE');
+  assert.equal(currentOddsSlot(race(),cutoff-2*60000).slot,'LATE');
   assert.equal(currentOddsSlot(race(),cutoff-60000).reason,'LIVE_CUTOFF_PASSED');
   assert.equal(currentOddsSlot(race({status:'finished'}),cutoff-9*60000).reason,'RACE_CLOSED');
+});
+
+test('every capture window is at least one scheduler cadence wide', () => {
+  // A narrower window cannot be hit reliably by a five-minute schedule, which is
+  // what made the old three-minute and one-minute windows mostly missing.
+  assert.equal(SCHEDULE_CADENCE_MS,5*60000);
+  for(const slot of ODDS_SLOTS) assert.ok(slot.open_ms-slot.close_ms>=SCHEDULE_CADENCE_MS,slot.name);
+  const quality=collectionSlotCoverage({races:[race()],state:{races:{}},now:cutoff-20*60000});
+  assert.equal(quality.capture_guaranteed,true);
+  assert.equal(quality.narrowest_window_seconds,300);
+  assert.equal(quality.configured_cadence_seconds,300);
 });
 
 test('normal field needs all120 valid odds; known scratch needs60', () => {
@@ -52,7 +63,7 @@ test('observation retains actual response time and cannot backdate a late respon
   const before = cutoff-121000, after = cutoff-119000;
   const built = buildOddsObservation({race:race(),odds:allOdds(),requestStartedAt:iso(before),fetchedAt:iso(after),availableAt:iso(after+50)});
   assert.equal(built.ok,true);
-  assert.equal(built.record.observation_slot,'T2');
+  assert.equal(built.record.observation_slot,'LATE');
   assert.equal(built.record.captured_at,iso(after));
   assert.equal(built.record.target_seconds_to_deadline,120);
   assert.equal(built.record.seconds_to_deadline,119);
@@ -92,7 +103,7 @@ test('same slot is idempotent; same prices at next slot get a truthful new obser
 });
 
 test('partial and failed responses retry at most three times per window', async () => {
-  let at=cutoff-9*60000,calls=0;
+  let at=cutoff-10*60000,calls=0;
   const {sr,tables}=memoryStore();
   const partial=allOdds(); delete partial['1-2-3'];
   const run=()=>collectLiveOddsObservations({sr,raceDate:'2026-12-02',races:[race()],now:()=>at,budgetDeadline:at+20000,
@@ -134,7 +145,7 @@ test('the final attempt remains recoverable and restores the original EARLY anch
 });
 
 test('failed HTTP responses consume a bounded attempt and preserve durable retry delay', async () => {
-  let at=cutoff-9*60000,calls=0;
+  let at=cutoff-10*60000,calls=0;
   const {sr,tables}=memoryStore();
   const run=()=>collectLiveOddsObservations({sr,raceDate:'2026-12-02',races:[race()],now:()=>at,budgetDeadline:at+20000,
     fetchOdds:async()=>{calls++;return {ok:false,reason:'ODDS_HTTP_503'};}});
@@ -150,8 +161,8 @@ test('coverage includes every race and does not turn a missed slot into backfill
   const later=race({id:'r2',race_key:'later',deadline:iso(cutoff+60*60000)});
   const quality=collectionSlotCoverage({races:[race(),later],state:{races:{}},now:cutoff});
   assert.equal(quality.expected_races,2);
-  assert.equal(quality.slots.T2.missed,1);
-  assert.equal(quality.slots.T2.not_due,1);
+  assert.equal(quality.slots.LATE.missed,1);
+  assert.equal(quality.slots.LATE.not_due,1);
   assert.equal(quality.backfilled_live_observations,0);
 });
 
@@ -174,6 +185,6 @@ test('collection state has a stable revision and complete snapshot metadata', as
   assert.equal(final.valid_combinations,120);assert.equal(final.record_mode,'LIVE');
   assert.equal(final.fetched_at,iso(at));assert.equal(final.available_at,iso(at));
   assert.equal(final.collector_revision,ODDS_COLLECTION_REVISION);
-  assert.equal(result.collection_quality.slots.T2.complete,1);
+  assert.equal(result.collection_quality.slots.LATE.complete,1);
   assert.equal(tables.V8ResearchDay[0].odds_collection_quality.expected_races,1);
 });
