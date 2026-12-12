@@ -182,7 +182,7 @@ export function buildRacerFrameTendencies({rows = [], asOf, status = 'READY'} = 
   return {profiles, summary};
 }
 
-export async function loadRacerFrameTendencies(sr, {asOf = new Date().toISOString(), budget = Date.now() + 10000} = {}) {
+export async function loadRacerFrameTendencies(sr, {asOf = new Date().toISOString(), budget = Date.now() + 25000} = {}) {
   const window = frameWindow(asOf), entity = sr?.V8PatternEvidence;
   const unavailable = status => buildRacerFrameTendencies({asOf, rows: [], status});
   if (!window || !entity?.filter) return unavailable('UNAVAILABLE');

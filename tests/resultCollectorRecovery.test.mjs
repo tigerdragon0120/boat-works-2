@@ -17,7 +17,7 @@ function bind(dependencies){
 function setup({cancelled=0,stored=[],resolver=async()=>final,saveError,html={ok:false,status:403}}={}){
   const rows=[...Array.from({length:cancelled},(_,i)=>({id:'cancel-'+i,race_key:`2026-11-28_15_${String(i+1).padStart(2,'0')}`,
     race_date:race.race_date,venue_code:'15',race_number:i+1,deadline:'2026-11-28T10:00:00+09:00',status:'cancelled'})),race];
-  const requests=[],writes=[],repairs=[],errors=[],logs=[];
+  const requests=[],writes=[],repairs=[],errors=[],logs=[],warnings=[];
   const client={asServiceRole:{entities:{
     Race:{filter:async(q,options)=>{assert.equal(typeof options,'object');return {items:rows,has_more:false,next_cursor:null};}},
     RaceResult:{filter:async(q,options)=>{assert.equal(typeof options,'object');return {items:stored,has_more:false,next_cursor:null};}},
@@ -30,7 +30,7 @@ function setup({cancelled=0,stored=[],resolver=async()=>final,saveError,html={ok
     upsertResultOnly:()=>assert.fail('unexpected local save'),buildUrl:()=> 'official-result',
     fetchHtml:async()=>{requests.push('html');return html;},parseResult:()=>({ok:false}),
   });
-  return {requests,writes,repairs,errors,logs,run:()=>run(client,race.race_date,15000,logs,errors)};
+  return {requests,writes,repairs,errors,logs,warnings,run:()=>run(client,race.race_date,15000,logs,errors,warnings)};
 }
 
 test('cancelled races cannot consume result requests before the finished Miyajima race',async t=>{
@@ -52,7 +52,9 @@ test('unavailable sources are reported as pending rather than a successful zero 
   t.mock.timers.enable({apis:['Date'],now:NOW});
   const f=setup({resolver:async()=>({source:null,reason:'rs1_not_available'})}),summary=await f.run();
   assert.equal(summary.fetched,0);assert.equal(summary.pending,1);assert.equal(summary.partial,true);
-  assert.match(f.errors[0],/rs1_not_available.*HTTP_403/);assert.deepEqual(f.writes,[]);
+  // A not-yet-published result is a routine acquisition gap, not a critical
+  // failure: it is recorded as a warning so collection continues.
+  assert.match(f.warnings[0],/rs1_not_available.*HTTP_403/);assert.deepEqual(f.errors,[]);assert.deepEqual(f.writes,[]);
 });
 
 test('an incomplete payout never becomes a zero-return final result',async t=>{

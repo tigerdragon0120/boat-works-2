@@ -174,7 +174,10 @@ export function collectionSlotCoverage({ races = [], state = {}, now } = {}) {
     live_only: true, backfilled_live_observations: 0,
     narrowest_window_seconds: Math.round(Math.min(...ODDS_SLOTS.map(slot => slot.open_ms - slot.close_ms)) / 1000),
     configured_cadence_seconds: SCHEDULE_CADENCE_MS / 1000,
-    capture_guaranteed: ODDS_SLOTS.every(slot => slot.open_ms - slot.close_ms >= SCHEDULE_CADENCE_MS),
+    // 窓幅が実行間隔と同じでは、実行の遅延・ずれ・通信時間で窓を外すことがあり
+    // 取得を保証できない。保証と言えるのは1周期ぶんの余裕がある場合だけ。
+    capture_guaranteed: ODDS_SLOTS.every(slot => slot.open_ms - slot.close_ms >= SCHEDULE_CADENCE_MS * 2),
+    guarantee_basis: 'narrowest_window_seconds >= 2 x configured_cadence_seconds',
     status_totals: statusTotals, cost_status: 'NOT_MEASURED' };
 }
 

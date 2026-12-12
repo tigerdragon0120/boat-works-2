@@ -1,13 +1,13 @@
 {
   "name": "V8 Forecast Verification",
-  "description": "当日BUYを優先して公式結果の艇別詳細を補完し、保存済みの初回BUY・事前・展示後予想を10分ごとに照合。過去日の研究補完とは独立して継続。",
+  "description": "\u5f53\u65e5BUY\u3092\u512a\u5148\u3057\u3066\u516c\u5f0f\u7d50\u679c\u306e\u8247\u5225\u8a73\u7d30\u3092\u88dc\u5b8c\u3057\u3001\u4fdd\u5b58\u6e08\u307f\u306e\u521d\u56deBUY\u30fb\u4e8b\u524d\u30fb\u5c55\u793a\u5f8c\u4e88\u60f3\u309210\u5206\u3054\u3068\u306b\u7167\u5408\u3002\u904e\u53bb\u65e5\u306e\u7814\u7a76\u88dc\u5b8c\u3068\u306f\u72ec\u7acb\u3057\u3066\u7d99\u7d9a\u3002",
   "trigger": {
     "condition": null,
     "config": {
       "trigger_type": "scheduled",
       "events": [],
       "schedule_mode": "recurring",
-      "cron_expression": "2,12,22,32,42,52 * * * *",
+      "cron_expression": "1,11,21,31,41,51 * * * *",
       "one_time_date": null,
       "timezone": "Asia/Tokyo",
       "interval_value": null,
@@ -35,8 +35,8 @@
           },
           "then": "end",
           "x-base44": {
-            "title": "当日BUYの結果補完と照合",
-            "description": "当日BUYの公式着順・F/Lを優先取得し、保存済み予想の照合記録を追記"
+            "title": "\u5f53\u65e5BUY\u306e\u7d50\u679c\u88dc\u5b8c\u3068\u7167\u5408",
+            "description": "\u5f53\u65e5BUY\u306e\u516c\u5f0f\u7740\u9806\u30fbF/L\u3092\u512a\u5148\u53d6\u5f97\u3057\u3001\u4fdd\u5b58\u6e08\u307f\u4e88\u60f3\u306e\u7167\u5408\u8a18\u9332\u3092\u8ffd\u8a18"
           }
         }
       }

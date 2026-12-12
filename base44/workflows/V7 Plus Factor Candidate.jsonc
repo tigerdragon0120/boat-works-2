@@ -7,7 +7,7 @@
       "trigger_type": "scheduled",
       "events": [],
       "schedule_mode": "recurring",
-      "cron_expression": "4,9,14,19,24,29,34,39,44,49,54,59 8-21 * * *",
+      "cron_expression": "8,18,28,38,48,58 8-21 * * *",
       "one_time_date": null,
       "timezone": "Asia/Tokyo",
       "interval_value": null,

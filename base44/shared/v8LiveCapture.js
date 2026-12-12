@@ -179,7 +179,9 @@ export async function runV8LiveCapture(client,options={}){
       loadLatestRacerDataset(sr,{budget:phaseBudget(15000)})
         .then(dataset=>({dataset,status:dataset?'READY':'ABSENT'}))
         .catch(error=>{console.warn('[V8_RACER_TERM] optional dataset unavailable',String(error?.message||error).slice(0,120));return {dataset:null,status:'READ_FAILED'};}),
-      loadRacerFrameTendencies(sr,{asOf:new Date(started).toISOString(),budget:phaseBudget(10000)})
+      // 30日×全場の枠別実績は数十ページに及ぶ。10秒では読取上限時の再試行を
+      // 待てずにREAD_FAILEDとなっていたため、読み切れる時間を確保する。
+      loadRacerFrameTendencies(sr,{asOf:new Date(started).toISOString(),budget:phaseBudget(25000)})
     ]);
     summary.racer_frames=frameTendencies.summary;
     summary.racer_term={status:racerDatasetRead.status,dataset_key:racerDatasetRead.dataset?.metadata?.dataset_key||null,

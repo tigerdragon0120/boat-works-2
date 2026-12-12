@@ -118,7 +118,7 @@ function uniqueEntriesByBoat(entries: any[]) {
 // =====================================================
 // STEP 1&6: 指定日付の番組表取得・保存
 // =====================================================
-async function fetchAndSaveRaceCards(base44: any, raceDate: string, timeBudgetMs: number, logs: string[], errors: string[]) {
+async function fetchAndSaveRaceCards(base44: any, raceDate: string, timeBudgetMs: number, logs: string[], errors: string[], warnings: string[] = []) {
   const sr = base44.asServiceRole.entities;
   const startTime = Date.now();
 
@@ -133,6 +133,34 @@ async function fetchAndSaveRaceCards(base44: any, raceDate: string, timeBudgetMs
 
   let totalRaces = 0, totalEntries = 0, skippedVenues = 0;
 
+  // 出走表は日付単位で1回だけ読み、場ごとに振り分ける。場ごとに読むと
+  // 開催場数×2回の読取になり、アプリ全体の読取上限(60秒あたり)へ到達していた。
+  // どちらかが0件の日は「空の台帳」とみなさず、従来どおり場ごとに読み直す。
+  const venueKey = (value: any) => String(value ?? '').padStart(2, '0');
+  const racesByVenue = new Map<string, any[]>(), entriesByVenue = new Map<string, any[]>();
+  let dayLedgerReady = false;
+  try {
+    const budget = startTime + timeBudgetMs;
+    const [dayRaces, dayEntries] = await Promise.all([
+      readV8Rows(sr.Race, {race_date:raceDate}, {budget,maxPages:6,sort:'race_number'}),
+      readV8Rows(sr.RaceEntry, {race_date:raceDate}, {budget,maxPages:12,sort:'boat_number'}),
+    ]);
+    dayLedgerReady = dayRaces.length > 0 && dayEntries.length > 0;
+    for (const row of dayRaces) {
+      const key = venueKey(row.venue_code);
+      if (!racesByVenue.has(key)) racesByVenue.set(key, []);
+      racesByVenue.get(key)!.push(row);
+    }
+    for (const row of dayEntries) {
+      const key = venueKey(row.venue_code);
+      if (!entriesByVenue.has(key)) entriesByVenue.set(key, []);
+      entriesByVenue.get(key)!.push(row);
+    }
+    if (dayLedgerReady) logs.push(`${raceDate} 出走表を日付単位で読取（${dayRaces.length}R/${dayEntries.length}艇）`);
+  } catch {
+    dayLedgerReady = false;
+  }
+
   for (const venue of venues) {
     if (Date.now() - startTime > timeBudgetMs - 5000) {
       logs.push(`時間予算到達 — 残り${venues.length - venues.indexOf(venue)}場は次回継続`);
@@ -142,15 +170,20 @@ async function fetchAndSaveRaceCards(base44: any, raceDate: string, timeBudgetMs
     const venueCode = venue.venue_code;
     const venueName = venue.venue_name;
     let existingRaces: any[] = [], existingEntries: any[] = [];
-    try {
-      const budget = startTime + timeBudgetMs;
-      [existingRaces, existingEntries] = await Promise.all([
-        readV8Rows(sr.Race, {race_date:raceDate,venue_code:venueCode}, {budget,maxPages:3,sort:'race_number'}),
-        readV8Rows(sr.RaceEntry, {race_date:raceDate,venue_code:venueCode}, {budget,maxPages:8,sort:'boat_number'}),
-      ]);
-    } catch {
-      errors.push(venueName + ': 既存出走表を最後まで確認できないため保存を保留');
-      continue;
+    if (dayLedgerReady) {
+      existingRaces = racesByVenue.get(venueKey(venueCode)) || [];
+      existingEntries = entriesByVenue.get(venueKey(venueCode)) || [];
+    } else {
+      try {
+        const budget = startTime + timeBudgetMs;
+        [existingRaces, existingEntries] = await Promise.all([
+          readV8Rows(sr.Race, {race_date:raceDate,venue_code:venueCode}, {budget,maxPages:3,sort:'race_number'}),
+          readV8Rows(sr.RaceEntry, {race_date:raceDate,venue_code:venueCode}, {budget,maxPages:8,sort:'boat_number'}),
+        ]);
+      } catch {
+        errors.push(venueName + ': 既存出走表を最後まで確認できないため保存を保留');
+        continue;
+      }
     }
     const raceKeyCounts = new Map<string, number>();
     for (const race of existingRaces) {
@@ -265,7 +298,7 @@ async function fetchAndSaveRaceCards(base44: any, raceDate: string, timeBudgetMs
         }
       }));
       for (const g of got) {
-        if (g.error) errors.push(`${venueName} R${g.rno} 番組取得失敗: ${g.error}`);
+        if (g.error) warnings.push(`${venueName} R${g.rno} 番組取得失敗: ${g.error}`);
         else parsedCards.push(g);
       }
     }
@@ -390,7 +423,7 @@ async function fetchAndSaveRaceCards(base44: any, raceDate: string, timeBudgetMs
 // =====================================================
 // STEP 4: 指定日付の結果取得・保存
 // =====================================================
-async function fetchAndSaveResults(base44: any, raceDate: string, timeBudgetMs: number, logs: string[], errors: string[]) {
+async function fetchAndSaveResults(base44: any, raceDate: string, timeBudgetMs: number, logs: string[], errors: string[], warnings: string[] = []) {
   const sr = base44.asServiceRole.entities;
   const startTime = Date.now(), deadlineMs = startTime + timeBudgetMs;
   // A complete ledger is required: an unread page is not an empty result set.
@@ -400,7 +433,7 @@ async function fetchAndSaveResults(base44: any, raceDate: string, timeBudgetMs: 
   let pending = 0;
   logs.push(`結果取得: 対象${plan.total}R・取得候補${races.length}R・状態同期${plan.status_repairs.length}R・中止/順延除外${plan.cancelled}R`);
   for (const held of plan.held) {
-    errors.push(`${held.race_key}: 結果の照合を保留（${held.reason}）`);
+    warnings.push(`${held.race_key}: 結果の照合を保留（${held.reason}）`);
   }
 
   // A previous result save may have succeeded while Race.status failed.
@@ -442,7 +475,7 @@ async function fetchAndSaveResults(base44: any, raceDate: string, timeBudgetMs: 
     const res = await fetchHtml(url, 0, {timeoutMs:6000, deadlineMs});
     if (!res.ok) {
       pending++;
-      errors.push(`${venueName} R${raceNumber}: 確定結果を再取得待ち（BOATCAST: ${boatcastResult.reason || 'RESULT_INCOMPLETE'} / 公式: ${res.status ? 'HTTP_' + res.status : 'FETCH_FAILED'}）`);
+      warnings.push(`${venueName} R${raceNumber}: 確定結果を再取得待ち（BOATCAST: ${boatcastResult.reason || 'RESULT_INCOMPLETE'} / 公式: ${res.status ? 'HTTP_' + res.status : 'FETCH_FAILED'}）`);
       continue;
     }
     const parsed = parseResult(res.html, raceDate, venueCode, venueName);
@@ -517,7 +550,7 @@ async function fetchAndSaveResults(base44: any, raceDate: string, timeBudgetMs: 
 // =====================================================
 // STEP 2: 展示データ取得(FINAL生成はしない・オッズ取得後に生成)
 // =====================================================
-async function fetchAndSaveExhibition(base44: any, raceDate: string, timeBudgetMs: number, logs: string[], errors: string[], options: any = {}) {
+async function fetchAndSaveExhibition(base44: any, raceDate: string, timeBudgetMs: number, logs: string[], errors: string[], options: any = {}, warnings: string[] = []) {
   const sr = base44.asServiceRole.entities;
   const startTime = Date.now();
 
@@ -535,7 +568,7 @@ async function fetchAndSaveExhibition(base44: any, raceDate: string, timeBudgetM
 
   for (const race of races) {
     if (Date.now() - startTime > timeBudgetMs) {
-      errors.push('展示取得の時間枠に達したため、残りのレースは次回に再取得します');
+      warnings.push('展示取得の時間枠に達したため、残りのレースは次回に再取得します');
       break;
     }
     if (race.status === 'finished' || race.status === 'cancelled') continue;
@@ -597,19 +630,20 @@ async function fetchAndSaveExhibition(base44: any, raceDate: string, timeBudgetM
       noteProviderResult(access.map, 'BOATCAST', {http_status: 200});
     }
     if (!acquired.ok) {
-      // 取得失敗・未公開・アクセス拒否を区別して記録する。
+      // 取得失敗・未公開・アクセス拒否を区別して記録する。代替取得先が停止中で
+      // 公式がまだ公開していない場合は「未公開」であり、アクセス拒否とは別物。
       const status = Number(acquired.http_status) || officialStatus;
+      const backupBlocked = /BACKUP_BLOCKED/.test(String(acquired.reason || ''));
       const outcome = status === 401 || status === 403 ? 'BLOCKED'
-        : status === 404 || /NOT_PUBLISHED|UNPUBLISHED/.test(String(acquired.reason || '')) ? 'NOT_PUBLISHED'
-          : /TIME_BUDGET/.test(String(acquired.reason || '')) ? 'DEFERRED'
-            : /BLOCKED/.test(String(acquired.reason || '')) ? 'BLOCKED' : 'FAILED';
+        : status === 404 || backupBlocked || /NOT_PUBLISHED|UNPUBLISHED/.test(String(acquired.reason || '')) ? 'NOT_PUBLISHED'
+          : /TIME_BUDGET/.test(String(acquired.reason || '')) ? 'DEFERRED' : 'FAILED';
       if (outcome === 'BLOCKED') outcomeCounts.blocked++;
       else if (outcome === 'NOT_PUBLISHED') outcomeCounts.not_published++;
       else if (outcome !== 'DEFERRED') outcomeCounts.failed++;
       const label = outcome === 'BLOCKED' ? 'は取得先がアクセスを拒否（クールダウン中は再試行しません）'
-        : outcome === 'NOT_PUBLISHED' ? 'は未公開'
+        : outcome === 'NOT_PUBLISHED' ? (backupBlocked ? 'は未公開（代替取得先は停止中）' : 'は未公開')
           : outcome === 'DEFERRED' ? 'は取得枠不足で保留' : 'の取得に失敗';
-      errors.push(`${venueName} R${raceNumber}: 展示${label}（${acquired.reason}・次回再取得）`);
+      warnings.push(`${venueName} R${raceNumber}: 展示${label}（${acquired.reason}・次回再取得）`);
       continue;
     }
     const parsed = {data:acquired.data};
@@ -618,7 +652,7 @@ async function fetchAndSaveExhibition(base44: any, raceDate: string, timeBudgetM
     if (acquired.source.provider === 'BOATCAST') logs.push(`${venueName} R${raceNumber}: BOATCASTの標準展示を照合して取得`);
     if (!acquired.complete) {
       outcomeCounts.not_published++;
-      errors.push(`${venueName} R${raceNumber}: 展示が未公開または一部不足（取得済みの値を保持し次回再取得）`);
+      warnings.push(`${venueName} R${raceNumber}: 展示が未公開または一部不足（取得済みの値を保持し次回再取得）`);
     }
     const entryByBoat = new Map(entries.map((e: any) => [Number(e.boat_number), e]));
     const registration = (entry: any) => String(entry?.registration_number ?? entry?.register_number ?? '').trim();
@@ -748,7 +782,7 @@ async function fetchAndSaveExhibition(base44: any, raceDate: string, timeBudgetM
           sourceUrl:acquired.weather_evidence.source_url,budget:Math.min(startTime+timeBudgetMs,Date.now()+2500)});
         if (!weather.ok) logs.push(`${venueName} R${raceNumber}: 気象の保存は次回確認（${weather.reason}）`);
       } catch (e: any) {
-        errors.push(`${venueName} R${raceNumber}: 展示は保存済み・気象の保存を再試行（${e.message}）`);
+        warnings.push(`${venueName} R${raceNumber}: 展示は保存済み・気象の保存を再試行（${e.message}）`);
       }
     }
     // Recheck complete saved values even when the source has not changed.
@@ -832,16 +866,20 @@ async function updateAutoUpdateStatus(base44: any, today: string, tomorrow: stri
   try {
     // Persist the worker outcome directly. Counting full ledgers after an
     // 80-second collection can prevent the completion record itself being saved.
-    const status = result.failed === true ? 'error' : result.ok === false || result.partial === true || result.errors?.length > 0 ? 'partial' : 'success';
+    const status = result.failed === true || result.severity === 'CRITICAL' ? 'error'
+      : result.severity === 'PARTIAL' || result.partial === true ? 'partial' : 'success';
     const doc: any = {
       name: 'default',
       target_date: today,
       tomorrow_date: tomorrow,
       status,
+      severity: result.severity || null,
       last_updated: new Date().toISOString(),
       current_step: step,
       error_count: result.errors?.length || 0,
       errors: (result.errors || []).slice(0, 20),
+      warning_count: result.warnings?.length || 0,
+      warnings: (result.warnings || []).slice(0, 20),
       logs: (result.logs || []).slice(-50),
       job_summary: {phase:step,status,phases:result.phases || [],
         collection_quality:result.collection_quality || null,
@@ -859,13 +897,28 @@ async function updateAutoUpdateStatus(base44: any, today: string, tomorrow: stri
     });
     // Keep the established latest-default policy; never erase older status rows.
     // A failed read must not be treated as absence and create another default.
-    const existing = await sr.AutoUpdateStatus.filter({ name: 'default' }, '-last_updated', 1);
+    // 429は一時的な読取上限であり、ここで諦めると収集自体が成功していても
+    // 実行全体が失敗扱いになるため、短い間隔で再試行する。
+    // 429の待機は「Retry after 32s」のように数十秒になる。短い再試行では
+    // 収集が成功していても実行全体が失敗扱いになるため、待機時間を確保する。
+    const retryRateLimit = async (fn: () => Promise<any>) => {
+      const delays = [3000, 8000, 15000];
+      for (let attempt = 0; ; attempt++) {
+        try { return await fn(); } catch (e: any) {
+          const status = Number(e?.http_status ?? e?.response?.status ?? e?.status);
+          const rateLimited = status === 429 || /rate\s*limit|too many requests|429/i.test(String(e?.message || ''));
+          if (!rateLimited || attempt >= delays.length) throw e;
+          await sleep(delays[attempt]);
+        }
+      }
+    };
+    const existing = await retryRateLimit(() => sr.AutoUpdateStatus.filter({ name: 'default' }, '-last_updated', 1));
     if (!Array.isArray(existing) || existing.length>1 || (existing.length && !existing[0]?.id)) throw new Error('STATUS_READ_INVALID');
     let saved;
     if (existing?.[0]) {
-      saved = await sr.AutoUpdateStatus.update(existing[0].id, doc);
+      saved = await retryRateLimit(() => sr.AutoUpdateStatus.update(existing[0].id, doc));
     } else {
-      saved = await sr.AutoUpdateStatus.create(doc);
+      saved = await retryRateLimit(() => sr.AutoUpdateStatus.create(doc));
     }
     if (!saved?.id) throw new Error('STATUS_SAVE_UNCONFIRMED');
     return {saved:true};
@@ -933,7 +986,7 @@ async function precomputeLanePast10(base44: any, raceDate: string, timeBudgetMs:
 // メイン: Autoモード
 // =====================================================
 // Live V8 pricing only. Legacy prediction expansion is not part of this path.
-async function fetchLiveOdds(base44: any, raceDate: string, timeBudgetMs: number, logs: string[], errors: string[]) {
+async function fetchLiveOdds(base44: any, raceDate: string, timeBudgetMs: number, logs: string[], errors: string[], warnings: string[] = []) {
   const sr = base44.asServiceRole.entities, started = Date.now();
   const budget = started + Math.max(5000, Math.min(25000, Number(timeBudgetMs) || 20000));
   let lock: any = null;
@@ -958,7 +1011,7 @@ async function fetchLiveOdds(base44: any, raceDate: string, timeBudgetMs: number
       },
     });
     const messages = (result.errors || []).map((error: any) => `${error.race_key}: ${error.slot} オッズ ${error.reason}`);
-    for (const message of messages) errors.push(message);
+    for (const message of messages) warnings.push(message);
     logs.push(`V8: 締切前オッズ ${result.saved}R保存・再利用${result.reused}・未完${result.incomplete}（HTTP取得${result.http_requests}）`);
     // Per-race details live in V8ResearchDay; the shared status keeps the small
     // day/run totals rather than copying every race's state on every run.
@@ -970,7 +1023,7 @@ async function fetchLiveOdds(base44: any, raceDate: string, timeBudgetMs: number
   }
 }
 
-async function autoUpdate(base44: any, today: string, tomorrow: string, timeBudgetMs: number, logs: string[], errors: string[]) {
+async function autoUpdate(base44: any, today: string, tomorrow: string, timeBudgetMs: number, logs: string[], errors: string[], warnings: string[] = []) {
   const started = Date.now();
   const remaining = () => Math.max(0, timeBudgetMs - (Date.now() - started));
   const jstHour = parseInt(nowJSTTime().split(':')[0], 10), steps: string[] = [];
@@ -978,10 +1031,11 @@ async function autoUpdate(base44: any, today: string, tomorrow: string, timeBudg
   let collectionQuality: any = null;
   const runPhase = async (phase: string, work: () => Promise<any>, fallback: any) => {
     if (remaining() <= 0) return {...fallback, deferred:true};
-    const before = errors.length;
+    const before = errors.length + warnings.length;
     try {
       const result = await work();
-      phases.push({phase,status:errors.length > before || result?.partial === true || result?.deferred === true ? 'PARTIAL' : 'SUCCESS'});
+      const after = errors.length + warnings.length;
+      phases.push({phase,status:after > before || result?.partial === true || result?.deferred === true ? 'PARTIAL' : 'SUCCESS'});
       return result;
     } catch (e: any) {
       const status = Number(e?.http_status ?? e?.response?.status ?? e?.status);
@@ -1000,14 +1054,14 @@ async function autoUpdate(base44: any, today: string, tomorrow: string, timeBudg
     const schedule = await runPhase('live_deadlines', async () => {
       const result = await refreshOfficialDeadlines(base44,
         {date:today,deadlineMs:Date.now()+Math.min(8000,remaining())});
-      if (result.ok === false) errors.push(`公式の開催状況・締切の確認を完了できませんでした（${result.reason||'次回再取得'}）`);
+      if (result.ok === false) warnings.push(`公式の開催状況・締切の確認を完了できませんでした（${result.reason||'次回再取得'}）`);
       return result;
     }, {ok:false,updated:0,checked:0});
     steps.push(`live_deadlines: 締切${Number(schedule.deadline_updated||0)}R補正・中止/順延${Number(schedule.disruption_updated||0)}R反映`);
-    const exhibition = await runPhase('exhibition', () => fetchAndSaveExhibition(base44, today, Math.min(30000, remaining()), logs, errors, {liveOnly:true,deferForecasts:true}), {fetched:0,ready_keys:[]});
+    const exhibition = await runPhase('exhibition', () => fetchAndSaveExhibition(base44, today, Math.min(30000, remaining()), logs, errors, {liveOnly:true,deferForecasts:true}, warnings), {fetched:0,ready_keys:[]});
     steps.push(`exhibition: ${exhibition.failed ? '保留' : exhibition.fetched + 'R'}`);
     const odds = remaining() > 3000
-      ? await runPhase('live_odds', () => fetchLiveOdds(base44, today, Math.min(18000, remaining()), logs, errors), {saved:0,ready_keys:[]})
+      ? await runPhase('live_odds', () => fetchLiveOdds(base44, today, Math.min(18000, remaining()), logs, errors, warnings), {saved:0,ready_keys:[]})
       : {saved:0,ready_keys:[]};
     steps.push(`live_odds: ${odds.failed ? '保留' : odds.saved + 'R'}`);
     collectionQuality = odds.collection_quality || null;
@@ -1019,19 +1073,21 @@ async function autoUpdate(base44: any, today: string, tomorrow: string, timeBudg
 
   // Maintenance only uses time left after time-sensitive inputs.
   if (remaining() > 8000 && jstHour >= 8) {
-    const r = await runPhase('today_results', () => fetchAndSaveResults(base44, today, Math.min(15000, remaining()), logs, errors), {fetched:0});
+    const r = await runPhase('today_results', () => fetchAndSaveResults(base44, today, Math.min(15000, remaining()), logs, errors, warnings), {fetched:0});
     steps.push(`today_results: ${r.failed ? '保留' : r.fetched + 'R'}`);
   }
   if (remaining() > 8000) {
-    const r = await runPhase('today_card', () => fetchAndSaveRaceCards(base44, today, Math.min(20000, remaining()), logs, errors), {races:0,entries:0});
+    const r = await runPhase('today_card', () => fetchAndSaveRaceCards(base44, today, Math.min(20000, remaining()), logs, errors, warnings), {races:0,entries:0});
     steps.push(`today_card: ${r.failed ? '保留' : '+' + r.races + 'R/+' + r.entries + '艇'}`);
   }
   if (remaining() > 8000 && jstHour >= 16) {
-    const r = await runPhase('tomorrow_card', () => fetchAndSaveRaceCards(base44, tomorrow, remaining(), logs, errors), {races:0,entries:0});
+    const r = await runPhase('tomorrow_card', () => fetchAndSaveRaceCards(base44, tomorrow, remaining(), logs, errors, warnings), {races:0,entries:0});
     steps.push(`tomorrow_card: ${r.failed ? '保留' : '+' + r.races + 'R/+' + r.entries + '艇'}`);
   }
-  return {ok:errors.length===0,partial:errors.length>0 || remaining()<=0 || phases.some(row=>row.status==='PARTIAL'),
-    failed:phases.length>0 && phases.every(row=>row.status==='FAILED'),phases,steps,logs,errors,collection_quality:collectionQuality};
+  return {ok:errors.length===0 && warnings.length===0,
+    partial:errors.length>0 || warnings.length>0 || remaining()<=0 || phases.some(row=>row.status==='PARTIAL'),
+    critical:errors.length>0,failed:phases.length>0 && phases.every(row=>row.status==='FAILED'),
+    phases,steps,logs,errors,warnings,collection_quality:collectionQuality};
 }
 
 // =====================================================
@@ -1040,7 +1096,10 @@ async function autoUpdate(base44: any, today: string, tomorrow: string, timeBudg
 export default async function(req: Request) {
   // 失敗時にも「どこまで進んだか」を返せるよう、ログはハンドラの外側で保持する。
   const logs: string[] = [];
+  // errors=重大な障害(読取・保存の失敗など) / warnings=未公開・アクセス拒否・保留などの
+  // 取得ギャップ。取得ギャップだけで実行全体を失敗扱いにしない。
   const errors: string[] = [];
+  const warnings: string[] = [];
   let statusContext: any = null;
   try {
     const base44 = createClientFromRequest(req);
@@ -1065,13 +1124,13 @@ export default async function(req: Request) {
     let result;
     switch (step) {
       case 'today_card':
-        result = await fetchAndSaveRaceCards(base44, today, TIME_BUDGET, logs, errors);
+        result = await fetchAndSaveRaceCards(base44, today, TIME_BUDGET, logs, errors, warnings);
         break;
       case 'today_results':
-        result = await fetchAndSaveResults(base44, today, TIME_BUDGET, logs, errors);
+        result = await fetchAndSaveResults(base44, today, TIME_BUDGET, logs, errors, warnings);
         break;
       case 'tomorrow_card':
-        result = await fetchAndSaveRaceCards(base44, tomorrow, TIME_BUDGET, logs, errors);
+        result = await fetchAndSaveRaceCards(base44, tomorrow, TIME_BUDGET, logs, errors, warnings);
         break;
       case 'pre_predictions':
       case 'main_pre':
@@ -1083,18 +1142,18 @@ export default async function(req: Request) {
         logs.push('V8の事前・展示後予想を保存');
         break;
       case 'exhibition':
-        result = await fetchAndSaveExhibition(base44, today, TIME_BUDGET, logs, errors);
+        result = await fetchAndSaveExhibition(base44, today, TIME_BUDGET, logs, errors, {}, warnings);
         break;
       case 'odds_capture': {
         // Bounded input-only entry point. Every window is one scheduler cadence
         // wide, so the final capture always falls inside the last five minutes.
-        result = await fetchLiveOdds(base44, today, 20000, logs, errors);
+        result = await fetchLiveOdds(base44, today, 20000, logs, errors, warnings);
         result.ok = result.failed === 0 && result.incomplete === 0 && result.deferred === 0;
         break;
       }
       case 'odds_final': {
         const started = Date.now();
-        const odds = await fetchLiveOdds(base44, today, 25000, logs, errors);
+        const odds = await fetchLiveOdds(base44, today, 25000, logs, errors, warnings);
         const forecasts = await runV8LiveGeneration(base44, {generation_origin: 'DAILY_AUTO_UPDATE', deadlineMs: started + TIME_BUDGET});
         result = {odds_fetched: odds.saved, forecasts, ok: forecasts.ok, collection_quality:odds.collection_quality || null};
         break;
@@ -1111,7 +1170,7 @@ export default async function(req: Request) {
       default:
         // Each phase reports its own failure. Do not restart a partially saved
         // 80-second run; the next scheduled collection resumes missing inputs.
-        result = await autoUpdate(base44, today, tomorrow, TIME_BUDGET, logs, errors);
+        result = await autoUpdate(base44, today, tomorrow, TIME_BUDGET, logs, errors, warnings);
         break;
     }
 
@@ -1121,16 +1180,29 @@ export default async function(req: Request) {
       const message = typeof item === 'string' ? item : `${item?.phase || 'V8'}: ${item?.reason || item?.error || '処理未完了'}`;
       if (!errors.includes(message)) errors.push(message);
     }
-    if (result?.ok === false && errors.length === 0) errors.push(result.error || 'V8予想の一部が未完了です。');
+    if (result?.ok === false && errors.length === 0 && warnings.length === 0) {
+      errors.push(result.error || 'V8予想の一部が未完了です。');
+    }
 
-    // ステータス更新
-    const statusSave = await updateAutoUpdateStatus(base44, today, tomorrow, step, { ...result, errors, logs });
-    if (!statusSave.saved) errors.push('実行状況を保存できませんでした（保存済みの取得データは保持）');
+    // 未公開・アクセス拒否・保留などの取得ギャップは実行の失敗ではない。
+    // 重大な障害(読取・保存の失敗、実行状況の保存失敗、全フェーズ失敗)だけを
+    // 失敗として記録・通知し、取得ギャップでは収集を止めない。
+    const severity = errors.length ? 'CRITICAL' : warnings.length ? 'PARTIAL' : 'OK';
+    const statusSave = await updateAutoUpdateStatus(base44, today, tomorrow, step, {...result, errors, warnings, severity, logs});
+    if (!statusSave.saved) {
+      errors.push('実行状況を保存できませんでした（保存済みの取得データは保持）');
+      console.error('[AUTO_UPDATE_CRITICAL]', JSON.stringify({step,reason:'STATUS_SAVE_FAILED'}));
+    } else if (errors.length) {
+      console.error('[AUTO_UPDATE_CRITICAL]', JSON.stringify({step,errors:errors.slice(0,5)}));
+    }
+    const fatal = !statusSave.saved || result?.failed === true;
 
     return Response.json({
       ...result,
-      ok: statusSave.saved && result?.ok !== false && errors.length === 0,
-      partial: result?.partial === true || errors.length>0,
+      ok: !fatal && errors.length === 0 && warnings.length === 0,
+      partial: result?.partial === true || errors.length > 0 || warnings.length > 0,
+      severity: fatal ? 'CRITICAL' : severity,
+      critical: fatal || errors.length > 0,
       status_saved: statusSave.saved,
       step,
       today,
@@ -1138,7 +1210,8 @@ export default async function(req: Request) {
       jst_time: nowJSTTime(),
       logs,
       errors,
-    }, {status:statusSave.saved && result?.failed !== true ? 200 : 503});
+      warnings,
+    }, {status: fatal ? 503 : 200});
   } catch (error: any) {
     // 失敗時もログを返し、どのステップで止まったかを追えるようにする。
     const status = Number(error?.http_status ?? error?.response?.status ?? error?.status);

@@ -36,15 +36,18 @@ test('slot boundaries are explicit and cutoff leaves no LIVE slot', () => {
   assert.equal(currentOddsSlot(race({status:'finished'}),cutoff-9*60000).reason,'RACE_CLOSED');
 });
 
-test('every capture window is at least one scheduler cadence wide', () => {
+test('every capture window covers one cadence, and a guarantee needs twice that', () => {
   // A narrower window cannot be hit reliably by a five-minute schedule, which is
   // what made the old three-minute and one-minute windows mostly missing.
   assert.equal(SCHEDULE_CADENCE_MS,5*60000);
   for(const slot of ODDS_SLOTS) assert.ok(slot.open_ms-slot.close_ms>=SCHEDULE_CADENCE_MS,slot.name);
   const quality=collectionSlotCoverage({races:[race()],state:{races:{}},now:cutoff-20*60000});
-  assert.equal(quality.capture_guaranteed,true);
+  // A window exactly one cadence wide still loses a race when a run is delayed,
+  // skipped or slow, so capture is not reported as guaranteed.
+  assert.equal(quality.capture_guaranteed,false);
   assert.equal(quality.narrowest_window_seconds,300);
   assert.equal(quality.configured_cadence_seconds,300);
+  assert.equal(quality.guarantee_basis,'narrowest_window_seconds >= 2 x configured_cadence_seconds');
 });
 
 test('normal field needs all120 valid odds; known scratch needs60', () => {
