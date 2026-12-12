@@ -136,8 +136,10 @@ function TheoryComparison({rows=[],admin,displayOdds,race,now,oddsBlocked}) {
 
 export default function V8RaceJourney({race,onForecastSnapshots}) {
   const {user}=useAuth(), admin=user?.role==='admin', now=useClock();
-  const {data,loading,error,refresh}=useV8Dashboard({mode:'race',race_id:race?.id},!!race?.id);
   const [tab,setTab]=useState('JOURNEY'),[baseMode,setBaseMode]=useState('AUTO');
+  // 比較・現地予想のタブを開いた時だけ補助データを読む(通常の再読込では読まない)。
+  const optionalTab=tab==='THEORIES'?'theories':tab==='EXTERNAL'?'external':null;
+  const {data,loading,error,refresh}=useV8Dashboard({mode:'race',race_id:race?.id,...(optionalTab?{tabs:optionalTab}:{})},!!race?.id);
   const finalTicketsRef=useRef(null),[showTickets,setShowTickets]=useState(false);
   useEffect(()=>{setTab('JOURNEY');setBaseMode('AUTO');setShowTickets(false);},[race?.id]);
   useEffect(()=>{
@@ -155,8 +157,11 @@ export default function V8RaceJourney({race,onForecastSnapshots}) {
   useEffect(()=>{onForecastSnapshots?.({race_id:race?.id,baseline,final});},[onForecastSnapshots,race?.id,baseline,final]);
   const currentRace=(data?.races || []).find(row=>row.id===race?.id || (row.race_key && row.race_key===race?.race_key)) || race;
   const ambiguous=(data?.ambiguous_race_keys || []).includes(currentRace?.race_key);
-  const oddsBlocked=!!error||!data||data.complete===false||ambiguous;
-  const finalEmpty=exhibitionForecastEmptyState({race:currentRace,now,unavailable:oddsBlocked});
+  // 照合・比較・オッズが欠けても保存済み予想は表示する。
+  // 予想そのものを読み取れない時だけ「確認待ち」として保留する。
+  const readFailed=!!error&&!data;
+  const oddsBlocked=!data||ambiguous;
+  const finalEmpty=exhibitionForecastEmptyState({race:currentRace,now,unavailable:!data});
   const settlementMap=useMemo(()=>studySettlementIndex([...(data?.verifications || []),...(data?.replay_verifications || [])]),[data?.verifications,data?.replay_verifications]);
   const finalSettlement=settlementMap.get(final?.id), baselineSettlement=settlementMap.get(baseline?.id);
   const finalPlan=finalSelectionView(final), finalDecision=finalSelectionDecision(final,currentRace,now,{blocked:oddsBlocked});
@@ -173,7 +178,7 @@ export default function V8RaceJourney({race,onForecastSnapshots}) {
     </header>
     <div className="flex overflow-x-auto border-b border-slate-100 px-3 sm:px-5" role="tablist" aria-label="予想の比較内容">{[['JOURNEY','出目・結果検証'],['THEORIES','ロジック別'],['EXTERNAL','現地予想屋']].map(([key,label])=><button type="button" role="tab" aria-selected={tab===key} key={key} onClick={()=>setTab(key)} className={`shrink-0 border-b-2 px-3 py-3 text-sm font-bold transition sm:px-4 ${tab===key?'border-sky-600 text-sky-800':'border-transparent text-slate-500 hover:text-slate-800'}`}>{label}</button>)}</div>
     <div className="space-y-4 p-3 sm:p-5">
-      {error&&<p role="alert" className="rounded-lg border border-rose-200 bg-rose-50 p-3 text-sm leading-6 text-rose-800">{error}</p>}
+      {error&&<p role="alert" className="rounded-lg border border-rose-200 bg-rose-50 p-3 text-sm leading-6 text-rose-800">{error}{readFailed&&<span className="mt-1 block text-xs text-rose-700">自動で再取得しています。保存済みの予想は取得でき次第表示します。</span>}</p>}
       {!!data?.errors?.length&&<p role="status" className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-xs text-amber-900">一部の記録を確認できていません。取得済みの記録のみを表示しています。</p>}
       {loading&&!data&&!error?<div role="status" className="grid animate-pulse gap-4 sm:grid-cols-2"><div className="h-64 rounded-xl bg-slate-100"/><div className="h-64 rounded-xl bg-slate-100"/><span className="sr-only">保存済み予想を読み込み中</span></div>:tab==='EXTERNAL'?<V8ExternalPanel race={race} rows={data?.external || []} admin={admin} onSaved={refresh}/>:tab==='THEORIES'?<TheoryComparison rows={data?.theories || []} admin={admin} displayOdds={data?.display_odds} race={currentRace} now={now} oddsBlocked={oddsBlocked}/>:<>
         {(isReplay(baseline)||isReplay(final))&&<div className="rounded-xl border border-violet-200 bg-violet-50 px-4 py-3 text-xs leading-6 text-violet-800"><strong>事後検証の記録を含みます。</strong> 締切後に取得・再計算した分も、予想と結果の比較に使います。保存時刻を残し、締切前に出した予想の成績と分けて集計します。</div>}

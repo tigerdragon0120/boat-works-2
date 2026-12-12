@@ -150,11 +150,27 @@ export default async function(req:Request):Promise<Response>{
       races=await readEntity('Race',raceQuery,{budget,maxPages:16});
     }
     phase='READ_RECORDS';
+    // 表示に必須なのはレースと予想だけ。照合・比較・外部予想は補助データとして
+    // 個別に読み、失敗しても保存済み予想の表示を止めない(一部欠けは unavailable で返す)。
+    const unavailable:string[]=[];
+    const readOptional=async(name:string,filter:any,options:any)=>{
+      try{return await readEntity(name,filter,options);}
+      catch{unavailable.push(name);return [];}
+    };
+    // 締切前のレースには照合記録が存在しないため、読まずに「照合待ち」として扱う。
+    const raceDeadline=races.length===1?utcMs(races[0].deadline):null;
+    const settlementDue=races.length===1&&(races[0].status==='finished'||races[0].status==='cancelled'||(raceDeadline!=null&&now>=raceDeadline-60000));
+    // 比較・現地予想のタブは開いた時だけ読む(毎回の再読込を減らす)。
+    const wantTheories=admin&&mode==='race'&&body.tabs==='theories';
+    const wantExternal=admin&&mode!=='day'&&(mode!=='race'||body.tabs==='external');
     const [raw,externalRaw,verificationRaw,theories,displayOdds]=await Promise.all([
-      readEntity('V8RaceForecast',query,{budget,maxPages:90}),
-      admin&&mode!=='day'?readEntity('V8ExternalPrediction',query,{budget,maxPages:30}):Promise.resolve([]),
-      readEntity('V8ForecastVerification',{...query,...(!admin?{source_kind:{$in:['FORECAST','REPLAY']}}:{})},{budget,maxPages:90}),
-      admin&&mode==='race'?readEntity('V8TheoryTrial',query,{budget,maxPages:6}):Promise.resolve([]),
+      readEntity('V8RaceForecast',query,{budget,maxPages:mode==='race'?6:90}),
+      wantExternal?(mode==='race'?readOptional('V8ExternalPrediction',query,{budget:Math.min(budget,Date.now()+8000),maxPages:30}):readEntity('V8ExternalPrediction',query,{budget,maxPages:30})):Promise.resolve([]),
+      // 集計を出す画面(検証・当日)は欠けたまま集計しない。レース詳細だけ補助扱いにする。
+      mode!=='race'?readEntity('V8ForecastVerification',{...query,...(!admin?{source_kind:{$in:['FORECAST','REPLAY']}}:{})},{budget,maxPages:90})
+        :!settlementDue?Promise.resolve([])
+        :readOptional('V8ForecastVerification',{...query,...(!admin?{source_kind:{$in:['FORECAST','REPLAY']}}:{})},{budget:Math.min(budget,Date.now()+12000),maxPages:6}),
+      wantTheories?readOptional('V8TheoryTrial',query,{budget:Math.min(budget,Date.now()+8000),maxPages:6}):Promise.resolve([]),
       // Optional display data travels with the existing race request. It does not
       // create another paid function invocation or make forecast reads depend on odds.
       mode==='race'&&races.length===1
@@ -231,7 +247,9 @@ export default async function(req:Request):Promise<Response>{
         day_before_count:latest.filter(f=>f.stage==='DAY_BEFORE').length,pre_count:latest.filter(f=>f.stage==='PRE').length,final_count:finals.size,
         active_buy_count:[...finals.values()].filter(f=>currentDecision(f,racesById.get(f.race_id),now)==='BUY').length,
         ambiguous_race_keys:ambiguousRaceKeys.length,ambiguous_forecast_keys:canonical.conflicts.length+replayCanonical.conflicts.length,ambiguous_verification_keys:[...verificationGroups.values()].filter(g=>g.length!==1).length},
-      errors:canonical.conflicts.length||replayCanonical.conflicts.length?['予想キーの重複がある記録を保留しました']:[],
+      unavailable,
+      errors:[...(canonical.conflicts.length||replayCanonical.conflicts.length?['予想キーの重複がある記録を保留しました']:[]),
+        ...(unavailable.length?['一部の照合・比較データを読み取れませんでした。保存済みの予想を表示しています。']:[])],
       policies:{buy_evaluation:'FIRST_PUBLISHED_BUY_PER_RACE',forecast_evaluation:'LATEST_STAGE_BEFORE_DEADLINE',replay_evaluation:'POST_DEADLINE_RECONSTRUCTION_SEPARATE_COHORT',all_races_research:true,stake_per_ticket:100,research_only:true,external_automatic_collection:'NOT_CONNECTED',weather_forecast:'NOT_CONNECTED',tide:'NOT_CONNECTED'}
     };
     phase='SERIALIZE_RESPONSE';

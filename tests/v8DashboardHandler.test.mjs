@@ -39,7 +39,7 @@ function providerProjection(row,fields){
   return visit(row,'');
 }
 
-async function exercise(t,{body={mode:'race',race_id:race.id},raceRows=[race],forecasts=[forecast()],verifications=[],external=[],results=[],odds=[],oddsReadError=null,failRaceCursor=false,failEntityCursor=null,raceReadErrors=[],raceLookupError=null,mockReadTimers=false,admin=false,repositoryOverrides={},projectFields=false}={}){
+async function exercise(t,{body={mode:'race',race_id:race.id},raceRows=[race],forecasts=[forecast()],verifications=[],external=[],results=[],odds=[],oddsReadError=null,failRaceCursor=false,failEntityCursor=null,failEntities=[],raceReadErrors=[],raceLookupError=null,mockReadTimers=false,admin=false,repositoryOverrides={},projectFields=false}={}){
   t.mock.timers.enable({apis:mockReadTimers?['Date','setTimeout']:['Date'],now:NOW});
   t.mock.method(console,'error',()=>{});
   t.mock.method(console,'info',()=>{});
@@ -53,6 +53,7 @@ async function exercise(t,{body={mode:'race',race_id:race.id},raceRows=[race],fo
         calls.push({entity:name,query:structuredClone(query),options:structuredClone(options)});
         assert.equal(typeof options,'object');
         if(name==='OddsSnapshot'&&oddsReadError)throw oddsReadError;
+        if(failEntities.includes(name))throw new Error('incomplete projected ledger');
         if(name==='Race'&&raceReadErrors.length)throw raceReadErrors.shift();
         if(name==='Race'&&options.cursor&&failRaceCursor)throw new Error('read failed on second page');
         if(name===failEntityCursor&&options.cursor)throw new Error('incomplete projected ledger');
@@ -408,4 +409,22 @@ test('race API exposes saved V9 quote separately if odds read fails',async t=>{
   assert.equal(out.body.saved_display_odds.status,'AVAILABLE');
   assert.equal(out.body.saved_display_odds.snapshot.id,'saved-odds');
   assert.deepEqual(out.body.saved_display_odds.snapshot.odds_map,{'1-2-3':10});
+});
+
+test('締切前のレース詳細は照合記録を読まず、保存済み予想だけを返す',async t=>{
+  const out=await exercise(t,{forecasts:[forecast('PRE'),forecast('FINAL')]});
+  assert.equal(out.response.status,200);
+  assert.equal(out.body.forecasts.length,2);
+  assert.equal(out.calls.some(call=>call.entity==='V8ForecastVerification'),false);
+  assert.deepEqual(out.body.unavailable,[]);
+});
+
+test('照合記録が読めなくても保存済み予想を表示する',async t=>{
+  const finished={...race,status:'finished'};
+  const out=await exercise(t,{raceRows:[finished],forecasts:[forecast('PRE'),forecast('FINAL')],failEntities:['V8ForecastVerification']});
+  assert.equal(out.response.status,200);
+  assert.equal(out.body.ok,true);
+  assert.equal(out.body.forecasts.length,2);
+  assert.deepEqual(out.body.unavailable,['V8ForecastVerification']);
+  assert.equal(out.body.errors.length,1);
 });

@@ -3,7 +3,7 @@ import {useCreditSavingRead} from '@/hooks/useCreditSavingRead';
 import {base44} from '@/api/base44Client';
 import {isReplay} from './v8StudyView';
 import {dashboardPollInterval} from './v8Polling';
-import {formatDashboardReadError} from './v8ReadErrors';
+import {dashboardReadErrorState,formatDashboardReadError} from './v8ReadErrors';
 import {preferredV8ForecastRows} from '../../../base44/shared/v8ForecastPreference.js';
 
 export const STAGES = {DAY_BEFORE:'前日', PRE:'当日・展示前', FINAL:'展示後'};
@@ -98,15 +98,23 @@ export function displayForecastStatus(forecast, now=Date.now(), race=null, {ambi
   if (forecast.stage!=='FINAL') return {key:'PRE',label:'事前保存・展示待ち',tone:'sky'};
   return {key:'READY',label:'買い目・保存済み',tone:'emerald'};
 }
+// 一時的な読取失敗は利用者の再読込を待たずに自動で取り直す。
+// 権限・条件の誤り(再試行不可)だけを即座に返す。
+const READ_RETRY_DELAYS=[2000,5000];
 export async function readV8Dashboard(parameters) {
-  try {
-    const response=await base44.functions.invoke('v8ReadDashboard',parameters);
-    const data=response?.data;
-    if (!data || data.ok!==true || data.complete===false) throw new Error(data?.message || '必要な記録をすべて取得できませんでした。時間を置いて再読込してください。');
-    return data;
-  } catch (error) {
-    if(error?.response?.data?.diagnostic) console.warn('[V8 dashboard read]',JSON.stringify(error.response.data.diagnostic));
-    throw error;
+  const startedAt=Date.now();
+  for(let attempt=0;;attempt++){
+    try {
+      const response=await base44.functions.invoke('v8ReadDashboard',parameters);
+      const data=response?.data;
+      if (!data || data.ok!==true || data.complete===false) throw new Error(data?.message || '必要な記録をすべて取得できませんでした。時間を置いて再読込してください。');
+      return data;
+    } catch (error) {
+      if(error?.response?.data?.diagnostic) console.warn('[V8 dashboard read]',JSON.stringify(error.response.data.diagnostic));
+      const retryable=dashboardReadErrorState(error).retryable;
+      if(!retryable || attempt>=READ_RETRY_DELAYS.length || Date.now()-startedAt>40000) throw error;
+      await new Promise(resolve=>setTimeout(resolve,READ_RETRY_DELAYS[attempt]));
+    }
   }
 }
 export function useV8Dashboard(parameters, enabled=true) {
