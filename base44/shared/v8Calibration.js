@@ -28,7 +28,10 @@ let cache=null;
 export async function loadLearningInputs(sr,{asOf=null,stage=null,modelRevision=TRIFECTA_PROBABILITY_REVISION}={}){
   const at=boundaryIso(asOf),now=Date.now();
   if(!at)return {placementProfile:null,calibration:null,calibrationCheck:{ok:false,reasons:['AS_OF_UNKNOWN']}};
-  if(!cache||cache.sr!==sr||cache.modelRevision!==modelRevision||cache.shadowStage!==stage||now-cache.loaded>60000){
+  if(!cache||cache.sr!==sr)cache={sr,stages:new Map()};
+  const cacheKey=modelRevision+':'+stage;
+  let candidatesCache=cache.stages.get(cacheKey);
+  if(!candidatesCache||now-candidatesCache.loaded>60000){
     const [p,c]=await Promise.all([
       sr.EngineCalibration.filter({engine:PLACEMENT_PROFILE_ENGINE},{sort:'-computed_at',limit:30}),
       sr.EngineCalibration.filter({engine:CALIBRATION_MODEL_ID,model_revision:modelRevision,feature_revision:PROBABILITY_FEATURE_REVISION,status:'VALIDATED'},{sort:'-computed_at',limit:60}),
@@ -39,20 +42,21 @@ export async function loadLearningInputs(sr,{asOf=null,stage=null,modelRevision=
       const shadow=await sr.EngineCalibration.filter({engine:CALIBRATION_MODEL_ID,model_revision:modelRevision,feature_revision:PROBABILITY_FEATURE_REVISION,status:'INSUFFICIENT_DATA',stage},{sort:'-computed_at',limit:8}).catch(()=>[]);
       shadowCandidates=list(shadow);
     }
-    cache={sr,modelRevision,shadowStage:stage,loaded:now,profiles:list(p),calibrations,shadowCandidates};
+    candidatesCache={loaded:now,profiles:list(p),calibrations,shadowCandidates};
+    cache.stages.set(cacheKey,candidatesCache);
   }
   // Cache candidates, not the as-of selection, to exclude future records on every call.
-  const profileRecord=cache.profiles.filter(row=>row.stage===stage&&row.profile).find(row=>{
+  const profileRecord=candidatesCache.profiles.filter(row=>row.stage===stage&&row.profile).find(row=>{
     const stored=boundaryIso(row.created_date??row.available_at);
     return stored&&time(stored)<=time(at)&&validatePlacementProfile(row.profile,{asOf:at,stage}).ok;
   });
-  const candidates=cache.calibrations.filter(row=>row.stage===stage&&row.model_revision===modelRevision
+  const candidates=candidatesCache.calibrations.filter(row=>row.stage===stage&&row.model_revision===modelRevision
     &&time(boundaryIso(row.created_date??row.available_at))!==null
     &&time(boundaryIso(row.created_date??row.available_at))<=time(at)
     &&time(row.available_at)!==null&&time(row.available_at)<=time(at));
   const calibration=candidates.find(row=>validateJointCalibration(row,{asOf:at,stage,modelRevision}).ok)
     ||candidates[0]||null;
-  const shadowCandidate=!calibration?cache.shadowCandidates?.find(r=>r.stage===stage&&r.status==='INSUFFICIENT_DATA'
+  const shadowCandidate=!calibration?candidatesCache.shadowCandidates?.find(r=>r.stage===stage&&r.status==='INSUFFICIENT_DATA'
     &&r.reasons?.length===1&&r.reasons[0]==='OBSERVED_DAYS_BELOW_MINIMUM'&&r.parameter
     &&time(boundaryIso(r.created_date))!==null&&time(boundaryIso(r.created_date))<=time(at)
     &&time(r.available_at)!==null&&time(r.available_at)<=time(at))||null:null;

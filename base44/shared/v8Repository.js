@@ -32,10 +32,11 @@ const retryAfterMs=error=>{
   const at=Date.parse(value);
   return Number.isFinite(at)?Math.max(0,at-Date.now()):null;
 };
-// 索引の規則: 大きな台帳(V8RaceForecast: 1件約500KB・3万件超)は race_date /
-// race_id / forecast_key / id でのみ絞り込む。race_key 単独の条件は索引が無く
-// 全件走査になって読取がタイムアウトする(実測20秒)。race_key を使う場合は
-// 必ず race_date か race_id を併記する。
+// Archive query contract: exact race_date partitions for discovery; get(id)
+// for the chosen immutable body. Physical DB index definitions are not exposed
+// by the entity schema, so never infer index existence from a field's name.
+// A 204-ID $in query took 12.2s versus 0.2s for an exact-date projection.
+// Public day/capture paths use the rebuildable V8ForecastReadModel instead.
 export async function readV8Rows(entity,query,{budget=Date.now()+25000,maxPages=40,sort='-created_date',fields}={}) {
   // Match the deployed cursor contract used by existing successful collectors.
   // Arrays and incomplete pages are never interpreted as a complete ledger.
@@ -80,7 +81,8 @@ export async function readV8Rows(entity,query,{budget=Date.now()+25000,maxPages=
     if(lastHttpStatus!=null)error.http_status=lastHttpStatus;
     // A caller may defer an individual race after a confirmed transport failure.
     // Never carry an earlier recovered transport error into malformed page data.
-    error.retryable_read=lastTransient&&['page_read_failed_or_timed_out','retry_budget_exhausted'].includes(failure);
+    error.retryable_read=(lastTransient&&['page_read_failed_or_timed_out','retry_budget_exhausted'].includes(failure))||retryBudgetExhausted;
+    error.read_failure_code=failure;
     throw error;
   }
   return page.rows;

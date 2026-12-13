@@ -6,6 +6,7 @@ import {utcMs} from '../../shared/v7FeatureObservation.js';
 import {SETTLEMENT_REVISION} from '../../shared/v8Settlement.js';
 import {selectDisplayOddsSnapshot} from '../../shared/v8DisplayOdds.js';
 import {buildV9HistoricalRows} from '../../shared/v9HistoricalResearch.js';
+import {readForecastReferences,readForecastBody} from '../../shared/v8ForecastReadStore.js';
 
 const compactRace=(r:any)=>({id:r.id,race_key:r.race_key,race_date:r.race_date,venue_code:r.venue_code,venue_name:r.venue_name||r.venue,race_number:r.race_number,deadline:r.deadline,status:r.status,exhibition_ready:r.exhibition_ready,is_womens:r.is_womens,series_name:r.series_name});
 // Verification consumes an index of immutable predictions, not the boat/source
@@ -139,7 +140,7 @@ export default async function(req:Request):Promise<Response>{
       if(typeof race.race_key!=='string'||!race.race_key)return Response.json({ok:false,error:'RACE_IDENTITY_UNVERIFIED'},{status:409});
       // A single ID lookup cannot establish uniqueness of the logical race.
       // Read the whole key group so race/day views apply the same ambiguity guard.
-      races=await readEntity('Race',{race_key:race.race_key},{budget,maxPages:16});
+      races=await readEntity('Race',{race_date:race.race_date,race_key:race.race_key},{budget,maxPages:16});
       if(!races.some(r=>r.id===race.id&&r.race_key===race.race_key))return Response.json({ok:false,error:'RACE_IDENTITY_CHANGED'},{status:409});
       dates=[race.race_date];query={race_id:race.id};
     }else{
@@ -175,7 +176,9 @@ export default async function(req:Request):Promise<Response>{
     const wantExternal=admin&&mode!=='day'&&(mode!=='race'||body.tabs==='external');
     const indexOnly=mode!=='verification';
     const [raw,externalRaw,verificationRaw,theories,displayOdds]=await Promise.all([
-      readEntity('V8RaceForecast',query,{budget,maxPages:mode==='race'?6:24,...(indexOnly?{fields:forecastIndexFields}:{})}),
+      indexOnly?readForecastReferences(sr,dates,{budget})
+        .then(rows=>mode==='race'?rows.filter(row=>row.race_id===body.race_id):rows)
+        :readEntity('V8RaceForecast',query,{budget,maxPages:24}),
       wantExternal?(mode==='race'?readOptional('V8ExternalPrediction',query,{budget:Math.min(budget,Date.now()+8000),maxPages:30}):readEntity('V8ExternalPrediction',query,{budget,maxPages:30})):Promise.resolve([]),
       // 集計を出す画面(検証・当日)は欠けたまま集計しない。レース詳細だけ補助扱いにする。
       mode!=='race'?readEntity('V8ForecastVerification',{...query,...(!admin?{source_kind:{$in:['FORECAST','REPLAY']}}:{})},{budget,maxPages:90})
@@ -215,13 +218,15 @@ export default async function(req:Request):Promise<Response>{
     selectedCounts.forecasts=selected.size;selectedCounts.replay_forecasts=replaySelected.size;selectedCounts.buy_forecasts=buys.length;
     // 選ばれた行だけを本体で読む(レース詳細は全項目、当日一覧は表示に必要な項目)。
     const bodies=new Map<string,any>();
-    if(indexOnly){
+    if(mode==='race'){
       phase='HYDRATE_FORECASTS';
-      const pricedIds=mode==='race'?canonical.rows.filter(f=>f.stage==='FINAL'&&f.final_selection?.price_checked===true&&f.final_selection?.odds_snapshot_id).map(f=>f.id):[];
-      const bodyIds=[...new Set<string>([...selected.keys(),...replaySelected.keys(),...buys.map(b=>b.id),...pricedIds])];
-      if(bodyIds.length){
-        const hydrated=await readEntity('V8RaceForecast',{id:{$in:bodyIds}},
-          {budget:Math.min(budget,Date.now()+12000),maxPages:mode==='race'?4:10,...(mode==='race'?{}:{fields:dayForecastFields})});
+      // The day board already has its small display payload. Race detail reads
+      // only selected immutable documents, each by primary ID (four at a time).
+      // Price-only historical candidates need no full body: the reference keeps
+      // their saved odds, source ID and original timestamps.
+      const bodyIds=[...new Set<string>([...selected.keys(),...replaySelected.keys(),...buys.map(b=>b.id)])];
+      for(let i=0;i<bodyIds.length;i+=4){
+        const hydrated=await Promise.all(bodyIds.slice(i,i+4).map(id=>readForecastBody(sr,byId.get(id))));
         for(const row of hydrated)bodies.set(row.id,row);
       }
       selectedCounts.hydrated_forecasts=bodies.size;

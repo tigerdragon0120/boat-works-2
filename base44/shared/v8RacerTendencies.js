@@ -182,11 +182,13 @@ export function buildRacerFrameTendencies({rows = [], asOf, status = 'READY'} = 
   return {profiles, summary};
 }
 
-export async function loadRacerFrameTendencies(sr, {asOf = new Date().toISOString(), budget = Date.now() + 25000} = {}) {
+export async function loadRacerFrameTendencies(sr, {asOf = new Date().toISOString(), budget = Date.now() + 25000, registrationNumbers = null} = {}) {
   const window = frameWindow(asOf), entity = sr?.V8PatternEvidence;
   const unavailable = status => buildRacerFrameTendencies({asOf, rows: [], status});
   if (!window || !entity?.filter) return unavailable('UNAVAILABLE');
-  const key = window.window_start + ':' + window.window_end;
+  const registrations=registrationNumbers==null?null:[...new Set(registrationNumbers.filter(value=>typeof value==='string'&&/^\d{4}$/.test(value)))].sort();
+  if(registrations&&!registrations.length)return unavailable('NO_DATA');
+  const key = window.window_start + ':' + window.window_end + ':' + (registrations?.join(',')||'ALL');
   const cached = readerCache.get(entity);
   let rows;
   if (cached?.key === key && cached.until > Date.now() && cached.read_at <= utcMs(asOf)) rows = cached.rows;
@@ -194,7 +196,8 @@ export async function loadRacerFrameTendencies(sr, {asOf = new Date().toISOStrin
     try {
       // 30 days across all 24 venues has at most 8,640 standard races. Pagination
       // must complete; a truncated ledger is never presented as a full sample.
-      rows = await readV8Rows(entity, {race_date: {$gte: window.window_start, $lte: window.window_end}},
+      rows = await readV8Rows(entity, {race_date: {$gte: window.window_start, $lte: window.window_end},
+        ...(registrations?{'boat_results.registration_number':{$in:registrations}}:{})},
         {budget, maxPages: 60, sort: '-race_date',fields:FRAME_FIELDS}).then(rows=>rows.map(frameReadRow));
       readerCache.set(entity, {key, rows, read_at: utcMs(asOf), until: Date.now() + 15 * 60000});
     } catch {

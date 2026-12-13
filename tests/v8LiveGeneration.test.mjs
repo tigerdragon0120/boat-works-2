@@ -12,11 +12,12 @@ import {makeVenueProfileRecord} from '../base44/shared/v8VenueStore.js';
 import {emptyFrameTendencies} from '../base44/shared/v8RacerTendencies.js';
 import {liveResponseStatus,LIVE_STATUS_NAME} from '../base44/shared/v8LiveStatus.js';
 import {buildCommittedExhibitionKey} from '../base44/shared/exhibitionInputKey.js';
+import {prepareForecastReferences,forecastCoverage} from '../base44/shared/v8ForecastOperations.js';
 
 const generateEntry=stripTypeScriptTypes(fs.readFileSync(new URL('../base44/functions/v8GenerateLiveForecasts/entry.ts',import.meta.url),'utf8')
   .replace(/^import .*;\r?\n/gm,'')).replace('export default async function','return async function');
-const generateHandler=client=>new Function('createClientFromRequest','runV8LiveGeneration','liveResponseStatus',generateEntry)(
-  ()=>({...client,auth:{me:async()=>({role:'admin'})}}),runV8LiveGeneration,liveResponseStatus);
+const generateHandler=client=>new Function('createClientFromRequest','runV8LiveGeneration','liveResponseStatus','prepareForecastReferences','forecastCoverage',generateEntry)(
+  ()=>({...client,auth:{me:async()=>({role:'admin'})}}),runV8LiveGeneration,liveResponseStatus,prepareForecastReferences,forecastCoverage);
 
 const NOW=Date.parse('2026-11-22T03:00:00Z');
 const SOURCE='2026-11-22T02:00:00Z';
@@ -48,7 +49,7 @@ const projected=(value,fields,prefix='')=>{
 function setup(t,{races=[],entries=[],forecasts=[],results=[],venues=null,suji=null,committed=true,before=()=>{}}={}){
   t.mock.timers.enable({apis:['Date'],now:NOW});
   t.mock.method(console,'info',()=>{});
-  const tables={Race:structuredClone(races),RaceEntry:structuredClone(entries),V8RaceForecast:structuredClone(forecasts),
+  const tables={Race:structuredClone(races),RaceEntry:structuredClone(entries),V8RaceForecast:structuredClone(forecasts),V8ForecastReadModel:[],
     RaceResult:structuredClone(results),ProcessLock:[],RacerStatsSync:[],PredictionV7:[],OddsSnapshot:[],
     V7WeatherObservation:[],V7StageClaim:[],V7GenerationTrace:[],OnlineFetchLog:[],AutoUpdateStatus:[]};
   // Default complete exhibition fixtures represent the collector's committed
@@ -68,6 +69,8 @@ function setup(t,{races=[],entries=[],forecasts=[],results=[],venues=null,suji=n
         return {items:structuredClone(options.fields?page.map(row=>projected(row,options.fields)):page),has_more:more,next_cursor:more?String(offset+options.limit):null};
       }
       return structuredClone(found.slice(0,limit||found.length));},
+    async count(query={}){touch(name,'count',[query]);return rows.filter(row=>match(row,query)).length;},
+    async aggregate({query={},groupBy}){touch(name,'aggregate',[query]);const groups=new Map();for(const row of rows.filter(row=>match(row,query)))groups.set(row[groupBy],(groups.get(row[groupBy])||0)+1);return {rows:[...groups].map(([key,count])=>({[groupBy]:key,count})),truncated:false};},
     async get(id){touch(name,'get',[id]);return structuredClone(rows.find(row=>row.id===id)||null);},
     async create(doc){touch(name,'create',[doc]);const row={...structuredClone(doc),id:`${name}-${++serial}`,created_date:new Date().toISOString()};rows.push(row);return structuredClone(row);},
     async bulkCreate(docs){touch(name,'bulkCreate',[docs]);for(const doc of docs)rows.push({...structuredClone(doc),id:`${name}-${++serial}`,created_date:new Date().toISOString()});return [];},
@@ -307,10 +310,11 @@ test('capture scopes its lightweight full-cursor index to actionable races and h
   const reads=state.calls.filter(call=>call.name==='V8RaceForecast'&&call.method==='filter'&&typeof call.args[1]==='object');
   const index=reads.filter(call=>call.args[1].fields),detail=reads.filter(call=>!call.args[1].fields);
   assert.equal(index.length,2);assert.equal(index[1].args[1].cursor,'200');
-  assert.ok(index.every(call=>JSON.stringify(call.args[0])===JSON.stringify({race_id:{$in:[active.id]}})));
-  assert.ok(index.every(call=>call.args[1].fields.includes('forecast_key')&&call.args[1].fields.includes('final_selection.ranked_tickets.score')));
-  assert.ok(index.every(call=>!call.args[1].fields.some(field=>/^(boats|scenarios|racer_evidence|recent_lane_evidence|venue_evidence|input_snapshot)(\.|$)/.test(field))));
-  assert.deepEqual(detail.map(call=>call.args[0]),[{forecast_key:baseline.forecast_key}]);
+  assert.ok(index.every(call=>JSON.stringify(call.args[0])===JSON.stringify({race_date:active.race_date})));
+  assert.ok(index.every(call=>call.args[1].fields.includes('forecast_key')&&call.args[1].fields.includes('final_selection')));
+  assert.ok(index.every(call=>!call.args[1].fields.some(field=>/^(boats|racer_evidence|recent_lane_evidence|venue_evidence|input_snapshot)(\.|$)/.test(field))));
+  assert.deepEqual(detail,[]);
+  assert.ok(state.calls.some(call=>call.name==='V8RaceForecast'&&call.method==='get'&&call.args[0]===baseline.id));
   assert.ok(state.calls.findIndex(call=>call.name==='Race'&&call.method==='filter')<state.calls.findIndex(call=>call.name==='V8RaceForecast'));
   assert.equal(state.tables.V8RaceForecast.at(-1).comparison.baseline_id,baseline.id);
   assert.deepEqual(state.tables.V8RaceForecast.slice(0,-1),originals);
@@ -334,7 +338,7 @@ test('a chosen baseline that changes between the index and detail read is held w
     const baseline={...buildRaceForecast({race:{...race,exhibition_ready:false},entries:entriesFor(race),stage:'PRE',now:'2026-11-22T02:30:00Z'}).record,
       id:'chosen-'+name,created_date:'2026-11-22T02:30:00Z'};
     const state=setup(child,{races:[race],entries:entriesFor(race,true),forecasts:[baseline],before:({name,method,args,tables})=>{
-      if(name==='V8RaceForecast'&&method==='filter'&&args[0].forecast_key===baseline.forecast_key)mutate(tables.V8RaceForecast[0]);
+      if(name==='V8RaceForecast'&&method==='get'&&args[0]===baseline.id)mutate(tables.V8RaceForecast[0]);
     }});
     const result=await runV8LiveCapture(state.client);
     assert.equal(result.created,0);assert.equal(result.reasons.BASELINE_DETAIL_MISMATCH,1);
@@ -353,7 +357,8 @@ test('a baseline key duplicated outside the active race scope holds FINAL instea
   assert.equal(result.prior_index_rows,1);assert.equal(result.created,0);assert.equal(result.reasons.BASELINE_DETAIL_MISMATCH,1);
   const details=state.calls.filter(call=>call.name==='V8RaceForecast'&&call.method==='filter'
     &&typeof call.args[1]==='object'&&!call.args[1].fields);
-  assert.deepEqual(details.map(call=>call.args[0]),[{forecast_key:baseline.forecast_key}]);
+  assert.deepEqual(details,[]);
+  assert.ok(state.calls.some(call=>call.name==='V8RaceForecast'&&call.method==='aggregate'));
   assert.deepEqual(state.tables.V8RaceForecast,original);
 });
 
@@ -438,14 +443,14 @@ test('implementation and permission failures remain FAILED rather than retryable
   });
 });
 
-test('a global database read failure remains FAILED even when it was a transport error',async t=>{
+test('a known global transport outage stays explicitly PARTIAL without falsifying completion',async t=>{
   const race=makeRace('global-read',1),state=setup(t,{races:[race],entries:entriesFor(race),before:({name,method})=>{
     if(name==='Race'&&method==='filter')throw Object.assign(new Error('Network Error'),{code:'ERR_NETWORK'});
   }});
   const result=await runV8LiveGeneration(state.client);
-  assert.equal(result.result_status,'FAILED');assert.equal(liveResponseStatus(result),503);assert.equal(result.v8.created,0);
-  assert.equal(result.v8.fatal.retryable,false);assert.equal(state.tables.AutoUpdateStatus[0].status,'error');
-  assert.equal(state.tables.AutoUpdateStatus[0].job_summary.fatal.phase,'READ_RACES');
+  assert.equal(result.result_status,'PARTIAL');assert.equal(liveResponseStatus(result),200);assert.equal(result.v8.created,0);
+  assert.equal(result.v8.fatal,undefined);assert.equal(state.tables.AutoUpdateStatus[0].status,'partial');
+  assert.equal(result.ok,false);
 });
 
 test('a completed forecast with a transient status write failure remains an explicitly unpersisted PARTIAL',async t=>{

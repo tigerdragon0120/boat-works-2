@@ -16,6 +16,7 @@ import {loadVenueSujiProfiles,ensureVenueSujiProfile} from './v8VenueSujiStore.j
 import {loadVenueWeatherProfiles,ensureVenueWeatherProfile,validateStoredVenueWeatherProfile} from './v8VenueWeatherStore.js';
 import {classifyLiveFailure,confirmLiveLockHeld} from './v8LiveStatus.js';
 import {buildCommittedExhibitionKey} from './exhibitionInputKey.js';
+import {readForecastReferences,readForecastBody,appendForecastWithReference} from './v8ForecastReadStore.js';
 
 // Cache contents are read once per run. Include only the six current racers'
 // immutable records so newly collected pre-race history can append a new PRE.
@@ -54,12 +55,15 @@ const projectIndex=(value,tree=indexTree)=>{
   for(const [key,branch] of Object.entries(tree))if(Object.hasOwn(value,key))out[key]=branch===true?value[key]:projectIndex(value[key],branch);
   return out;
 };
-async function hydrateBaseline(entity,index,race,budget){
+async function hydrateBaseline(sr,index,race,budget,baselineCounts){
   if(!index)return {baseline:null,reason:null};
-  // Confirm the logical key across the entire store, including a malformed
-  // duplicate attached to a race outside the active index scope.
-  const rows=await readV8Rows(entity,{forecast_key:index.forecast_key},{budget,maxPages:2});
-  const row=rows.length===1?rows[0]:null;
+  // A single grouped count for the batch preserves the cross-partition guard,
+  // without one extra shared-quota query per race.
+  if(baselineCounts.get(index.forecast_key)!==1)return {baseline:null,reason:'BASELINE_DETAIL_MISMATCH'};
+  const row=await readForecastBody(sr,index).catch(error=>{
+    if(error?.message==='FORECAST_BODY_IDENTITY_MISMATCH')return null;
+    throw error;
+  });
   if(!row||JSON.stringify(projectIndex(row))!==JSON.stringify(projectIndex(index))
     ||row.race_id!==race.id||row.race_key!==race.race_key||row.race_date!==race.race_date
     ||!['DAY_BEFORE','PRE'].includes(row.stage)||canonicalForecasts([row]).rows.length!==1
@@ -173,35 +177,52 @@ export async function runV8LiveCapture(client,options={}){
     if(expired()){stopForBudget();return finish();}
     if(!todo.length){trace('COMPLETE');return finish();}
     trace('READ_PRIOR_INDEX_AND_SOURCES');
-    const [prior,racerDatasetRead,frameTendencies]=await Promise.all([
-      readV8Rows(sr.V8RaceForecast,{race_id:{$in:activeIds}},{budget:phaseBudget(30000),maxPages:40,fields:FORECAST_INDEX_FIELDS})
-        .then(rows=>rows.map(row=>projectIndex(row))),
+    const [prior,racerDatasetRead]=await Promise.all([
+      readForecastReferences(sr,[...new Set(todo.map(r=>r.race_date))],{budget:phaseBudget(20000),repair:true})
+        .then(rows=>rows.filter(row=>activeIds.includes(row.race_id)).map(row=>projectIndex(row))),
       loadLatestRacerDataset(sr,{budget:phaseBudget(15000)})
         .then(dataset=>({dataset,status:dataset?'READY':'ABSENT'}))
         .catch(error=>{console.warn('[V8_RACER_TERM] optional dataset unavailable',String(error?.message||error).slice(0,120));return {dataset:null,status:'READ_FAILED'};}),
-      // 30日×全場の枠別実績は数十ページに及ぶ。10秒では読取上限時の再試行を
-      // 待てずにREAD_FAILEDとなっていたため、読み切れる時間を確保する。
-      loadRacerFrameTendencies(sr,{asOf:new Date(started).toISOString(),budget:phaseBudget(25000)})
     ]);
-    summary.racer_frames=frameTendencies.summary;
     summary.racer_term={status:racerDatasetRead.status,dataset_key:racerDatasetRead.dataset?.metadata?.dataset_key||null,
       term_key:racerDatasetRead.dataset?.metadata?.term_key||null,enriched_forecasts:0,skipped:{}};
     summary.prior_index_rows=prior.length;
     if(expired()){stopForBudget();return finish();}
     const canonical=canonicalForecasts(prior),byRace=groupBy(canonical.rows,'race_id'),saved=new Set(prior.map(p=>p.forecast_key));
     summary.ambiguous_forecast_keys=canonical.conflicts.length;
+    // Bound input reads to work this invocation can process. Uncovered stages
+    // come first so unchanged early races cannot starve the remaining program.
+    const missingStage=r=>!(byRace.get(r.id)||[]).some(row=>row.revision===FORECAST_REVISION
+      &&row.stage===(r.race_date===tomorrow?'DAY_BEFORE':r.exhibition_ready?'FINAL':'PRE')
+      &&(row.stage!=='FINAL'||row.exhibition_complete===true));
+    todo.sort((a,b)=>Number(a.race_date!==today)-Number(b.race_date!==today)||Number(!missingStage(a))-Number(!missingStage(b))||utcMs(a.deadline)-utcMs(b.deadline));
+    const work=todo.slice(0,MAX_FORECASTS_PER_RUN);
+    const baselineKeys=[...new Set(work.map(r=>selectCaptureBaseline(byRace.get(r.id)||[])?.forecast_key).filter(Boolean))];
+    const baselineCounts=new Map();
+    if(baselineKeys.length){
+      const grouped=await sr.V8RaceForecast.aggregate({query:{forecast_key:{$in:baselineKeys}},groupBy:'forecast_key'});
+      if(!Array.isArray(grouped?.rows)||grouped.truncated===true)throw new Error('BASELINE_COUNTS_INCOMPLETE');
+      for(const row of grouped.rows)baselineCounts.set(row.forecast_key,row.count);
+    }
+    if(work.length<todo.length){summary.partial=true;pendingQueue('BATCH_LIMIT');}
     trace('READ_ENTRIES_AND_SNAPSHOTS');
-    const [entryRows,recentLaneRead,venueRead,sujiReads,weatherReads]=todo.length?await Promise.all([
-      readV8Rows(sr.RaceEntry,{race_id:{$in:todo.map(r=>r.id)}},{budget:phaseBudget(25000),maxPages:25}),
-      loadRecentLaneSnapshots(sr,{raceIds:todo.map(r=>r.id),budget:phaseBudget(10000)}),
-      loadVenueProfiles(sr,{venueCodes:[...new Set(todo.map(r=>String(r.venue_code).padStart(2,'0')))],budget:phaseBudget(10000)}),
-      Promise.all([...new Set(todo.map(r=>r.race_date))].map(async raceDate=>[raceDate,
-        await loadVenueSujiProfiles(sr,{venueCodes:[...new Set(todo.filter(r=>r.race_date===raceDate).map(r=>String(r.venue_code).padStart(2,'0')))],
+    const [entryRows,recentLaneRead,venueRead,sujiReads,weatherReads]=await Promise.all([
+      readV8Rows(sr.RaceEntry,{race_id:{$in:work.map(r=>r.id)}},{budget:phaseBudget(15000),maxPages:4}),
+      loadRecentLaneSnapshots(sr,{raceIds:work.map(r=>r.id),budget:phaseBudget(10000)}),
+      loadVenueProfiles(sr,{venueCodes:[...new Set(work.map(r=>String(r.venue_code).padStart(2,'0')))],budget:phaseBudget(10000)}),
+      Promise.all([...new Set(work.map(r=>r.race_date))].map(async raceDate=>[raceDate,
+        await loadVenueSujiProfiles(sr,{venueCodes:[...new Set(work.filter(r=>r.race_date===raceDate).map(r=>String(r.venue_code).padStart(2,'0')))],
           raceDate,budget:phaseBudget(5000)}).catch(()=>({status:'READ_FAILED',byVenueCode:new Map(),rows:[]}))])),
-      Promise.all([...new Set(todo.map(r=>r.race_date))].map(async raceDate=>[raceDate,
-        await loadVenueWeatherProfiles(sr,{venueCodes:[...new Set(todo.filter(r=>r.race_date===raceDate).map(r=>String(r.venue_code).padStart(2,'0')))],
+      Promise.all([...new Set(work.map(r=>r.race_date))].map(async raceDate=>[raceDate,
+        await loadVenueWeatherProfiles(sr,{venueCodes:[...new Set(work.filter(r=>r.race_date===raceDate).map(r=>String(r.venue_code).padStart(2,'0')))],
           raceDate,budget:phaseBudget(5000)}).catch(()=>({status:'READ_FAILED',byVenueCode:new Map(),rows:[]}))]))
-    ]):[[],{status:'READY',byRaceId:new Map()},{status:'READY',byVenueCode:new Map()},[],[]];
+    ]);
+    // The same complete races support each chosen racer's statistics. Excluding
+    // races containing none of these racers cannot change any of their samples.
+    const frameTendencies=await loadRacerFrameTendencies(sr,{asOf:new Date(started).toISOString(),budget:phaseBudget(15000),
+      registrationNumbers:entryRows.map(row=>String(row.registration_number??row.register_number??'').trim())});
+    summary.racer_frames=frameTendencies.summary;
+    summary.input_batch_races=work.length;
     summary.recent_lane={read_status:recentLaneRead.status,ready:0,unavailable:0};
     summary.venue_profiles={read_status:venueRead.status,ready:0,unavailable:0};
     const venueResults=new Map(),sujiResults=new Map(),sujiByDate=new Map(sujiReads);
@@ -211,7 +232,7 @@ export async function runV8LiveCapture(client,options={}){
     summary.venue_suji={ready:0,unavailable:0,cold_build_attempts:0};
     const entriesByRace=groupBy(entryRows,'race_id');
     trace('CAPTURE_RACES');
-    for(const race of todo){
+    for(const race of work){
       if(summary.created>=MAX_FORECASTS_PER_RUN){summary.partial=true;pendingQueue('BATCH_LIMIT');break;}
       if(expired()){stopForBudget();break;}
       currentRace=race;currentStage=pending.get(race.id)?.stage||null;racePhase='SELECT_ENTRIES';summary.attempted++;
@@ -383,7 +404,7 @@ export async function runV8LiveCapture(client,options={}){
         const baselineIndex=selectCaptureBaseline(records);
         racePhase='READ_BASELINE_DETAIL';
         if(baselineIndex)trace('READ_BASELINE_DETAIL');
-        const hydrated=await hydrateBaseline(sr.V8RaceForecast,baselineIndex,fresh,phaseBudget(10000));
+        const hydrated=await hydrateBaseline(sr,baselineIndex,fresh,phaseBudget(10000),baselineCounts);
         if(hydrated.reason){hold(hydrated.reason);continue;}
         if(expired()){stopForBudget();break;}
         const baseline=hydrated.baseline;
@@ -443,16 +464,16 @@ export async function runV8LiveCapture(client,options={}){
           continue;
         }
         if(utcMs(fresh.deadline)<=Date.now()+90000){hold('CUTOFF');continue;}
-        // Re-read the exact logical key before append. Duplicate-key readers fail closed.
+        // Date equality bounds the key check; never scan/sort the full archive.
         racePhase='CHECK_FORECAST_KEY';
-        const same=await sr.V8RaceForecast.filter({forecast_key:output.record.forecast_key},'-created_date',2);
+        const same=await sr.V8RaceForecast.filter({race_date:race.race_date,forecast_key:output.record.forecast_key},'-created_date',2);
         if(!Array.isArray(same))throw new Error('KEY_READ_INVALID');
         if(same.length){if(same.length>1)hold('FORECAST_KEY_CONFLICT');else {summary.existing++;savedWork(output.record);}continue;}
         if(expired()){stopForBudget();break;}
         if(utcMs(fresh.deadline)<=Date.now()+90000){hold('CUTOFF');continue;}
         trace('SAVE_FORECAST');
         racePhase='SAVE_FORECAST';
-        const record=await sr.V8RaceForecast.create(output.record);
+        const record=await appendForecastWithReference(sr,output.record);
         if(!record?.id)throw new Error('SAVE_NOT_CONFIRMED');
         saved.add(output.record.forecast_key);records.push(record);byRace.set(race.id,records);
         summary.created++;summary[stage==='DAY_BEFORE'?'day_before':stage==='PRE'?'pre':'final']++;
@@ -475,7 +496,17 @@ export async function runV8LiveCapture(client,options={}){
   }catch(error){console.error('[V8_CAPTURE_FAILURE]',JSON.stringify({phase,elapsed_ms:Date.now()-started,
     kind:['Error','TypeError','RangeError','ReferenceError','SyntaxError','AbortError','TimeoutError'].includes(error?.name)?error.name:'UnknownError',
     prior_index_rows:summary.prior_index_rows||0,created:summary.created}));
-    summary.ok=false;summary.errors++;summary.fatal={...classifyLiveFailure(error,phase),retryable:false};
+    summary.errors++;
+    const failure=classifyLiveFailure(error,phase);
+    // A completed run with a known read outage stays PARTIAL with its exact
+    // pending queue, rather than losing the entire schedule after five retries.
+    // Malformed ledgers, authorization and programming failures remain fatal.
+    if(failure.retryable){
+      summary.partial=true;pendingQueue(failure.code);
+      summary.reasons[failure.code]=(summary.reasons[failure.code]||0)+1;
+      return finish();
+    }
+    summary.ok=false;summary.fatal=failure;
     return {...finish(),error:'FORECAST_READ_OR_SAVE_FAILED'};}
   finally{if(lock)await releaseLock(client,lock).catch(()=>{});}
 }

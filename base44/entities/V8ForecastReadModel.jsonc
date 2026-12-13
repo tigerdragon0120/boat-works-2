@@ -1,0 +1,55 @@
+{
+  "name": "V8ForecastReadModel",
+  "type": "object",
+  "description": "V8RaceForecast\u3092\u552f\u4e00\u306e\u6b63\u672c\u3068\u3059\u308b\u518d\u751f\u6210\u53ef\u80fd\u306a\u8efd\u91cf\u53c2\u7167\u8868\u30021\u884c\u306f\u6b63\u672c1\u4ef6\u306b\u5bfe\u5fdc\u3057\u3001\u5143\u306eID\u30fb\u4fdd\u5b58\u6642\u523b\u30fbLIVE/REPLAY\u3092\u305d\u306e\u307e\u307e\u4fdd\u6301\u3059\u308b\u3002\u4e88\u60f3\u30ed\u30b8\u30c3\u30af\u3001\u7d50\u679c\u7167\u5408\u3001\u6b63\u672c\u306e\u5c65\u6b74\u306f\u5909\u66f4\u3057\u306a\u3044\u3002",
+  "properties": {
+    "source_forecast_id": {
+      "type": "string"
+    },
+    "forecast_key": {
+      "type": "string"
+    },
+    "race_date": {
+      "type": "string",
+      "format": "date"
+    },
+    "race_id": {
+      "type": "string"
+    },
+    "race_key": {
+      "type": "string"
+    },
+    "projection_revision": {
+      "type": "string"
+    },
+    "source_created_at": {
+      "type": "string"
+    },
+    "source_updated_at": {
+      "type": "string"
+    },
+    "forecast": {
+      "type": "object",
+      "additionalProperties": true
+    },
+    "projection_bytes": {
+      "type": "number"
+    }
+  },
+  "required": [
+    "source_forecast_id",
+    "forecast_key",
+    "race_date",
+    "race_id",
+    "race_key",
+    "projection_revision",
+    "source_created_at",
+    "forecast"
+  ],
+  "rls": {
+    "read": {},
+    "create": false,
+    "update": false,
+    "delete": false
+  }
+}

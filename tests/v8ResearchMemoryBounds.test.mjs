@@ -6,6 +6,8 @@ import * as repository from '../base44/shared/v8Repository.js';
 import * as queue from '../base44/shared/v8ResearchQueue.js';
 import {readResearchForecastIndex} from '../base44/shared/v8ReplayCapture.js';
 import {utcMs} from '../base44/shared/v7FeatureObservation.js';
+import {readForecastReferences,readForecastBody,appendForecastWithReference} from '../base44/shared/v8ForecastReadStore.js';
+import {forecastProjectionRecord} from '../base44/shared/v8ForecastProjection.js';
 
 const NOW=Date.parse('2026-12-02T12:00:00Z'),DAY='2026-12-02',REVISION='V8_FORECAST_14_COURSE_MIXTURE';
 const clone=value=>structuredClone(value);
@@ -23,21 +25,30 @@ const matches=(row,query)=>Object.entries(query).every(([key,value])=>value&&typ
   ?value.$in.includes(row[key]):row[key]===value);
 
 function provider(data,{onRead=null,pageSize=200}={}){
+  data.V8ForecastReadModel??=[];
   const calls=[];
+  const project=(value,fields,prefix='')=>{
+    if(fields.includes(prefix)||value==null||typeof value!=='object')return value;
+    if(Array.isArray(value))return value.map(row=>project(row,fields,prefix));
+    return Object.fromEntries(Object.entries(value).filter(([key])=>fields.some(field=>field===(prefix?prefix+'.':'')+key||field.startsWith((prefix?prefix+'.':'')+key+'.')))
+      .map(([key,item])=>[key,project(item,fields,(prefix?prefix+'.':'')+key)]));
+  };
   const entities=Object.fromEntries(Object.entries(data).map(([name,rows])=>[name,{
     async filter(query,options={}){
       calls.push({name,query:clone(query),options:clone(options)});
-      if(options.fields)assert.ok(options.fields.every(field=>!field.includes('.')),'only whole top-level field projections');
       if(name==='V8RaceForecast'&&!options.fields)assert.ok(Array.isArray(query.id?.$in)&&query.id.$in.length===1,
         'a full forecast read must target exactly one selected archive');
       let matched=rows.filter(row=>matches(row,query));
       if(onRead)matched=await onRead(name,query,options,matched);
       const offset=Number(options.cursor||0),limit=Math.min(options.limit||200,pageSize),batch=matched.slice(offset,offset+limit);
       // The actual API selects complete named objects, not dotted sub-fields.
-      const items=options.fields?batch.map(row=>Object.fromEntries(options.fields.filter(key=>Object.hasOwn(row,key)).map(key=>[key,row[key]]))):batch;
+      const items=options.fields?batch.map(row=>project(row,options.fields)):batch;
       const more=offset+limit<matched.length;
       return {items,has_more:more,...(more?{next_cursor:String(offset+limit)}:{})};
     },
+    async count(query={}){return rows.filter(row=>matches(row,query)).length;},
+    async get(id){const query={id:{$in:[id]}};calls.push({name,query,options:{},method:'get'});let found=rows.filter(row=>row.id===id);if(onRead)found=await onRead(name,query,{},found);return clone(found[0]||null);},
+    async bulkCreate(inputs){for(const input of inputs)rows.push({...clone(input),id:name+'-'+rows.length,created_date:new Date().toISOString()});},
     async create(input){const row={...clone(input),id:name+'-'+rows.length,created_date:new Date().toISOString()};rows.push(row);return row;},
     async update(id,patch){const row=rows.find(row=>row.id===id);assert.ok(row);Object.assign(row,clone(patch));return row;},
   }]));
@@ -48,10 +59,10 @@ const replayImports=['jstDate','dateValid','readV8Rows','groupBy','chronological
 const replayCode=readFileSync(new URL('../base44/shared/v8ReplayCapture.js',import.meta.url),'utf8')
   .replace(/^import .*;\r?\n/gm,'').replace(/^export /gm,'');
 const replayFactory=new Function('acquireLock','releaseLock','selectV7RaceEntries','utcMs','buildReplayForecast','REPLAY_REVISION',
-  ...replayImports,replayCode+'\nreturn runV8ReplayForecasts;');
+  ...replayImports,'readForecastReferences','readForecastBody','appendForecastWithReference',replayCode+'\nreturn runV8ReplayForecasts;');
 function replayWorker(build){
   return replayFactory(async()=> 'test-lock',async()=>{},entries=>({entries}),utcMs,build,REVISION+'_REPLAY_1',
-    ...replayImports.map(name=>repository[name]));
+    ...replayImports.map(name=>repository[name]),readForecastReferences,readForecastBody,appendForecastWithReference);
 }
 const replayRecord=({race:sourceRace,stage})=>saved('pending',stage,{race_id:sourceRace.id,race_key:sourceRace.race_key,
   forecast_key:REVISION+'_REPLAY_1:'+sourceRace.race_key+':'+stage,revision:REVISION+'_REPLAY_1',record_mode:'REPLAY',

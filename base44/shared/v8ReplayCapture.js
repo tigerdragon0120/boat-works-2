@@ -5,6 +5,7 @@ import {selectV7RaceEntries} from './v7RaceEntrySelector.js';
 import {utcMs} from './v7FeatureObservation.js';
 import {buildReplayForecast,REPLAY_REVISION} from './v8ReplayForecast.js';
 import {jstDate,dateValid,readV8Rows,groupBy,chronological,canonicalForecasts,canonicalReplayForecasts} from './v8Repository.js';
+import {readForecastReferences,readForecastBody,appendForecastWithReference} from './v8ForecastReadStore.js';
 
 // Only identity and eligibility are needed to find missing stages. Frozen
 // models can exceed half a megabyte each, so never retain a whole-day ledger
@@ -51,7 +52,7 @@ export async function runV8ReplayForecasts(client    ,options              ={}){
     if(!lock)return {...summary,skipped:'locked'};
     const [races,prior]=await Promise.all([
       readV8Rows(sr.Race,{race_date:{$in:dates}},{budget,maxPages:12}),
-      readResearchForecastIndex(sr.V8RaceForecast,{race_date:{$in:dates}},{budget,maxPages:70})
+      readForecastReferences(sr,dates,{budget})
     ]);
     const unique=[...groupBy(races,'race_key').values()].filter(group=>group.length===1).map(group=>group[0]);
     const closed=unique.filter(race=>race.status!=='cancelled'&&utcMs(race.deadline)!=null&&utcMs(race.deadline)<=Date.now());
@@ -84,10 +85,10 @@ export async function runV8ReplayForecasts(client    ,options              ={}){
       let archived=null;
       if(archiveStub){
         try{
-          const rows=await readV8Rows(sr.V8RaceForecast,{id:{$in:[archiveStub.id]}},{budget,maxPages:2});
-          if(rows.length!==1||!sameArchiveIdentity(rows[0],archiveStub)){hold('REPLAY_ARCHIVE_CHANGED_OR_MISSING');continue;}
-          archived=rows[0];
-        }catch{summary.errors++;hold('REPLAY_ARCHIVE_READ_FAILED');continue;}
+          const row=await readForecastBody(sr,archiveStub);
+          if(!sameArchiveIdentity(row,archiveStub)){hold('REPLAY_ARCHIVE_CHANGED_OR_MISSING');continue;}
+          archived=row;
+        }catch(error){summary.errors++;hold(error?.message==='FORECAST_BODY_IDENTITY_MISMATCH'?'REPLAY_ARCHIVE_CHANGED_OR_MISSING':'REPLAY_ARCHIVE_READ_FAILED');continue;}
       }
       let baseline=baselineStub?archived:null;
       for(const stage of ['PRE','FINAL']){
@@ -100,7 +101,7 @@ export async function runV8ReplayForecasts(client    ,options              ={}){
         try{
           // A dedicated workflow lock and the complete ledger avoid ordinary
           // repeat inserts; readers hold any rare competing duplicate keys.
-          const record=await sr.V8RaceForecast.create(built.record);
+          const record=await appendForecastWithReference(sr,built.record);
           if(!record?.id)throw new Error('REPLAY_SAVE_NOT_CONFIRMED');
           // Keep only the index in the day ledger. The current race's full PRE
           // remains available as baseline for its FINAL, then can be released.
@@ -116,4 +117,3 @@ export async function runV8ReplayForecasts(client    ,options              ={}){
     return {...summary,completed_at:new Date().toISOString(),duration_ms:Date.now()-started};
   }finally{if(lock)await releaseLock(client,lock).catch(()=>{});}
 }
-

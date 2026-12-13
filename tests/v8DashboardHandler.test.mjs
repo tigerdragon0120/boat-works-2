@@ -8,12 +8,13 @@ import {utcMs} from '../base44/shared/v7FeatureObservation.js';
 import {SETTLEMENT_REVISION} from '../base44/shared/v8Settlement.js';
 import {selectDisplayOddsSnapshot} from '../base44/shared/v8DisplayOdds.js';
 import {buildV9HistoricalRows} from '../base44/shared/v9HistoricalResearch.js';
+import {readForecastReferences,readForecastBody} from '../base44/shared/v8ForecastReadStore.js';
 import {isReplay} from '../src/components/liveV8/v8StudyView.js';
 
 const handlerSource=readFileSync(new URL('../base44/functions/v8ReadDashboard/entry.ts',import.meta.url),'utf8').replace(/^import .*;\r?\n/gm,'');
 const executable=stripTypeScriptTypes(handlerSource).replace('export default async function','return async function');
 const names=['jstDate','dateValid','readV8Rows','canonicalForecasts','canonicalReplayForecasts','latestForecasts','firstBuyForecasts','currentDecision','groupBy','publicRow','buildRaceProgress','isCompleteFinalForecast'];
-const factory=new Function('createClientFromRequest',...names,'utcMs','SETTLEMENT_REVISION','selectDisplayOddsSnapshot','buildV9HistoricalRows',executable);
+const factory=new Function('createClientFromRequest',...names,'utcMs','SETTLEMENT_REVISION','selectDisplayOddsSnapshot','buildV9HistoricalRows','readForecastReferences','readForecastBody',executable);
 const clientSource=readFileSync(new URL('../src/components/liveV8/v8Client.js',import.meta.url),'utf8').replace(/^import .*;\r?\n/gm,'').replace(/^export /gm,'');
 const displayDecision=new Function('isReplay',clientSource+'\nreturn displayDecision;')(isReplay);
 const NOW=Date.parse('2026-11-23T05:30:00.000Z');
@@ -44,11 +45,12 @@ async function exercise(t,{body={mode:'race',race_id:race.id},raceRows=[race],fo
   t.mock.method(console,'error',()=>{});
   t.mock.method(console,'info',()=>{});
   const calls=[];
-  const rowsByEntity={Race:raceRows,V8RaceForecast:forecasts,V8ExternalPrediction:external,V8ForecastVerification:verifications,V8TheoryTrial:[],RaceResult:results,OddsSnapshot:odds};
+  const rowsByEntity={Race:raceRows,V8RaceForecast:forecasts,V8ForecastReadModel:[],V8ExternalPrediction:external,V8ForecastVerification:verifications,V8TheoryTrial:[],RaceResult:results,OddsSnapshot:odds};
   const sr={};
   for(const [name,rows] of Object.entries(rowsByEntity)){
     sr[name]={
-      get:async id=>{if(raceLookupError)throw raceLookupError;return id===race.id?structuredClone(race):null;},
+      get:async id=>{if(name==='Race'&&raceLookupError)throw raceLookupError;return structuredClone(rows.find(row=>row.id===id)||null);},
+      count:async query=>rows.filter(row=>matches(row,query)).length,
       async filter(query,options){
         calls.push({entity:name,query:structuredClone(query),options:structuredClone(options)});
         assert.equal(typeof options,'object');
@@ -65,7 +67,7 @@ async function exercise(t,{body={mode:'race',race_id:race.id},raceRows=[race],fo
     };
   }
   const client={auth:{me:async()=>admin?{role:'admin'}:null},asServiceRole:{entities:sr}};
-  const handler=factory(()=>client,...names.map(name=>repositoryOverrides[name]||repository[name]),utcMs,SETTLEMENT_REVISION,selectDisplayOddsSnapshot,buildV9HistoricalRows);
+  const handler=factory(()=>client,...names.map(name=>repositoryOverrides[name]||repository[name]),utcMs,SETTLEMENT_REVISION,selectDisplayOddsSnapshot,buildV9HistoricalRows,readForecastReferences,readForecastBody);
   const response=await handler(new Request('https://test.invalid/dashboard',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)}));
   return {response,body:await response.json(),calls};
 }
