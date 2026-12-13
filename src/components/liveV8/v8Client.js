@@ -112,7 +112,10 @@ export async function readV8Dashboard(parameters) {
     } catch (error) {
       if(error?.response?.data?.diagnostic) console.warn('[V8 dashboard read]',JSON.stringify(error.response.data.diagnostic));
       const retryable=dashboardReadErrorState(error).retryable;
-      if(!retryable || attempt>=READ_RETRY_DELAYS.length || Date.now()-startedAt>40000) throw error;
+      // A quota failure is already retried within the bounded server read.
+      // Do not multiply it into three complete dashboard requests.
+      const status=Number(error?.response?.data?.diagnostic?.http_status||error?.response?.status||error?.status);
+      if(status===429 || !retryable || attempt>=READ_RETRY_DELAYS.length || Date.now()-startedAt>40000) throw error;
       await new Promise(resolve=>setTimeout(resolve,READ_RETRY_DELAYS[attempt]));
     }
   }

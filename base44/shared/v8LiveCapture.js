@@ -16,7 +16,10 @@ import {loadVenueSujiProfiles,ensureVenueSujiProfile} from './v8VenueSujiStore.j
 import {loadVenueWeatherProfiles,ensureVenueWeatherProfile,validateStoredVenueWeatherProfile} from './v8VenueWeatherStore.js';
 import {classifyLiveFailure,confirmLiveLockHeld} from './v8LiveStatus.js';
 import {buildCommittedExhibitionKey} from './exhibitionInputKey.js';
-import {readForecastReferences,readForecastBody,appendForecastWithReference} from './v8ForecastReadStore.js';
+import {readForecastReferences,readForecastBody,readForecastBodies} from './v8ForecastReadStore.js';
+import {appendForecastBatch} from './v8ForecastBatchSave.js';
+import {operationalReadClient} from './v8OperationalReadClient.js';
+import {projectCaptureIndex as projectIndex} from './v8ForecastCaptureIndex.js';
 
 // Cache contents are read once per run. Include only the six current racers'
 // immutable records so newly collected pre-race history can append a new PRE.
@@ -33,34 +36,13 @@ function empiricalReadKey(entries,profiles){
 const hasExhibition=(entries)=>entries.some(e=>['exhibition_time','exhibition_st','exhibition_course'].some(k=>e[k]!=null&&e[k]!==''));
 // Leave room in the shared service-token read quota for exhibition and result collectors.
 const MAX_FORECASTS_PER_RUN=24;
-// Read the complete key/stage index without copying immutable boat and source
-// snapshots for every historical FINAL. Only the chosen PRE is hydrated below.
-const FORECAST_INDEX_FIELDS=['id','revision','forecast_key','race_id','race_key','race_date','venue_code','race_number',
-  'stage','record_mode','deadline','generated_at','created_date','updated_date','input_as_of','quality','exhibition_complete','research_tickets',
-  'provenance.recent_lane_snapshot_id','provenance.venue_snapshot_id','provenance.venue_read_snapshot_id',
-  'provenance.venue_suji_snapshot_id','provenance.venue_suji_read_snapshot_id',
-  'provenance.venue_weather_snapshot_id','provenance.venue_weather_read_snapshot_id','provenance.empirical_read_key','provenance.meet_form_key','provenance.lineup_context_key','provenance.placement_profile_key','provenance.calibration_key',
-  'final_selection.revision','final_selection.policy_revision','final_selection.stage','final_selection.ticket_count',
-  'final_selection.tickets','final_selection.head_boats','final_selection.ranked_tickets.rank',
-  'final_selection.ranked_tickets.ticket','final_selection.ranked_tickets.score'];
-const indexTree={};
-for(const path of FORECAST_INDEX_FIELDS){
-  const keys=path.split('.');let branch=indexTree;
-  keys.forEach((key,index)=>{if(index===keys.length-1)branch[key]=true;else branch=branch[key]||(branch[key]={});});
-}
-const projectIndex=(value,tree=indexTree)=>{
-  if(value==null||typeof value!=='object')return value;
-  if(Array.isArray(value))return value.map(item=>projectIndex(item,tree));
-  const out={};
-  for(const [key,branch] of Object.entries(tree))if(Object.hasOwn(value,key))out[key]=branch===true?value[key]:projectIndex(value[key],branch);
-  return out;
-};
-async function hydrateBaseline(sr,index,race,budget,baselineCounts){
+// Shared compact index retains exactly the eligibility and baseline fields.
+async function hydrateBaseline(sr,index,race,budget,baselineCounts,baselineBodies){
   if(!index)return {baseline:null,reason:null};
-  // A single grouped count for the batch preserves the cross-partition guard,
-  // without one extra shared-quota query per race.
+  // The verified exact-date identity ledger must contain one logical key.
+  // Full body identity and the race/date are checked again before use.
   if(baselineCounts.get(index.forecast_key)!==1)return {baseline:null,reason:'BASELINE_DETAIL_MISMATCH'};
-  const row=await readForecastBody(sr,index).catch(error=>{
+  const row=await (baselineBodies?Promise.resolve(baselineBodies.get(index.id)||null):readForecastBody(sr,index)).catch(error=>{
     if(error?.message==='FORECAST_BODY_IDENTITY_MISMATCH')return null;
     throw error;
   });
@@ -112,6 +94,7 @@ export const selectCaptureBaseline=records=>{
 // A cooperative deadline stops new work; an in-flight database write is always awaited.
 // Retrying appends only missing immutable keys, using the same standalone lock.
 export async function runV8LiveCapture(client,options={}){
+  client=operationalReadClient(client);
   const sr=client.asServiceRole.entities,started=Date.now(),today=jstDate(),tomorrow=jstDate(1);
   const raceKeys=Array.isArray(options.race_keys)?[...new Set(options.race_keys.filter(k=>typeof k==='string'&&/^\d{4}-\d{2}-\d{2}_\d{2}_\d{2}$/.test(k)))]:null;
   if(raceKeys&&raceKeys.length===0)return {ok:false,error:'INVALID_RACE_KEYS',created:0};
@@ -137,8 +120,8 @@ export async function runV8LiveCapture(client,options={}){
     else waitFor(reason,retryable);
   };
   const savedWork=record=>{
-    if(record.stage==='FINAL'&&record.exhibition_complete!==true)waitFor('EXHIBITION_INCOMPLETE_OR_CONFLICTED');
-    else pending.delete(currentRace?.id);
+    if(record.stage==='FINAL'&&record.exhibition_complete!==true)pending.set(record.race_id,{race_key:record.race_key,stage:record.stage,phase:'SAVE_FORECAST',code:'EXHIBITION_INCOMPLETE_OR_CONFLICTED',retryable:false});
+    else pending.delete(record.race_id);
   };
   const finish=()=>{
     const result_status=summary.ok===false?'FAILED':pending.size||summary.partial?'PARTIAL':'COMPLETE';
@@ -178,7 +161,7 @@ export async function runV8LiveCapture(client,options={}){
     if(!todo.length){trace('COMPLETE');return finish();}
     trace('READ_PRIOR_INDEX_AND_SOURCES');
     const [prior,racerDatasetRead]=await Promise.all([
-      readForecastReferences(sr,[...new Set(todo.map(r=>r.race_date))],{budget:phaseBudget(20000),repair:true})
+      readForecastReferences(sr,[...new Set(todo.map(r=>r.race_date))],{budget:phaseBudget(20000),verify:true,view:'capture'})
         .then(rows=>rows.filter(row=>activeIds.includes(row.race_id)).map(row=>projectIndex(row))),
       loadLatestRacerDataset(sr,{budget:phaseBudget(15000)})
         .then(dataset=>({dataset,status:dataset?'READY':'ABSENT'}))
@@ -197,14 +180,16 @@ export async function runV8LiveCapture(client,options={}){
       &&(row.stage!=='FINAL'||row.exhibition_complete===true));
     todo.sort((a,b)=>Number(a.race_date!==today)-Number(b.race_date!==today)||Number(!missingStage(a))-Number(!missingStage(b))||utcMs(a.deadline)-utcMs(b.deadline));
     const work=todo.slice(0,MAX_FORECASTS_PER_RUN);
-    const baselineKeys=[...new Set(work.map(r=>selectCaptureBaseline(byRace.get(r.id)||[])?.forecast_key).filter(Boolean))];
+    // Exact-date reference coverage was verified above. No archive-wide key
+    // aggregate: its cost used to grow with every historical forecast.
     const baselineCounts=new Map();
-    if(baselineKeys.length){
-      const grouped=await sr.V8RaceForecast.aggregate({query:{forecast_key:{$in:baselineKeys}},groupBy:'forecast_key'});
-      if(!Array.isArray(grouped?.rows)||grouped.truncated===true)throw new Error('BASELINE_COUNTS_INCOMPLETE');
-      for(const row of grouped.rows)baselineCounts.set(row.forecast_key,row.count);
-    }
-    if(work.length<todo.length){summary.partial=true;pendingQueue('BATCH_LIMIT');}
+    for(const row of prior)baselineCounts.set(row.forecast_key,(baselineCounts.get(row.forecast_key)||0)+1);
+    const baselineIndices=[...new Map(work.map(r=>selectCaptureBaseline(byRace.get(r.id)||[])).filter(Boolean).map(row=>[row.id,row])).values()];
+    const baselineBodies=await readForecastBodies(sr,baselineIndices,{budget:phaseBudget(15000)});
+    // Covered stages outside this batch are refresh checks, not missing forecasts.
+    for(const race of todo)if(!missingStage(race))pending.delete(race.id);
+    summary.refresh_deferred_count=todo.slice(work.length).filter(race=>!missingStage(race)).length;
+    if([...pending.values()].some(row=>row.phase==='QUEUE'&&!work.some(race=>race.race_key===row.race_key))){summary.partial=true;pendingQueue('BATCH_LIMIT');}
     trace('READ_ENTRIES_AND_SNAPSHOTS');
     const [entryRows,recentLaneRead,venueRead,sujiReads,weatherReads]=await Promise.all([
       readV8Rows(sr.RaceEntry,{race_id:{$in:work.map(r=>r.id)}},{budget:phaseBudget(15000),maxPages:4}),
@@ -231,6 +216,34 @@ export async function runV8LiveCapture(client,options={}){
     summary.venue_weather={ready:0,unavailable:0,build_attempts:0};
     summary.venue_suji={ready:0,unavailable:0,cold_build_attempts:0};
     const entriesByRace=groupBy(entryRows,'race_id');
+    const finalIds=work.filter(r=>r.race_date===today&&(r.exhibition_ready===true||hasExhibition(entriesByRace.get(r.id)||[]))).map(r=>r.id);
+    // Three bounded batch reads replace up to 72 per-race filter calls.
+    const [resultRows,quoteRows,weatherRows]=await Promise.all([
+      readV8Rows(sr.RaceResult,{race_id:{$in:work.map(r=>r.id)}},{budget:phaseBudget(12000),maxPages:8}),
+      finalIds.length?readV8Rows(sr.OddsSnapshot,{race_id:{$in:finalIds},stage:'FINAL'},{budget:phaseBudget(12000),maxPages:12,sort:'-captured_at'}):[],
+      finalIds.length?readV8Rows(sr.V7WeatherObservation,{race_id:{$in:finalIds},kind:'PRE_REFERENCE'},{budget:phaseBudget(10000),maxPages:8})
+        .catch(error=>{console.warn('[V8_WEATHER] optional batch unavailable');return [];}):[]
+    ]);
+    const resultsByRace=groupBy(resultRows,'race_id'),quotesByRace=groupBy(quoteRows,'race_id'),weatherByRace=groupBy(weatherRows,'race_id');
+    const saveQueue=[];
+    const flushForecasts=async()=>{
+      if(!saveQueue.length)return;
+      const queued=saveQueue.splice(0),evidence=new Map(queued.map(item=>[item.record.forecast_key,item.evidence]));
+      trace('SAVE_FORECAST');racePhase='SAVE_FORECAST';
+      const confirmed=await appendForecastBatch(sr,queued.map(item=>item.record),{budget:phaseBudget(12000)});
+      for(const {row:record,created} of confirmed){
+        saved.add(record.forecast_key);
+        const list=byRace.get(record.race_id)||[];list.push(record);byRace.set(record.race_id,list);
+        savedWork(record);
+        if(!created){summary.existing++;continue;}
+        summary.created++;summary[record.stage==='DAY_BEFORE'?'day_before':record.stage==='PRE'?'pre':'final']++;
+        const source=evidence.get(record.forecast_key);
+        if(source?.applied_boats>0)summary.racer_term.enriched_forecasts++;
+        else {const reason=source?.reason||'NOT_APPLIED';summary.racer_term.skipped[reason]=(summary.racer_term.skipped[reason]||0)+1;}
+        if(record.decision?.status==='BUY')summary.buys++;
+        if(utcMs(record.created_date)>=utcMs(record.deadline)-60000)pending.set(record.race_id,{race_key:record.race_key,stage:record.stage,phase:'SAVE_FORECAST',code:'PERSISTED_TOO_LATE_EXCLUDED',retryable:false});
+      }
+    };
     trace('CAPTURE_RACES');
     for(const race of work){
       if(summary.created>=MAX_FORECASTS_PER_RUN){summary.partial=true;pendingQueue('BATCH_LIMIT');break;}
@@ -379,18 +392,13 @@ export async function runV8LiveCapture(client,options={}){
         const fresh=await sr.Race.get(race.id);
         if(!fresh||fresh.race_key!==race.race_key||['finished','cancelled'].includes(fresh.status)||utcMs(fresh.deadline)<=Date.now()+90000){hold('RACE_CHANGED_OR_CLOSED');continue;}
         racePhase='READ_RESULT';
-        const results=await readV8Rows(sr.RaceResult,{race_id:race.id},{budget:phaseBudget(8000),maxPages:2});
+        const results=resultsByRace.get(race.id)||[];
         if(expired()){stopForBudget();break;}
         if(results.some(r=>r.is_finished||r.result_status==='RESULT_FINAL')){hold('RESULT_ALREADY_AVAILABLE');continue;}
         let odds=null,weather=null;
         if(stage==='FINAL'){
           racePhase='READ_QUOTES';
-          const readBudget=phaseBudget(15000);
-          const [quotes,weathers]=await Promise.all([
-            readV8Rows(sr.OddsSnapshot,{race_id:race.id,stage:'FINAL'},{budget:readBudget,maxPages:3,sort:'-captured_at'}),
-            readV8Rows(sr.V7WeatherObservation,{race_id:race.id,kind:'PRE_REFERENCE'},{budget:readBudget,maxPages:2})
-              .catch(error=>{console.warn('[V8_WEATHER] optional observation unavailable',String(error?.message||error).slice(0,120));return [];})
-          ]);
+          const quotes=quotesByRace.get(race.id)||[],weathers=weatherByRace.get(race.id)||[];
           const quoteNow=Date.now(),quoteCutoff=utcMs(fresh.deadline)-60000;
           const eligibleQuotes=quotes.filter(q=>q.stage==='FINAL'&&q.race_id===fresh.id
             &&[q.captured_at,q.created_date].every(value=>utcMs(value)!=null&&utcMs(value)<=quoteNow&&utcMs(value)<quoteCutoff)
@@ -404,7 +412,7 @@ export async function runV8LiveCapture(client,options={}){
         const baselineIndex=selectCaptureBaseline(records);
         racePhase='READ_BASELINE_DETAIL';
         if(baselineIndex)trace('READ_BASELINE_DETAIL');
-        const hydrated=await hydrateBaseline(sr,baselineIndex,fresh,phaseBudget(10000),baselineCounts);
+        const hydrated=await hydrateBaseline(sr,baselineIndex,fresh,phaseBudget(10000),baselineCounts,baselineBodies);
         if(hydrated.reason){hold(hydrated.reason);continue;}
         if(expired()){stopForBudget();break;}
         const baseline=hydrated.baseline;
@@ -464,27 +472,15 @@ export async function runV8LiveCapture(client,options={}){
           continue;
         }
         if(utcMs(fresh.deadline)<=Date.now()+90000){hold('CUTOFF');continue;}
-        // Date equality bounds the key check; never scan/sort the full archive.
-        racePhase='CHECK_FORECAST_KEY';
-        const same=await sr.V8RaceForecast.filter({race_date:race.race_date,forecast_key:output.record.forecast_key},'-created_date',2);
-        if(!Array.isArray(same))throw new Error('KEY_READ_INVALID');
-        if(same.length){if(same.length>1)hold('FORECAST_KEY_CONFLICT');else {summary.existing++;savedWork(output.record);}continue;}
         if(expired()){stopForBudget();break;}
-        if(utcMs(fresh.deadline)<=Date.now()+90000){hold('CUTOFF');continue;}
-        trace('SAVE_FORECAST');
-        racePhase='SAVE_FORECAST';
-        const record=await appendForecastWithReference(sr,output.record);
-        if(!record?.id)throw new Error('SAVE_NOT_CONFIRMED');
-        saved.add(output.record.forecast_key);records.push(record);byRace.set(race.id,records);
-        summary.created++;summary[stage==='DAY_BEFORE'?'day_before':stage==='PRE'?'pre':'final']++;
-        savedWork(record);
-        if(racerEvidence.provenance.applied_boats>0)summary.racer_term.enriched_forecasts++;
-        else {const reason=racerEvidence.provenance.reason||'NOT_APPLIED';summary.racer_term.skipped[reason]=(summary.racer_term.skipped[reason]||0)+1;}
-        if(record.decision?.status==='BUY')summary.buys++;
-        if(utcMs(record.created_date)==null||utcMs(record.created_date)>=utcMs(record.deadline)-60000)hold('PERSISTED_TOO_LATE_EXCLUDED');
+        // Four-key duplicate checks and readback receipts replace per-row reads.
+        // A near-cutoff candidate is flushed immediately, never left in memory.
+        saveQueue.push({record:output.record,evidence:racerEvidence.provenance});
+        pending.set(race.id,{race_key:race.race_key,stage,phase:'SAVE_FORECAST',code:'SAVE_PENDING',retryable:true});
+        if(saveQueue.length===4||utcMs(fresh.deadline)<Date.now()+120000)await flushForecasts();
       }catch(error){
         const failure=classifyLiveFailure(error,racePhase);
-        summary.errors++;waitFor(failure.code,failure.retryable);
+        summary.errors++;summary.last_failure=failure;waitFor(failure.code,failure.retryable);
         console.error('[V8_CAPTURE_RACE_FAILURE]',JSON.stringify({race_key:race.race_key,stage,...failure}));
         if(!failure.retryable){summary.ok=false;summary.error='LIVE_CAPTURE_FAILED';summary.fatal=failure;break;}
         summary.partial=true;
@@ -492,6 +488,7 @@ export async function runV8LiveCapture(client,options={}){
         if(expired()){stopForBudget();break;}
       }
     }
+    if(!summary.fatal&&!expired()&&summary.last_failure?.http_status!==429){trace('SAVE_FORECASTS');await flushForecasts();}
     trace('COMPLETE');return finish();
   }catch(error){console.error('[V8_CAPTURE_FAILURE]',JSON.stringify({phase,elapsed_ms:Date.now()-started,
     kind:['Error','TypeError','RangeError','ReferenceError','SyntaxError','AbortError','TimeoutError'].includes(error?.name)?error.name:'UnknownError',

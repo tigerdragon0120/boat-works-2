@@ -70,6 +70,9 @@ export default async function(req:Request):Promise<Response>{
   if(!['day','race','verification'].includes(mode))return Response.json({ok:false,error:'INVALID_MODE'},{status:400});
   if(mode==='verification'&&!admin)return Response.json({ok:false,error:'Forbidden'},{status:403});
   const now=Date.now(),budget=now+35000;
+  // Public entities use the request's caller, not the shared collector identity.
+  // Private settlement/evidence reads retain their existing authorization path.
+  const publicEntities=client.entities;
   let phase='READ_RACES';
   const readCounts:Record<string,number>={},readElapsed:Record<string,number>={},selectedCounts:Record<string,number>={};
   const diagnosticState=()=>({phase,mode,elapsed_ms:Math.max(0,Date.now()-started),read_rows:{...readCounts},read_ms:{...readElapsed},selected_rows:{...selectedCounts}});
@@ -78,7 +81,8 @@ export default async function(req:Request):Promise<Response>{
     const readStarted=Date.now();
     try{
       const fields=mode==='verification'?verificationFields[name]:mode==='day'&&name==='V8ForecastVerification'?dayVerificationFields:name==='Race'&&mode!=='verification'?raceDisplayFields:null;
-      const rows=await readV8Rows(sr[name],filter,{...options,...(fields?{fields}:{})});
+      const reader=['Race','V8RaceForecast','OddsSnapshot'].includes(name)?publicEntities[name]:sr[name];
+      const rows=await readV8Rows(reader,filter,{...options,...(fields?{fields}:{})});
       readCounts[name]=(readCounts[name]||0)+rows.length;readElapsed[name]=(readElapsed[name]||0)+Math.max(0,Date.now()-readStarted);
       return rows;
     }
@@ -133,7 +137,7 @@ export default async function(req:Request):Promise<Response>{
     let query:any={},raceQuery:any={},races:any[]=[],dates:string[]=[];
     if(mode==='race'){
       if(typeof body.race_id!=='string'||!/^[a-zA-Z0-9_-]{5,80}$/.test(body.race_id))return Response.json({ok:false,error:'INVALID_RACE'},{status:400});
-      const race=await sr.Race.get(body.race_id);
+      const race=await publicEntities.Race.get(body.race_id).catch((error:any)=>Number(error?.status||error?.response?.status)===404?null:Promise.reject(error));
       if(!race?.id)return Response.json({ok:false,error:'RACE_NOT_FOUND'},{status:404});
       if(typeof race.race_key!=='string'||!race.race_key)return Response.json({ok:false,error:'RACE_IDENTITY_UNVERIFIED'},{status:409});
       // A single ID lookup cannot establish uniqueness of the logical race.
@@ -174,7 +178,7 @@ export default async function(req:Request):Promise<Response>{
     const wantExternal=admin&&mode!=='day'&&(mode!=='race'||body.tabs==='external');
     const indexOnly=mode!=='verification';
     const [raw,externalRaw,verificationRaw,theories,displayOdds]=await Promise.all([
-      indexOnly?readForecastReferences(sr,dates,{budget})
+      indexOnly?readForecastReferences(publicEntities,dates,{budget,raceId:mode==='race'?body.race_id:null})
         .then(rows=>mode==='race'?rows.filter(row=>row.race_id===body.race_id):rows)
         :readEntity('V8RaceForecast',query,{budget,maxPages:24}),
       wantExternal?(mode==='race'?readOptional('V8ExternalPrediction',query,{budget:Math.min(budget,Date.now()+8000),maxPages:30}):readEntity('V8ExternalPrediction',query,{budget,maxPages:30})):Promise.resolve([]),
@@ -224,7 +228,7 @@ export default async function(req:Request):Promise<Response>{
       // their saved odds, source ID and original timestamps.
       const bodyIds=[...new Set<string>([...selected.keys(),...replaySelected.keys(),...buys.map(b=>b.id)])];
       for(let i=0;i<bodyIds.length;i+=4){
-        const hydrated=await Promise.all(bodyIds.slice(i,i+4).map(id=>readForecastBody(sr,byId.get(id))));
+        const hydrated=await Promise.all(bodyIds.slice(i,i+4).map(id=>readForecastBody(publicEntities,byId.get(id))));
         for(const row of hydrated)bodies.set(row.id,row);
       }
       selectedCounts.hydrated_forecasts=bodies.size;
@@ -281,7 +285,11 @@ export default async function(req:Request):Promise<Response>{
       policies:{buy_evaluation:'FIRST_PUBLISHED_BUY_PER_RACE',forecast_evaluation:'LATEST_STAGE_BEFORE_DEADLINE',replay_evaluation:'POST_DEADLINE_RECONSTRUCTION_SEPARATE_COHORT',all_races_research:true,stake_per_ticket:100,research_only:true,external_automatic_collection:'NOT_CONNECTED',weather_forecast:'NOT_CONNECTED',tide:'NOT_CONNECTED'}
     };
     phase='SERIALIZE_RESPONSE';
-    const response=Response.json(payload,{headers:{'Cache-Control':'private, no-store'}});
+    const response=Response.json(admin&&body.diagnostic_only===true?{ok:true,mode,race_date:payload.race_date,
+      races:payload.races.length,forecasts:payload.forecasts.length,replay_forecasts:payload.replay_forecasts.length,
+      verifications:payload.verifications.length,coverage:payload.coverage,unavailable,
+      payload_bytes:new TextEncoder().encode(JSON.stringify(payload)).byteLength,diagnostic:diagnosticState()}:payload,
+      {headers:{'Cache-Control':'private, no-store'}});
     if(mode==='verification')console.info('[V8_READ_DONE]',JSON.stringify(diagnosticState()));
     return response;
   }catch(error:any){

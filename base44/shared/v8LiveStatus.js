@@ -26,7 +26,9 @@ export function classifyLiveFailure(error,phase){
   const value=error?.http_status??error?.response?.status??error?.status;
   const status=typeof value==='number'?value:typeof value==='string'&&/^\d{3}$/.test(value)?Number(value):null;
   const http_status=Number.isInteger(status)&&status>=100&&status<=599?status:null;
-  const base={phase:safeCode(phase),kind:safeKind(error),http_status,retryable:false};
+  const text=String(error?.response?.data?.message||error?.response?.data?.detail||error?.message||'');
+  const quota=http_status===429?(/traffic|volume|bandwidth/i.test(text)?'TRAFFIC_VOLUME':/\b(filter|list|count)\b/i.test(text)?'FILTER_COUNT':/\bget\b/i.test(text)?'GET_COUNT':'UNSPECIFIED'):null;
+  const base={phase:safeCode(phase),kind:safeKind(error),http_status,retryable:false,...(quota?{quota}:{} )};
   if(bugKinds.has(error?.name)||phase==='BUILD_FORECAST')return {...base,code:'IMPLEMENTATION_ERROR'};
   if(http_status===401||http_status===403)return {...base,code:'ACCESS_DENIED'};
   // readV8Rows supplies this only for an observed transport failure. Generic
@@ -36,8 +38,8 @@ export function classifyLiveFailure(error,phase){
     return {...base,code:http_status===429?'RATE_LIMIT_BACKOFF':'SOURCE_REQUEST_TRANSIENT',retryable:true};
   if(networkCodes.has(error?.code)||['AbortError','TimeoutError'].includes(error?.name))
     return {...base,code:'SOURCE_TRANSPORT_TRANSIENT',retryable:true};
-  if(phase==='SAVE_FORECAST'&&error?.message==='SAVE_NOT_CONFIRMED')
-    return {...base,code:'SAVE_NOT_CONFIRMED',retryable:true};
+  if((phase==='SAVE_FORECAST'||phase==='SAVE_FORECASTS')&&['SAVE_NOT_CONFIRMED','FORECAST_BATCH_CUTOFF','FORECAST_BATCH_RACE_CHANGED'].includes(error?.message))
+    return {...base,code:error.message,retryable:true};
   return {...base,code:http_status?'SOURCE_REQUEST_REJECTED':'UNEXPECTED_FAILURE'};
 }
 
@@ -60,6 +62,8 @@ export function liveJobSummary(result){
     created:count(work.created),existing:count(work.existing),attempted:count(work.attempted),
     pending_count:count(work.pending_count),retry_pending_count:count(work.retry_pending_count),
     reason_counts:Object.fromEntries(Object.entries(work.reason_counts||{}).filter(([key,value])=>safeCode(key)===key&&count(value)>0)),
+    last_failure:work.last_failure?{phase:safeCode(work.last_failure.phase),code:safeCode(work.last_failure.code),
+      http_status:work.last_failure.http_status||null,quota:work.last_failure.quota||null}:null,
     pending,pending_truncated:work.pending_truncated===true||count(work.pending_count)>pending.length,
     next_retry_policy:'NEXT_SCHEDULED_RUN',fatal};
 }
@@ -88,7 +92,7 @@ export async function persistLiveStatus(client,result,{deadlineMs=Date.now()+STA
   if(result?.skipped==='locked'||work.skipped==='locked')return {...result,worker_completed:false,result_status:'SKIPPED',status_persisted:false};
   if(['INVALID_LIVE_DATE','INVALID_RACE_KEYS'].includes(result?.error||work.error))
     return {...result,ok:false,worker_completed:false,result_status:'REJECTED',status_persisted:false};
-  const job=liveJobSummary(result),entity=client?.asServiceRole?.entities?.AutoUpdateStatus;
+  const job=liveJobSummary(result),entity=client?.entities?.AutoUpdateStatus||client?.asServiceRole?.entities?.AutoUpdateStatus;
   const deadline=Math.min(deadlineMs,Date.now()+STATUS_SAVE_BUDGET_MS);
   let lastError=new Error('STATUS_SAVE_BUDGET_EXHAUSTED'),lastReadError=null,attempts=0;
   for(let attempt=0;attempt<=statusRetryDelays.length&&Date.now()<deadline;attempt++)try{
@@ -98,7 +102,7 @@ export async function persistLiveStatus(client,result,{deadlineMs=Date.now()+STA
     // append a second status row with the same logical identity.
     const reader={filter:async(...args)=>{try{return await entity.filter(...args);}catch(error){lastReadError=error;throw error;}}};
     const rows=await readV8Rows(reader,{name:LIVE_STATUS_NAME},{budget:deadline,maxPages:2,
-      fields:['id','name','status','last_updated','job_summary.started_at','job_summary.result_status']});
+      fields:['id','name','status','last_updated','job_summary']});
     lastReadError=null;
     if(rows.length>1)throw new Error('STATUS_IDENTITY_AMBIGUOUS');
     const old=rows[0];
@@ -126,7 +130,7 @@ export async function persistLiveStatus(client,result,{deadlineMs=Date.now()+STA
     const failure=classifyLiveFailure(error,'SAVE_JOB_STATUS');
     // The shared paging helper intentionally sanitizes provider errors. Retain
     // this read's cooldown locally so an outer retry cannot ignore Retry-After.
-    const delay=Math.max(statusRetryDelays[attempt]??Infinity,statusRetryAfterMs(error)??statusRetryAfterMs(lastReadError)??0);
+    const delay=Math.max(statusRetryDelays[attempt]??Infinity,statusRetryAfterMs(error)??statusRetryAfterMs(lastReadError)??(failure.http_status===429?60000:0));
     if(!failure.retryable||!Number.isFinite(delay)||Date.now()+delay>=deadline)break;
     await sleep(delay);
   }

@@ -231,6 +231,10 @@ async function buildResearchRowsUnlocked(sr,date,options={}){
   const finalTarget=completedFor?(previous.final_sweep_for===completedFor&&Number.isInteger(previous.final_sweep_target_cycle)
     ?previous.final_sweep_target_cycle:cycles+(index===0?1:2)):null;
   let batchSize=Math.max(1,Math.min(BATCH_RACES,Number(previous.batch_races)||BATCH_RACES));
+  // A fully built research date used to scan every race again in one run,
+  // making hundreds of shared-caller reads despite creating no rows.
+  // Cursor continuation bounds work even when the archive reaches millions.
+  const maxBatches=3;let readBatches=0;
   const visitedKeys=new Set();
   const failures=new Map((Array.isArray(previous.failed_units)?previous.failed_units:[])
     .filter(item=>item?.key&&units.some(unit=>unitKey(unit)===item.key)).map(item=>[item.key,item]));
@@ -255,7 +259,7 @@ async function buildResearchRowsUnlocked(sr,date,options={}){
     summary.errors++;summary.ok=false;
   };
   const due=unit=>{const at=timestamp(failures.get(unitKey(unit))?.next_retry_at);return at==null||at<=Date.now();};
-  while(visited<units.length&&Date.now()<readBudget&&(summary.created+(summary.dry_run_count||0))<maxRows){
+  while(readBatches<maxBatches&&visited<units.length&&Date.now()<readBudget&&(summary.created+(summary.dry_run_count||0))<maxRows){
     if(!due(units[index])){advance();continue;}
     const batchStartVisited=visited;
     const batchUnits=[],batchRaces=new Map();
@@ -264,7 +268,7 @@ async function buildResearchRowsUnlocked(sr,date,options={}){
       if(!batchRaces.has(unit.race.id)&&batchRaces.size>=batchSize)break;
       batchRaces.set(unit.race.id,unit.race);batchUnits.push(unit);
     }
-    const ids=[...batchRaces.keys()];
+    const ids=[...batchRaces.keys()];readBatches++;
     let stubs,results,proof,verifications,existing;
     try{
       [stubs,results,proof,verifications,existing]=await Promise.all([
@@ -370,6 +374,8 @@ async function buildResearchRowsUnlocked(sr,date,options={}){
   summary.remaining=new Set([...units.filter(unit=>!visitedKeys.has(unitKey(unit))).map(unitKey),...failures.keys()]).size;
   if(failures.size)summary.ok=false;
   summary.sweep_complete=visited>=units.length;
+  summary.read_batches=readBatches;
+  summary.deferred_by_read_budget=!summary.sweep_complete&&readBatches>=maxBatches;
   const cursor={revision:RESEARCH_TABLE_REVISION,next_race_key:units[index].race.race_key,next_stage:units[index].stage,
     cycles,batch_races:batchSize,updated_at:new Date().toISOString(),failed_units:[...failures.values()],
     ...(completedFor?{final_sweep_for:completedFor,final_sweep_target_cycle:finalTarget,
@@ -418,4 +424,3 @@ export async function readResearchRows(sr,date,options={}){
   }));
   return {ok:true,date,coverage:researchCoverage(rows,races),rows:compact};
 }
-

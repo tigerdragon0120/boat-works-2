@@ -37,7 +37,7 @@ const retryAfterMs=error=>{
 // by the entity schema, so never infer index existence from a field's name.
 // A 204-ID $in query took 12.2s versus 0.2s for an exact-date projection.
 // Public day/capture paths use the rebuildable V8ForecastReadModel instead.
-export async function readV8Rows(entity,query,{budget=Date.now()+25000,maxPages=40,sort='-created_date',fields}={}) {
+export async function readV8Rows(entity,query,{budget=Date.now()+25000,maxPages=40,sort='-created_date',fields,pageSize=200}={}) {
   // Match the deployed cursor contract used by existing successful collectors.
   // Arrays and incomplete pages are never interpreted as a complete ledger.
   let stopped=false,lastHttpStatus=null,lastTransient=false,retryBudgetExhausted=false;
@@ -58,7 +58,9 @@ export async function readV8Rows(entity,query,{budget=Date.now()+25000,maxPages=
         lastTransient=transientReadError(error,lastHttpStatus);
         if(stopped||attempt===2||!lastTransient)throw new Error('READ_ATTEMPT_FAILED');
         const retryAfter=retryAfterMs(error);
-        const delay=Math.max(retryBackoff[attempt],retryAfter??0);
+        // Missing Retry-After is not permission to retry a quota failure in
+        // 200ms. Defer beyond this invocation's budget instead of amplifying it.
+        const delay=Math.max(retryBackoff[attempt],retryAfter??(lastHttpStatus===429?60000:0));
         if(!Number.isFinite(delay)||Date.now()+delay>=budget){retryBudgetExhausted=true;throw new Error('READ_RETRY_BUDGET');}
         // 読取上限(429)のRetry-Afterが10秒を超える場合だけ、呼び出し側の予算内で
         // 待って同じページから再開する。通信エラーは従来どおり短い待機で打ち切る。
@@ -72,7 +74,7 @@ export async function readV8Rows(entity,query,{budget=Date.now()+25000,maxPages=
   };
   // ページ単位の待機は呼び出し側の予算まで許容する(429の待機で打ち切らない)。
   const page=await fetchAllPaged(fetchPage,query,
-    {pageSize:200,maxPages,sort,deadlineMs:budget,
+    {pageSize:Math.max(1,Math.min(200,Math.floor(pageSize)||200)),maxPages,sort,deadlineMs:budget,
       pageTimeoutMs:Math.min(40000,Math.max(READ_PAGE_TIMEOUT_MS,budget-Date.now()))});
   stopped=true;
   if(!page.complete){

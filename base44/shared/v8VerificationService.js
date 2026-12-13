@@ -3,8 +3,10 @@ import {acquireLock,releaseLock} from './concurrencyLock.js';
 import {jstDate,dateValid,readV8Rows} from './v8Repository.js';
 import {recoverRaceResearchInputs} from './v8ResearchRecovery.js';
 import {runV8VerifyForecasts} from './v8VerificationRunner.js';
+import {operationalReadClient} from './v8OperationalReadClient.js';
 
 export async function runV8VerificationService(client,options={}){
+  client=operationalReadClient(client);
   const started=Date.now(),today=jstDate(),requested=options.race_date;
   if(requested!=null&&(!dateValid(requested)||requested>today))throw new Error('INVALID_VERIFICATION_DATE');
   const dates=requested?[requested]:[today,jstDate(-1),jstDate(-2)];

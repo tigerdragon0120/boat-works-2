@@ -52,7 +52,7 @@ export async function runV8ReplayForecasts(client    ,options              ={}){
     if(!lock)return {...summary,skipped:'locked'};
     const [races,prior]=await Promise.all([
       readV8Rows(sr.Race,{race_date:{$in:dates}},{budget,maxPages:12}),
-      readForecastReferences(sr,dates,{budget})
+      readForecastReferences(sr,dates,{budget,view:'capture',verify:true,allowArchive:true})
     ]);
     const unique=[...groupBy(races,'race_key').values()].filter(group=>group.length===1).map(group=>group[0]);
     const closed=unique.filter(race=>race.status!=='cancelled'&&utcMs(race.deadline)!=null&&utcMs(race.deadline)<=Date.now());

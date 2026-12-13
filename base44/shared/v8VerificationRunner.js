@@ -5,6 +5,7 @@ import {settleForecast,settleReplayForecast,settleExcludedForecast,settleExterna
 import {hasCompleteResultDetails} from './v8ResultDetails.js';
 import {utcMs} from './v7FeatureObservation.js';
 import {validateResearchRace} from './v8ResearchRaceDeadline.js';
+import {readForecastReferences} from './v8ForecastReadStore.js';
 
 // readV8Rows emits bounded diagnostic codes. Never include response bodies or
 // arbitrary transport messages in logs, which could contain credentials.
@@ -55,7 +56,7 @@ export async function runV8VerifyForecasts(client    ,options    ={}){
     const readBudget=inputBudget;
     // Read the complete identity index without loading large frozen model inputs.
     const readLedgers=days=>Promise.all([
-      readIdentityLedger('V8RaceForecast',readVerificationForecastIndex(sr.V8RaceForecast,{race_date:{$in:days}},{budget:readBudget,maxPages:140})),
+      readIdentityLedger('V8RaceForecast',readForecastReferences(sr,days,{budget:readBudget,view:'capture',verify:true,allowArchive:true})),
       readIdentityLedger('V8ExternalPrediction',readV8Rows(sr.V8ExternalPrediction,{race_date:{$in:days}},{budget:readBudget,maxPages:40})),
       readIdentityLedger('V8ForecastVerification',readV8Rows(sr.V8ForecastVerification,{race_date:{$in:days}},{budget:readBudget,maxPages:140,fields:['id','revision','source_kind','forecast_id','external_id','verification_key']}))
     ]);
@@ -129,7 +130,7 @@ export async function runV8VerifyForecasts(client    ,options    ={}){
       for(const {item:stub,race,results,proof} of batch){
         const matches=fullById.get(stub.row.id)||[];
         const row=stub.kind==='EXTERNAL'?stub.row:matches.length===1?matches[0]:null;
-        if(!row||row.forecast_key!==stub.row.forecast_key||row.race_id!==stub.row.race_id||row.generated_at!==stub.row.generated_at||row.created_date!==stub.row.created_date){hold('SOURCE_CHANGED_OR_MISSING');continue;}
+        if(!row||row.forecast_key!==stub.row.forecast_key||row.race_id!==stub.row.race_id||utcMs(row.generated_at)!==utcMs(stub.row.generated_at)||utcMs(row.created_date)!==utcMs(stub.row.created_date)){hold('SOURCE_CHANGED_OR_MISSING');continue;}
         const item={kind:stub.kind,row};
         const raceMatch=validateResearchRace(item.row,race,item.kind);
         if(!raceMatch.ok){hold(raceMatch.reason);continue;}

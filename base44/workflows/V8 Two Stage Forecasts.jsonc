@@ -22,10 +22,46 @@
     "document": {
       "dsl": "1.0.0",
       "name": "v8_two_stage_forecasts",
-      "version": "1.2.0",
+      "version": "1.3.0",
       "namespace": "base44"
     },
     "do": [
+      {
+        "prepare_references": {
+          "call": "invoke_backend_function",
+          "with": {
+            "function_name": "v8GenerateLiveForecasts",
+            "args": {
+              "mode": "prepare_read_model"
+            }
+          },
+          "then": "check_references",
+          "x-base44": {
+            "title": "\u5f53\u65e5\u30fb\u7fcc\u65e5\u306e\u53c2\u7167\u8868\u3092\u78ba\u8a8d",
+            "description": "\u53c2\u7167\u8868\u306e\u4fee\u5fa9\u3092\u751f\u6210\u30fb\u516c\u958b\u753b\u9762\u304b\u3089\u5206\u96e2\u3002\u6b63\u672c\u306e\u4e88\u60f3\u306f\u5909\u66f4\u3057\u306a\u3044\u3002"
+          }
+        }
+      },
+      {
+        "check_references": {
+          "switch": [
+            {
+              "when": "${ .prepare_references.ok == true }",
+              "then": "capture",
+              "x-base44": {
+                "title": "\u53c2\u7167\u8868\u306e\u78ba\u8a8d\u5b8c\u4e86"
+              }
+            },
+            {
+              "when": "${ true }",
+              "then": "end"
+            }
+          ],
+          "x-base44": {
+            "title": "\u53c2\u7167\u8868\u306e\u6e96\u5099\u72b6\u614b\u3092\u78ba\u8a8d"
+          }
+        }
+      },
       {
         "capture": {
           "call": "invoke_backend_function",

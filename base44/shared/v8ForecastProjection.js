@@ -1,5 +1,6 @@
 // A rebuildable public index, never a second authoritative prediction store.
 import {utcMs} from './v7FeatureObservation.js';
+import {projectCaptureIndex} from './v8ForecastCaptureIndex.js';
 export function normalizeForecastClocks(row){
   const out={...row};
   for(const key of ['created_date','updated_date'])if(row?.[key]!=null){
@@ -7,7 +8,7 @@ export function normalizeForecastClocks(row){
   }
   return out;
 }
-export const FORECAST_PROJECTION_REVISION='V8_FORECAST_READ_1';
+export const FORECAST_PROJECTION_REVISION='V8_FORECAST_READ_2';
 export const FORECAST_READ_FIELDS=[
   'id','revision','forecast_key','race_id','race_key','race_date','venue_code','venue_name','race_number',
   'stage','record_mode','deadline','generated_at','created_date','updated_date','input_as_of','quality',
@@ -40,11 +41,13 @@ export function forecastProjectionRecord(source){
   return {source_forecast_id:source.id,forecast_key:source.forecast_key,race_date:source.race_date,
     race_id:source.race_id,race_key:source.race_key,projection_revision:FORECAST_PROJECTION_REVISION,
     source_created_at:source.created_date,source_updated_at:source.updated_date||source.created_date,
-    forecast,projection_bytes:new TextEncoder().encode(JSON.stringify(forecast)).byteLength};
+    forecast,capture_index:projectCaptureIndex(forecast),
+    projection_bytes:new TextEncoder().encode(JSON.stringify(forecast)).byteLength};
 }
-export function validForecastProjection(row){
-  const f=row?.forecast;
-  return row?.projection_revision===FORECAST_PROJECTION_REVISION&&f?.id===row.source_forecast_id
+export function validForecastProjection(row,view='display'){
+  const f=view==='capture'?row?.capture_index:row?.forecast;
+  const revision=row?.projection_revision;
+  return (revision===FORECAST_PROJECTION_REVISION||view==='display'&&revision==='V8_FORECAST_READ_1')&&!!f&&f.id===row.source_forecast_id
     &&f.forecast_key===row.forecast_key&&f.race_id===row.race_id&&f.race_key===row.race_key
     &&f.race_date===row.race_date&&utcMs(f.created_date)!=null&&utcMs(f.created_date)===utcMs(row.source_created_at)
     &&utcMs(f.updated_date||f.created_date)===utcMs(row.source_updated_at);
