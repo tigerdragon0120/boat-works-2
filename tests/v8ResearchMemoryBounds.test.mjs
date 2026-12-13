@@ -189,3 +189,34 @@ test('the complete research worker computes identical finished coverage using pr
   assert.ok(env.calls.filter(call=>call.name==='RaceResult').every(call=>!call.options.fields.includes('boats')));
   assert.ok(env.calls.filter(call=>call.name==='V8ResearchDay').every(call=>!call.options.fields.includes('last_summary')));
 });
+
+test('a complete read model avoids archive filtering and tolerates equivalent SDK timestamp encodings',async t=>{
+  t.mock.timers.enable({apis:['Date'],now:NOW});
+  const source=saved('precision-source','PRE',{created_date:DAY+'T01:00:00.632000'});
+  const receipt=forecastProjectionRecord({...source,created_date:DAY+'T01:00:00.632033Z'});
+  const env=provider({V8RaceForecast:[source],V8ForecastReadModel:[{...receipt,id:'view'}]});
+  const rows=await readForecastReferences(env.entities,[DAY]);
+  assert.equal(rows.length,1);assert.equal(rows[0].id,source.id);
+  assert.equal(env.calls.some(call=>call.name==='V8RaceForecast'),false);
+  assert.equal(rows[0].boats,undefined);assert.equal(rows[0].racer_evidence,undefined);
+  const body=await readForecastBody(env.entities,rows[0]);
+  assert.equal(utcMs(body.created_date),utcMs(source.created_date));
+  assert.deepEqual(body.boats,source.boats);
+});
+
+test('repair adds only missing derived references and never changes frozen forecasts or LIVE/REPLAY provenance',async t=>{
+  t.mock.timers.enable({apis:['Date'],now:NOW});
+  const live=saved('live','PRE'),replay=saved('replay','FINAL',{record_mode:'REPLAY',decision:{status:'REPLAY'},
+    provenance:{result_excluded:true,reconstruction:true,input_fields_whitelisted:true}});
+  const originals=clone([live,replay]);
+  const env=provider({V8RaceForecast:[live,replay],V8ForecastReadModel:[]});
+  const rows=await readForecastReferences(env.entities,[DAY],{repair:true});
+  assert.equal(rows.length,2);assert.equal(env.data.V8ForecastReadModel.length,2);
+  assert.deepEqual(env.data.V8RaceForecast,originals);
+  assert.equal(rows[0].record_mode,'LIVE');assert.equal(rows[1].record_mode,'REPLAY');
+  assert.equal(rows[1].provenance.reconstruction,true);
+  const count=env.calls.length;
+  await readForecastReferences(env.entities,[DAY],{repair:true});
+  assert.equal(env.data.V8ForecastReadModel.length,2);
+  assert.ok(env.calls.slice(count).every(call=>call.name==='V8ForecastReadModel'));
+});

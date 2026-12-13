@@ -35,8 +35,8 @@ export async function readResearchForecastIndex(entity,query,options={}){
 }
 
 const sameArchiveIdentity=(row,stub)=>['id','forecast_key','race_id','race_key','race_date','revision',
-  'record_mode','stage','deadline','generated_at','created_date','input_as_of','exhibition_complete']
-  .every(key=>row?.[key]===stub?.[key]);
+  'record_mode','stage','deadline','generated_at','input_as_of','exhibition_complete']
+  .every(key=>row?.[key]===stub?.[key])&&utcMs(row?.created_date)===utcMs(stub?.created_date);
 
 export async function runV8ReplayForecasts(client    ,options              ={}){
   const sr=client.asServiceRole.entities,started=Date.now();

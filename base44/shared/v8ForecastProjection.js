@@ -1,4 +1,12 @@
 // A rebuildable public index, never a second authoritative prediction store.
+import {utcMs} from './v7FeatureObservation.js';
+export function normalizeForecastClocks(row){
+  const out={...row};
+  for(const key of ['created_date','updated_date'])if(row?.[key]!=null){
+    const at=utcMs(row[key]);if(at!=null)out[key]=new Date(at).toISOString();
+  }
+  return out;
+}
 export const FORECAST_PROJECTION_REVISION='V8_FORECAST_READ_1';
 export const FORECAST_READ_FIELDS=[
   'id','revision','forecast_key','race_id','race_key','race_date','venue_code','venue_name','race_number',
@@ -21,8 +29,9 @@ for(const path of FORECAST_READ_FIELDS){
 export function projectForecast(value,branch=tree){
   if(value==null||typeof value!=='object')return value;
   if(Array.isArray(value))return value.map(row=>projectForecast(row,branch));
-  return Object.fromEntries(Object.entries(branch).filter(([key])=>Object.hasOwn(value,key))
+  const out=Object.fromEntries(Object.entries(branch).filter(([key])=>Object.hasOwn(value,key))
     .map(([key,sub])=>[key,sub===true?value[key]:projectForecast(value[key],sub)]));
+  return branch===tree?normalizeForecastClocks(out):out;
 }
 export function forecastProjectionRecord(source){
   if(!source?.id||!source.forecast_key||!source.race_date||!source.race_id||!source.race_key||!source.created_date)
@@ -37,6 +46,6 @@ export function validForecastProjection(row){
   const f=row?.forecast;
   return row?.projection_revision===FORECAST_PROJECTION_REVISION&&f?.id===row.source_forecast_id
     &&f.forecast_key===row.forecast_key&&f.race_id===row.race_id&&f.race_key===row.race_key
-    &&f.race_date===row.race_date&&f.created_date===row.source_created_at
-    &&(f.updated_date||f.created_date)===row.source_updated_at;
+    &&f.race_date===row.race_date&&utcMs(f.created_date)!=null&&utcMs(f.created_date)===utcMs(row.source_created_at)
+    &&utcMs(f.updated_date||f.created_date)===utcMs(row.source_updated_at);
 }

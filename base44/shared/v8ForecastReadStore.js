@@ -1,5 +1,6 @@
 import {readV8Rows,dateValid} from './v8Repository.js';
-import {FORECAST_READ_FIELDS,forecastProjectionRecord,validForecastProjection,projectForecast} from './v8ForecastProjection.js';
+import {FORECAST_READ_FIELDS,forecastProjectionRecord,validForecastProjection,projectForecast,normalizeForecastClocks} from './v8ForecastProjection.js';
+import {utcMs} from './v7FeatureObservation.js';
 
 // Exact date partitions replace the large $in(race_id) query and global key scans.
 // A projection is usable only when it covers the complete authoritative ledger.
@@ -18,7 +19,7 @@ export async function readForecastReferences(sr,dates,{budget=Date.now()+25000,r
     }
     const count=await sr.V8RaceForecast.count({race_date});
     if(Number.isInteger(count)&&count>=0&&valid.length===references.length&&bySource.size===count){
-      output.push(...[...bySource.values()].map(row=>row.forecast));continue;
+      output.push(...[...bySource.values()].map(row=>projectForecast(row.forecast)));continue;
     }
     // Missing receipt after a confirmed archive save is repairable. Never treat
     // a failed/incomplete source read as an empty ledger or generate from it.
@@ -45,13 +46,15 @@ export async function appendForecastWithReference(sr,input){
   // Never retry the authoritative append if this derived receipt fails.
   try{await sr.V8ForecastReadModel.create(forecastProjectionRecord(record));}
   catch{console.warn('[V8_FORECAST_REFERENCE_PENDING]',JSON.stringify({id:record.id,race_date:record.race_date}));}
-  return record;
+  return normalizeForecastClocks(record);
 }
 
 // One immutable document by primary ID; no query-sort over the archive.
 export async function readForecastBody(sr,index){
   const row=await sr.V8RaceForecast.get(index.id);
-  if(!row||['id','forecast_key','race_id','race_key','race_date','revision','stage','record_mode','created_date','generated_at']
-    .some(key=>(row[key]??null)!==(index[key]??null)))throw new Error('FORECAST_BODY_IDENTITY_MISMATCH');
-  return row;
+  if(!row||['id','forecast_key','race_id','race_key','race_date','revision','stage','record_mode']
+    .some(key=>(row[key]??null)!==(index[key]??null))
+    ||['created_date','generated_at'].some(key=>utcMs(row[key])==null||utcMs(row[key])!==utcMs(index[key])))
+    throw new Error('FORECAST_BODY_IDENTITY_MISMATCH');
+  return normalizeForecastClocks(row);
 }

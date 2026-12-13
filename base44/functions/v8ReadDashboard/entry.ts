@@ -32,10 +32,8 @@ const verificationFields:Record<string,string[]>={
   V8ExternalPrediction:['id','use_scope','verification_eligible','race_id','race_key','race_date','venue_code','venue_name','race_number',
     'source_name','forecaster_name','stage','generated_at','recorded_at','created_date'],
 };
-// 予想1件は展開・根拠の生データを含み約500KB。1日分(約950件)を丸ごと読むと
-// 数百MBになり、読取がタイムアウトして収集と同時に表示できなくなる。
-// まず索引だけを読み、選ばれた行(各レースの最新段階・基準・価格確認済み)だけを
-// 本体として読み直す。表示に不要な生データは取得しない。
+// Day/capture discovery uses the derived read model. Race detail hydrates only
+// the selected primary IDs; immutable bodies never travel through day reads.
 const forecastIndexFields=['id','race_id','race_key','race_date','stage','revision','record_mode','forecast_key','deadline','created_date','generated_at','input_as_of','exhibition_complete','research_tickets','quality','priority_score','top_scenario_key','decision','comparison.baseline_id','baseline_id','final_selection.price_checked','final_selection.odds_snapshot_id','final_selection.odds_captured_at'];
 const dayForecastFields=['id','race_id','race_key','race_date','venue_code','venue_name','race_number','deadline','stage','record_mode','revision','forecast_key','generated_at','created_date','input_as_of','exhibition_complete','quality','research_tickets','priority_score','top_scenario_key','decision','final_selection','probability_model','comparison.baseline_id','baseline_id','scenarios.key','scenarios.label','scenarios.reason'];
 // 当日一覧も照合記録を全項目で返さない。表示と集計に必要な項目だけに絞る。
@@ -216,7 +214,7 @@ export default async function(req:Request):Promise<Response>{
     for(const final of [...latest,...replayLatest].filter(r=>r.stage==='FINAL')){const id=final.comparison?.baseline_id,row=id&&byId.get(id);if(row&&['DAY_BEFORE','PRE'].includes(row.stage))(row.record_mode==='REPLAY'?replaySelected:selected).set(id,row);}
     const ids=new Set(selected.keys()),replayIds=new Set(replaySelected.keys()),buyIds=new Set(buys.map(b=>b.id));
     selectedCounts.forecasts=selected.size;selectedCounts.replay_forecasts=replaySelected.size;selectedCounts.buy_forecasts=buys.length;
-    // 選ばれた行だけを本体で読む(レース詳細は全項目、当日一覧は表示に必要な項目)。
+    // Only race detail needs selected archive bodies; day summaries are already materialized.
     const bodies=new Map<string,any>();
     if(mode==='race'){
       phase='HYDRATE_FORECASTS';

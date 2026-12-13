@@ -49,7 +49,7 @@ async function exercise(t,{body={mode:'race',race_id:race.id},raceRows=[race],fo
   const sr={};
   for(const [name,rows] of Object.entries(rowsByEntity)){
     sr[name]={
-      get:async id=>{if(name==='Race'&&raceLookupError)throw raceLookupError;return structuredClone(rows.find(row=>row.id===id)||null);},
+      get:async id=>{if(name==='Race'&&raceLookupError)throw raceLookupError;return structuredClone(name==='Race'&&id===race.id?race:rows.find(row=>row.id===id)||null);},
       count:async query=>rows.filter(row=>matches(row,query)).length,
       async filter(query,options){
         calls.push({entity:name,query:structuredClone(query),options:structuredClone(options)});
@@ -150,13 +150,13 @@ test('day overview does not issue any new odds reads or include display-only odd
 test('day overview projects forecast and verification reads instead of loading full documents',async t=>{
   const out=await exercise(t,{body:{mode:'day',race_date:race.race_date}});
   assert.equal(out.response.status,200);
-  // 予想1件は約500KB。索引→選択→必要項目の順で読み、全項目の一括読取をしない。
+  // Legacy fallback is exact-date projected; the day board never hydrates bodies.
   const forecastCalls=out.calls.filter(call=>call.entity==='V8RaceForecast');
   assert.ok(forecastCalls.length>=1);
   assert.ok(forecastCalls.every(call=>Array.isArray(call.options.fields)&&call.options.fields.length));
   const bodyCall=forecastCalls.find(call=>Array.isArray(call.query.id?.$in));
-  assert.ok(bodyCall);
-  assert.ok(bodyCall.query.id.$in.length<=2);
+  assert.equal(bodyCall,undefined);
+  assert.ok(forecastCalls.every(call=>call.query.race_date===race.race_date));
   const verificationCalls=out.calls.filter(call=>call.entity==='V8ForecastVerification');
   assert.ok(verificationCalls.length>=1);
   assert.ok(verificationCalls.every(call=>Array.isArray(call.options.fields)&&call.options.fields.length));
