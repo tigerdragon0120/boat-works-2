@@ -1,0 +1,133 @@
+{
+  "name": "V9MeetCondition",
+  "type": "object",
+  "description": "\u540c\u4e00\u958b\u50ac\u306e\u5b9f\u8d70\u30c7\u30fc\u30bf\u304b\u3089\u4e8b\u524d\u8a08\u7b97\u3057\u305f\u9078\u624b\u306e\u7bc0\u9593\u30b3\u30f3\u30c7\u30a3\u30b7\u30e7\u30f3\u8a55\u4fa1\u3002\u74b0\u5883\u6761\u4ef6\u3092\u8003\u616e\u3057\u305f\u88dc\u6b63\u3042\u308a\u30fb\u306a\u3057\u306e\u4e21\u65b9\u3092\u4fdd\u6301\u3057\u3001\u4e88\u60f3\u6642\u306f\u3053\u306e\u4fdd\u5b58\u5024\u3060\u3051\u3092\u8aad\u3080(\u5b9f\u8d70\u30c7\u30fc\u30bf\u306e\u8aad\u307f\u76f4\u3057\u306f\u884c\u308f\u306a\u3044)\u3002\u7d50\u679c\u304c\u672a\u78ba\u5b9a\u306e\u30ec\u30fc\u30b9\u3084as_of\u3088\u308a\u5f8c\u306e\u60c5\u5831\u306f\u542b\u3081\u306a\u3044\u3002",
+  "properties": {
+    "condition_key": {
+      "type": "string",
+      "description": "race_date|venue_code|registration_number\u30021\u9078\u624b1\u958b\u50ac1\u884c\u3002"
+    },
+    "race_date": {
+      "type": "string",
+      "format": "date"
+    },
+    "venue_code": {
+      "type": "string"
+    },
+    "venue_name": {
+      "type": "string"
+    },
+    "registration_number": {
+      "type": "string"
+    },
+    "racer_name": {
+      "type": "string"
+    },
+    "revision": {
+      "type": "string",
+      "description": "\u8a55\u4fa1\u65b9\u5f0f\u306e\u7248\u3002\u7248\u304c\u5909\u308f\u3063\u305f\u884c\u306f\u518d\u5229\u7528\u3057\u306a\u3044\u3002"
+    },
+    "as_of": {
+      "type": "string",
+      "format": "date-time",
+      "description": "\u3053\u306e\u8a55\u4fa1\u304c\u5229\u7528\u53ef\u80fd\u306b\u306a\u3063\u305f\u6642\u523b\u3002\u4e88\u60f3\u751f\u6210\u6642\u523b\u3088\u308a\u5f8c\u306a\u3089\u4f7f\u7528\u3057\u306a\u3044\u3002"
+    },
+    "races_observed": {
+      "type": "number",
+      "description": "\u8a55\u4fa1\u306b\u4f7f\u3063\u305f\u5b9f\u8d70\u30ec\u30fc\u30b9\u6570(\u7d50\u679c\u78ba\u5b9a\u6e08\u307f\u306e\u307f)"
+    },
+    "races_scored": {
+      "type": "number",
+      "description": "\u30b3\u30fc\u30b9\u5225\u671f\u5f85\u6210\u7e3e\u3092\u7b97\u51fa\u3067\u304d\u305f\u30ec\u30fc\u30b9\u6570"
+    },
+    "last_race_number": {
+      "type": "number",
+      "description": "\u6700\u5f8c\u306b\u53d6\u308a\u8fbc\u3093\u3060\u30ec\u30fc\u30b9\u756a\u53f7"
+    },
+    "raw": {
+      "type": "object",
+      "description": "\u74b0\u5883\u88dc\u6b63\u306a\u3057\u306e\u8a55\u4fa1\u3002\u30b3\u30fc\u30b9\u5225\u671f\u5f85\u7740\u9806\u3068\u306e\u5dee(\u8ca0\u304c\u597d\u8d70)\u3001ST\u5e73\u5747\u30fb\u6a19\u6e96\u504f\u5dee\u3001\u5c55\u793a\u5e73\u5747\u3001\u52dd\u6570\u30fb3\u7740\u5185\u6570\u3002"
+    },
+    "adjusted": {
+      "type": "object",
+      "description": "\u74b0\u5883\u88dc\u6b63\u3042\u308a\u306e\u8a55\u4fa1\u3002\u88dc\u6b63\u306b\u4f7f\u3063\u305f\u98a8\u901f\u5e2f\u30fb\u6ce2\u9ad8\u5e2f\u306e\u6bcd\u6570\u3068\u3001\u88dc\u6b63\u91cf\u306e\u4e0a\u9650\u9069\u7528\u7d50\u679c\u3092\u4fdd\u6301\u3059\u308b\u3002"
+    },
+    "motor_trend": {
+      "type": "object",
+      "description": "\u30ec\u30fc\u30b9\u756a\u53f7\u306b\u5bfe\u3059\u308b\u597d\u8d70\u5ea6\u306e\u50be\u304d\u304b\u3089\u898b\u305f\u30a8\u30f3\u30b8\u30f3/\u9078\u624b\u306e\u4e0a\u6607\u30fb\u4e0b\u964d\u3002\u30b5\u30f3\u30d7\u30eb\u4e0d\u8db3\u306fINSUFFICIENT\u3002"
+    },
+    "start_stability": {
+      "type": "object",
+      "description": "\u5b9f\u8d70ST\u306e\u5e73\u5747\u30fb\u3070\u3089\u3064\u304d\u304b\u3089\u898b\u305f\u30b9\u30bf\u30fc\u30c8\u5b89\u5b9a\u5ea6\u3002F\u30fb\u6b20\u5834\u306f\u634f\u9020\u305b\u305a\u672a\u53d6\u5f97\u3068\u3057\u3066\u6271\u3046\u3002"
+    },
+    "qualifying": {
+      "type": "object",
+      "description": "\u4e88\u9078\u9806\u4f4d\u3068\u52dd\u8ca0\u639b\u3051\u306e\u6750\u6599(\u6700\u7d42\u53d6\u5f97\u5024)\u3002"
+    },
+    "environment": {
+      "type": "object",
+      "description": "\u3053\u306e\u958b\u50ac\u3067\u5b9f\u969b\u306b\u89b3\u6e2c\u3067\u304d\u305f\u74b0\u5883\u6761\u4ef6\u306e\u7bc4\u56f2\u3002\u5b89\u5b9a\u677f\u30fb\u5468\u56de\u77ed\u7e2e\u306f\u516c\u5f0f\u5024\u304c\u7121\u3044\u5834\u5408\u306f\u672a\u53d6\u5f97\u3068\u3057\u3066\u660e\u793a\u3059\u308b\u3002"
+    },
+    "condition_score": {
+      "type": "number",
+      "description": "\u7bc0\u9593\u30b3\u30f3\u30c7\u30a3\u30b7\u30e7\u30f3\u7dcf\u5408\u50240-100\u3002\u7b97\u51fa\u4e0d\u80fd\u306fnull\u3002"
+    },
+    "confidence": {
+      "type": "number",
+      "description": "\u958b\u50ac\u304c\u9032\u3080\u307b\u3069\u9ad8\u304f\u306a\u308b\u4fe1\u983c\u5ea60-100\u3002"
+    },
+    "status": {
+      "type": "string",
+      "enum": [
+        "READY",
+        "INSUFFICIENT"
+      ],
+      "enumColors": [
+        "green",
+        "gray"
+      ],
+      "description": "READY=\u4e88\u60f3\u306e\u53c2\u7167\u306b\u4f7f\u3048\u308b / INSUFFICIENT=\u5b9f\u8d70\u30b5\u30f3\u30d7\u30eb\u4e0d\u8db3"
+    },
+    "evidence": {
+      "type": "array",
+      "items": {
+        "type": "object"
+      },
+      "description": "\u6839\u62e0\u306b\u3057\u305f\u5404\u30ec\u30fc\u30b9\u306e\u7740\u9806\u30fb\u9032\u5165\u30fbST\u30fb\u5c55\u793a\u30fb\u74b0\u5883\u3002"
+    },
+    "provenance": {
+      "type": "object",
+      "description": "\u53c2\u7167\u3057\u305f\u7d50\u679cID\u30fb\u5165\u529b\u53d6\u5f97\u6642\u523b\u30fb\u672a\u6765\u60c5\u5831\u9664\u5916\u306e\u78ba\u8a8d\u3002"
+    }
+  },
+  "required": [
+    "condition_key",
+    "race_date",
+    "venue_code",
+    "registration_number",
+    "revision",
+    "as_of"
+  ],
+  "rls": {
+    "read": {
+      "user_condition": {
+        "role": "admin"
+      }
+    },
+    "create": {
+      "user_condition": {
+        "role": "admin"
+      }
+    },
+    "update": {
+      "user_condition": {
+        "role": "admin"
+      }
+    },
+    "delete": {
+      "user_condition": {
+        "role": "admin"
+      }
+    }
+  }
+}
