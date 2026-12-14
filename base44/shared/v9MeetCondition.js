@@ -351,3 +351,22 @@ export function meetConditionAdjustments(entries,profiles,{validated=false,weigh
   }
   return output;
 }
+
+// 有効性が確認された後だけ、保存済み評価をV9予想の艇スコアへ反映する。
+// 元の艇情報は変更せず複製し、反映内容と根拠を艇側に残す。
+export function applyMeetConditionToBoats(boats,{profiles,weight=1,maxAdjust=MAX_ENV_ADJUST}={}){
+  if(!profiles||!profiles.size)return boats;
+  return (boats||[]).map(boat=>{
+    const registration=String(boat?.registration_number??boat?.register_number??'').trim();
+    const profile=registration?profiles.get(registration):null;
+    if(!profile||profile.status!=='READY')return boat;
+    const delta=num(profile.adjusted?.finish_delta_adj);
+    if(delta==null)return boat;
+    // 期待着順との差(負が好走)を節間調子の加点へ変換する。
+    const adjust=round(Math.max(-maxAdjust,Math.min(maxAdjust,-delta*weight*4)),2);
+    const current=num(boat.meet_form?.score_adjustment)??0;
+    return {...boat,meet_form:{...(boat.meet_form||{}),
+      score_adjustment:round(Math.max(-20,Math.min(20,current+adjust)),2),
+      v9_condition:{delta:round(delta,3),condition_score:profile.condition_score??null,confidence:profile.confidence??0,weight}}};
+  });
+}

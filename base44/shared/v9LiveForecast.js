@@ -2,6 +2,7 @@
 // selection and probability model. V8 records remain immutable.
 import {buildRaceForecast} from './v8ForecastEngine.js';
 import {compareV9Plans,V9_MODEL_REVISION} from './v9AdaptiveEngine.js';
+import {applyMeetConditionToBoats} from './v9MeetCondition.js';
 export const V9_FORECAST_REVISION='V9_FORECAST_1_ADAPTIVE';
 export const V9_SELECTION_REVISION='V9_FINAL_SELECTION_1';
 export const V9_POLICY='V9_RESEARCH_ADAPTIVE_1';
@@ -10,7 +11,11 @@ export function buildV9LiveForecast(input){
   const out=buildRaceForecast(input);
   if(!out.ok)return out;
   const r=out.record;
-  const v9=compareV9Plans({boats:r.boats,stage:r.stage,exhibitionComplete:r.exhibition_complete,race:input.race,now:r.generated_at,odds:input.odds});
+  // 節間コンディションは検証を通過して有効化された場合だけ反映する。V8記録は変更しない。
+  const meetBoats=input.meetCondition?.enabled
+    ?applyMeetConditionToBoats(r.boats,{profiles:input.meetCondition.profiles,weight:input.meetCondition.weight})
+    :null;
+  const v9=compareV9Plans({boats:meetBoats||r.boats,stage:r.stage,exhibitionComplete:r.exhibition_complete,race:input.race,now:r.generated_at,odds:input.odds});
   // Select a *research* coverage budget, not a betting recommendation.
   // The 45% threshold is a provisional hypothesis, not measured accuracy.
   const ordered=v9.plans.filter(p=>p.basis==='PROBABILITY_ORDER');
@@ -36,7 +41,9 @@ export function buildV9LiveForecast(input){
   // V8 scenarios remain labelled as source-pipeline context, not V9 rankings.
   r.provenance={...r.provenance,input_revision:V9_FORECAST_REVISION,decision_revision:V9_POLICY,final_selection_revision:V9_SELECTION_REVISION,buy_policy:V9_POLICY,
     calibration_key:null,calibration_status:'UNVALIDATED',expected_value_gate:'HOLD',odds_snapshot_id:finalSelection.odds_snapshot_id,odds_used:priceChecked,
-    v9:{revision:V9_MODEL_REVISION,quote_status:v9.quote_status||null,selected_count:tickets.length,plans:v9.plans,ranked24:v9.model.combinations.slice(0,24).map(x=>x.ticket),auto_buy:false}};
+    v9:{revision:V9_MODEL_REVISION,meet_condition:{applied:!!meetBoats,
+      weight:meetBoats?input.meetCondition.weight:0,activation_version:input.meetCondition?.version||null},
+      quote_status:v9.quote_status||null,selected_count:tickets.length,plans:v9.plans,ranked24:v9.model.combinations.slice(0,24).map(x=>x.ticket),auto_buy:false}};
   if(priceChecked){
     const sourceTimes=[input.odds.captured_at,input.odds.created_date,input.odds.available_at,input.odds.fetched_at,r.input_as_of].filter(s=>s!=null).map(s=>Date.parse(/(?:Z|[+-]\d{2}:?\d{2})$/.test(s)?s:s+'Z'));
     if(sourceTimes.every(Number.isFinite))r.input_as_of=new Date(Math.max(...sourceTimes)).toISOString();

@@ -38,7 +38,8 @@ export default async function(req:Request):Promise<Response>{
   if(mode==='backfill'){
     // 過去分の空欄を、保存済みの実測値だけで埋める(値の捏造はしない)。
     try{
-      return Response.json({mode,...await backfillEnvironment(client,{raceDate,lookbackDays:body.lookback_days})});
+      return Response.json({mode,...await backfillEnvironment(client,{raceDate,
+        daysPerRun:body.days_per_run,lookbackDays:body.lookback_days})});
     }catch(error:any){
       const status=Number(error?.response?.status||error?.status);
       return Response.json({ok:false,mode,error:status===429?'BACKFILL_DEFERRED':'BACKFILL_FAILED',

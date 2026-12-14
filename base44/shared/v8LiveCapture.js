@@ -4,6 +4,7 @@ import {selectV7RaceEntries} from './v7RaceEntrySelector.js';
 import {utcMs} from './v7FeatureObservation.js';
 import {readMeetHistory,buildMeetForm} from './v8MeetForm.js';
 import {buildV9LiveForecast as buildRaceForecast,V9_FORECAST_REVISION as FORECAST_REVISION} from './v9LiveForecast.js';
+import {loadMeetConditionActivation,loadActiveMeetConditionDeltas} from './v9MeetConditionStore.js';
 import {loadLearningInputs} from './v8Calibration.js';
 import {TRIFECTA_PROBABILITY_REVISION} from './v8TrifectaProbability.js';
 import {jstDate,readV8Rows,groupBy,chronological,canonicalForecasts} from './v8Repository.js';
@@ -270,6 +271,9 @@ export async function runV8LiveCapture(client,options={}){
       }
     };
     trace('CAPTURE_RACES');
+    // 節間コンディションは検証を通過して有効化された場合だけ参照する(未検証なら追加読取なし)。
+    const meetActivation=await loadMeetConditionActivation(sr)
+      .catch(()=>({enabled:false,weight:0,version:null}));
     for(const race of work){
       if(summary.created>=MAX_FORECASTS_PER_RUN){summary.partial=true;pendingQueue('BATCH_LIMIT');break;}
       if(expired()){stopForBudget();break;}
@@ -461,6 +465,9 @@ export async function runV8LiveCapture(client,options={}){
         racerEvidence.provenance.dataset_read_status=racerDatasetRead.status;
         // Learning candidates were selected as-of before these inputs, never from a later refresh.
         const output=buildRaceForecast({race:fresh,entries:racerEvidence.entries,stage,now:generatedAt,baseline,odds,weather,meetForm,
+          meetCondition:meetActivation.enabled
+            ?await loadActiveMeetConditionDeltas(sr,{raceDate:fresh.race_date,venueCode:fresh.venue_code,asOf:generatedAt})
+            :null,
           originalExhibition:stage==='FINAL'?fresh.original_exhibition:null,venueProfile,venueSujiProfile,venueWeatherProfile,
           placementProfile:learning.placementProfile,calibration:learning.calibration,calibrationCheck:learning.calibrationCheck,shadowCandidate:learning.shadowCandidate});
         if(!output.ok){hold(output.reason||'BUILD_HELD');continue;}

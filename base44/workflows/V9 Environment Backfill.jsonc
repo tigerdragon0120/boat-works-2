@@ -1,0 +1,48 @@
+{
+  "trigger": {
+    "condition": null,
+    "config": {
+      "trigger_type": "scheduled",
+      "events": [],
+      "schedule_mode": "recurring",
+      "cron_expression": "10 5 * * *",
+      "one_time_date": null,
+      "timezone": "Asia/Tokyo",
+      "interval_value": null,
+      "interval_unit": null,
+      "interval_anchor": null,
+      "ends_type": "never",
+      "ends_on_date": null,
+      "ends_after_count": null
+    }
+  },
+  "description": "\u4fdd\u5b58\u6e08\u307f\u306e\u5b9f\u30c7\u30fc\u30bf\u304b\u3089\u904e\u53bb\u30ec\u30fc\u30b9\u306e\u74b0\u5883\u60c5\u5831\u3092\u3001\u65e5\u4ed8\u30ab\u30fc\u30bd\u30eb\u30671\u65e5\u305a\u3064\u9806\u306b\u88dc\u5b8c\u3059\u308b\u3002\u88dc\u5b8c\u6e08\u307f\u306e\u65e5\u306f\u518d\u8aad\u53d6\u3057\u306a\u3044\u3002",
+  "definition": {
+    "document": {
+      "dsl": "1.0.0",
+      "name": "v9_environment_backfill",
+      "version": "1.0",
+      "namespace": "base44"
+    },
+    "do": [
+      {
+        "backfill_environment": {
+          "call": "invoke_backend_function",
+          "with": {
+            "function_name": "v9MeetCondition",
+            "args": {
+              "mode": "backfill",
+              "days_per_run": 2
+            }
+          },
+          "then": "end",
+          "x-base44": {
+            "title": "\u904e\u53bb\u5206\u306e\u74b0\u5883\u60c5\u5831\u3092\u88dc\u5b8c",
+            "description": "\u7a7a\u6b04\u306e\u307f\u3092\u5b9f\u6e2c\u5024\u3067\u57cb\u3081\u3001\u524d\u56de\u306e\u7d9a\u304d\u306e\u65e5\u304b\u3089\u9061\u308b"
+          }
+        }
+      }
+    ]
+  },
+  "name": "V9 Environment Backfill"
+}
