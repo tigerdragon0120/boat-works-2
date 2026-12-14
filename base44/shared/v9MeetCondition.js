@@ -1,4 +1,8 @@
 // 節間コンディション評価(純粋関数)。
+// 環境値の解決は v9Environment.js に集約し、ここでは評価だけを行う。
+import {resolveEnvironment,parseRaceTime,buildEnvironmentDimensions} from './v9Environment.js';
+export {windBand,waveBand,tempBand} from './v9Environment.js';
+export const readEnvironment=(race,result)=>resolveEnvironment({race,result});
 // 同一開催(場×開催開始日)の実走データだけを使い、環境条件を考慮した
 // 「補正あり」「補正なし」の2種類の評価と、両者の有効性比較を作る。
 export const MEET_CONDITION_REVISION='V9_MEET_CONDITION_1';
@@ -6,7 +10,11 @@ export const MEET_CONDITION_REVISION='V9_MEET_CONDITION_1';
 export const ENV_MIN_SAMPLES=8;
 export const MAX_ENV_ADJUST=0.75;
 export const MIN_SCORED_RACES=2;
-export const VALIDATION_MIN_RACES=20;
+// 本番反映の判断は「レース数が20件に達したか」では行わない。十分な独立検証と
+// 複数日の観測、補正なしに対する明確な改善をすべて満たしたときだけ有効化する。
+export const VALIDATION_MIN_RACES=40;
+export const VALIDATION_MIN_DAYS=3;
+export const VALIDATION_MIN_IMPROVEMENT=0.02;
 
 const num=value=>value==null||value===''?null:(Number.isFinite(Number(value))?Number(value):null);
 const round=(value,digits=2)=>value==null||!Number.isFinite(value)?null:Math.round(value*10**digits)/10**digits;
@@ -25,45 +33,9 @@ const pearson=(a,b)=>{
 const pad=value=>String(value??'').padStart(2,'0');
 const seriesKey=race=>String(race?.series_start_date||race?.race_date||'');
 
-export const windBand=value=>{
-  const n=num(value);
-  return n==null?null:n<2?'0-2':n<4?'2-4':n<6?'4-6':'6+';
-};
-export const waveBand=value=>{
-  const n=num(value);
-  return n==null?null:n<5?'0-5':n<10?'5-10':'10+';
-};
-export const tempBand=value=>{
-  const n=num(value);
-  return n==null?null:n<15?'LT15':n<20?'15-20':n<25?'20-25':'GE25';
-};
 
-// 結果側の実測値を優先し、無い項目だけ競技の環境欄で補う。取得できない値は
-// 推定で埋めず未取得として明示する。
-export function readEnvironment(race,result){
-  const conditions=result?.conditions||{};
-  const wind_speed=num(conditions.wind_speed)??num(race?.wind_speed);
-  const wave_height=num(conditions.wave_height)??num(race?.wave_height);
-  const water_temp=num(race?.water_temp),air_temp=num(race?.air_temp);
-  const wind_dir=conditions.wind_dir??race?.wind_dir??null;
-  const unavailable=[];
-  if(!Number.isFinite(wind_speed))unavailable.push('WIND_SPEED');
-  if(!Number.isFinite(wave_height))unavailable.push('WAVE_HEIGHT');
-  if(!Number.isFinite(water_temp))unavailable.push('WATER_TEMP');
-  if(!Number.isFinite(air_temp))unavailable.push('AIR_TEMP');
-  // 安定板・周回短縮は公式値が保存されていないため、常に未取得として扱う。
-  unavailable.push('STABILIZER','SHORTENED_COURSE');
-  return {
-    weather:conditions.weather??race?.weather??null,
-    wind_dir:wind_dir==null?null:String(wind_dir),
-    wind_speed,wave_height,water_temp,air_temp,
-    wind_band:windBand(wind_speed),wave_band:waveBand(wave_height),
-    water_band:tempBand(water_temp),air_band:tempBand(air_temp),
-    stabilizer:null,shortened_course:null,
-    comparable:!!(Number.isFinite(wind_speed)&&Number.isFinite(wave_height)),
-    unavailable,
-  };
-}
+
+
 
 // 同一開催の「コース別期待着順」を、自分自身を除いた平均で求める(自己参照を避ける)。
 function courseLists(observations){
@@ -77,7 +49,7 @@ function courseLists(observations){
   return groups;
 }
 
-function evaluateMeetConditionValue(observations){
+function evaluateMeetConditionValue(observations,{days=0}={}){
   const raceNumbers=[...new Set(observations.map(row=>row.race_number))].sort((a,b)=>a-b);
   const adjustedCorr=[],rawCorr=[],adjustedTop3=[],rawTop3=[];
   for(const raceNumber of raceNumbers){
@@ -108,15 +80,18 @@ function evaluateMeetConditionValue(observations){
   const raw={races:rawCorr.length,correlation:round(mean(rawCorr),4),
     top3_rate:round(mean(rawTop3)==null?null:mean(rawTop3)*100,1)};
   const improvement=adjusted.correlation==null||raw.correlation==null?null:round(adjusted.correlation-raw.correlation,4);
-  const verdict=adjusted.races<VALIDATION_MIN_RACES?'INSUFFICIENT_SAMPLE'
+  // 相関と3着内率の両方が改善し、改善幅が下限を超えたときだけ有効と判定する。
+  const top3Better=(adjusted.top3_rate??0)>(raw.top3_rate??0);
+  const verdict=adjusted.races<VALIDATION_MIN_RACES||days<VALIDATION_MIN_DAYS?'INSUFFICIENT_SAMPLE'
     :improvement==null?'INSUFFICIENT_SAMPLE'
-    :improvement>0.02&&adjusted.correlation>0.1?'VALIDATED':'REJECTED';
-  return {races_evaluated:adjusted.races,adjusted,raw,improvement,verdict,min_races:VALIDATION_MIN_RACES};
+    :improvement>=VALIDATION_MIN_IMPROVEMENT&&top3Better&&adjusted.correlation>0.1?'VALIDATED':'REJECTED';
+  return {races_evaluated:adjusted.races,days,adjusted,raw,improvement,top3_better:top3Better,verdict,
+    min_races:VALIDATION_MIN_RACES,min_days:VALIDATION_MIN_DAYS,min_improvement:VALIDATION_MIN_IMPROVEMENT};
 }
 
 // 1場・1開催ぶんの評価。場や開催が混ざるとコース別期待成績が意味を失うため、
 // 必ずこの単位で計算する。
-function buildVenueProfiles({venueCode,venueName,venueRaces,resultByRace,entryByBoat,asOfMs,revision,raceDate}){
+function buildVenueProfiles({venueCode,venueName,venueRaces,resultByRace,entryByBoat,observationsByRace,asOfMs,revision,raceDate}){
   const observations=[],usedResults=[],environment={bands:new Set(),comparable:0};
   for(const race of [...venueRaces].sort((a,b)=>Number(a.race_number)-Number(b.race_number))){
     const result=resultByRace.get(race.id);
@@ -127,7 +102,8 @@ function buildVenueProfiles({venueCode,venueName,venueRaces,resultByRace,entryBy
     if(!Number.isFinite(finishedAt)||finishedAt>asOfMs)continue;
     const boats=Array.isArray(result.boats)?result.boats:[];
     if(boats.length<4)continue;
-    const env=readEnvironment(race,result);
+    // 結果→競技情報→気象観測の順に実測値を採用(取得できない値は未取得)。
+    const env=resolveEnvironment({race,result,observations:observationsByRace.get(race.id)||[],asOfMs});
     usedResults.push({race_id:race.id,race_date:race.race_date,race_number:Number(race.race_number),
       finished_at:new Date(finishedAt).toISOString()});
     if(env.comparable)environment.comparable++;
@@ -139,8 +115,9 @@ function buildVenueProfiles({venueCode,venueName,venueRaces,resultByRace,entryBy
       const entry=entryByBoat.get(race.id+':'+boatNumber)||null;
       const registration=String(entry?.registration_number??entry?.register_number??'').trim();
       observations.push({
-        venue_code:venueCode,race_date:race.race_date,
+        venue_code:venueCode,race_date:race.race_date,series_start_date:race.series_start_date||race.race_date,
         race_number:Number(race.race_number),boat_number:boatNumber,finish,
+        race_time_ms:parseRaceTime(boat.race_time),
         course:num(boat.course)??num(entry?.entry_course),
         st:num(boat.st),
         exhibition_time:num(entry?.exhibition_time),
@@ -163,6 +140,18 @@ function buildVenueProfiles({venueCode,venueName,venueRaces,resultByRace,entryBy
     const list=row.course==null?null:groups.get(row.course);
     row.course_expected=list&&list.length>=3?round((list.reduce((a,b)=>a+b,0)-row.finish)/(list.length-1),3):null;
     row.delta=row.course_expected==null?null:round(row.finish-row.course_expected,3);
+  }
+  // 同一レース内のタイム差(船足)を基準に、開催が進むにつれての変化を見る。
+  const raceTimes=new Map();
+  for(const row of observations){
+    if(row.race_time_ms==null)continue;
+    const list=raceTimes.get(row.race_number)||[];
+    list.push(row.race_time_ms);
+    raceTimes.set(row.race_number,list);
+  }
+  for(const row of observations){
+    const list=raceTimes.get(row.race_number);
+    row.race_time_delta_ms=list&&list.length>=4&&row.race_time_ms!=null?Math.round(row.race_time_ms-mean(list)):null;
   }
   const bandGroups=new Map();
   for(const row of observations){
@@ -205,6 +194,15 @@ function buildVenueProfiles({venueCode,venueName,venueRaces,resultByRace,entryBy
     }
     const trend=slope==null?'INSUFFICIENT':slope<-0.12?'UP':slope>0.12?'DOWN':'FLAT';
     const stMean=mean(stRows),stSd=sd(stRows);
+    // 船足(タイム)の推移。負に傾くほど開催が進んで伸びている。
+    const timeRows=rows.filter(row=>row.race_time_delta_ms!=null);
+    let timeSlope=null;
+    if(timeRows.length>=3){
+      const xs=timeRows.map((_,index)=>index+1),ys=timeRows.map(row=>row.race_time_delta_ms);
+      const mx=mean(xs),my=mean(ys);
+      const den=xs.reduce((total,x)=>total+(x-mx)**2,0);
+      timeSlope=den?xs.reduce((total,x,index)=>total+(x-mx)*(ys[index]-my),0)/den:null;
+    }
     const bandSamples=Math.max(0,...rows.map(row=>row.band_samples||0));
     const confidence=Math.min(100,Math.round(scored.length*22+(bandSamples>=ENV_MIN_SAMPLES?10:0)+(rows.length>=3?8:0)));
     const scoredEnough=scored.length>=MIN_SCORED_RACES;
@@ -236,6 +234,13 @@ function buildVenueProfiles({venueCode,venueName,venueRaces,resultByRace,entryBy
         band_samples:bandSamples,
         applied:bandSamples>=ENV_MIN_SAMPLES,
         max_adjust:MAX_ENV_ADJUST,
+      },
+      race_time:{
+        samples:timeRows.length,
+        avg_delta_ms:timeRows.length?Math.round(mean(timeRows.map(row=>row.race_time_delta_ms))):null,
+        best_delta_ms:timeRows.length?Math.min(...timeRows.map(row=>row.race_time_delta_ms)):null,
+        slope_ms:timeSlope==null?null:Math.round(timeSlope),
+        trend:timeSlope==null?'INSUFFICIENT':timeSlope<-40?'UP':timeSlope>40?'DOWN':'FLAT',
       },
       motor_trend:{direction:trend,slope,delta:round(adjustedDelta,3),samples:adjustedRows.length},
       start_stability:{
@@ -273,7 +278,7 @@ function buildVenueProfiles({venueCode,venueName,venueRaces,resultByRace,entryBy
   return {observations,usedResults,profiles,environment};
 }
 
-export function buildMeetConditionProfiles({races=[],results=[],entries=[],raceDate,asOf=new Date().toISOString(),revision=MEET_CONDITION_REVISION}={}){
+export function buildMeetConditionProfiles({races=[],results=[],entries=[],observationsByRace=new Map(),raceDate,asOf=new Date().toISOString(),revision=MEET_CONDITION_REVISION}={}){
   const asOfMs=Date.parse(asOf);
   if(!raceDate||!Number.isFinite(asOfMs))throw new Error('INVALID_MEET_CONDITION_INPUT');
   const resultByRace=new Map(results.map(row=>[row.race_id,row]));
@@ -303,16 +308,21 @@ export function buildMeetConditionProfiles({races=[],results=[],entries=[],raceD
   let comparable=0;
   for(const [code,venueRaces] of grouped){
     const built=buildVenueProfiles({venueCode:code,venueName:venueNames.get(code)||null,venueRaces,
-      resultByRace,entryByBoat,asOfMs,revision,raceDate});
+      resultByRace,entryByBoat,observationsByRace,asOfMs,revision,raceDate});
     observations.push(...built.observations);
     usedResults.push(...built.usedResults);
     profiles.push(...built.profiles);
     comparable+=built.environment.comparable;
     for(const band of built.environment.bands)bands.add(code+'|'+band);
   }
-  const validation=evaluateMeetConditionValue(observations);
+  // 検証期間の分離: 判定は直近の開催日だけを対象にし、それ以前の日は
+  // 事前分布の材料にとどめる(同一日でも先行レースのみを参照する)。
+  const dates=[...new Set(observations.map(row=>String(row.race_date)))].sort();
+  const holdoutDate=dates.at(-1)||null;
+  const validation=evaluateMeetConditionValue(observations.filter(row=>String(row.race_date)===holdoutDate),{days:dates.length});
   return {
-    profiles,validation,
+    profiles,validation,holdout_date:holdoutDate,observed_days:dates.length,
+    dimensions:buildEnvironmentDimensions(observations),
     coverage:{
       race_date:raceDate,venues:[...grouped.keys()],completed_races:usedResults.length,
       observations:observations.length,racers:profiles.length,
