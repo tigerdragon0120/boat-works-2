@@ -2,6 +2,7 @@
 import {readV8Rows,groupBy} from './v8Repository.js';
 import {utcMs} from './v7FeatureObservation.js';
 import {forecastProjectionRecord,normalizeForecastClocks} from './v8ForecastProjection.js';
+import {forecastCaptureOpen} from './v8CaptureWindow.js';
 
 export async function appendForecastBatch(sr,inputs,{budget=Date.now()+12000}={}){
   if(!inputs.length)return [];
@@ -14,7 +15,7 @@ export async function appendForecastBatch(sr,inputs,{budget=Date.now()+12000}={}
     const groups=groupBy(before,'forecast_key');
     if([...groups.values()].some(rows=>rows.length!==1))throw new Error('SAVE_NOT_CONFIRMED');
     const missing=own.filter(row=>!groups.has(row.forecast_key));
-    if(missing.some(row=>utcMs(row.deadline)==null||utcMs(row.deadline)<=Date.now()+90000))throw new Error('FORECAST_BATCH_CUTOFF');
+    if(missing.some(row=>!forecastCaptureOpen(row.deadline)))throw new Error('FORECAST_BATCH_CUTOFF');
     if(Date.now()>=budget)throw new Error('FORECAST_PROJECTION_BUDGET');
     if(missing.length){
       const races=await readV8Rows(sr.Race,{race_date,id:{$in:missing.map(row=>row.race_id)}},{budget,maxPages:2,
@@ -22,7 +23,7 @@ export async function appendForecastBatch(sr,inputs,{budget=Date.now()+12000}={}
       const byId=groupBy(races,'id');
       for(const row of missing){const matches=byId.get(row.race_id)||[],race=matches[0];
         if(matches.length!==1||race.race_key!==row.race_key||['finished','cancelled'].includes(race.status)
-          ||utcMs(race.deadline)!==utcMs(row.deadline)||utcMs(race.deadline)<=Date.now()+90000
+          ||utcMs(race.deadline)!==utcMs(row.deadline)||!forecastCaptureOpen(race.deadline)
           ||row.stage==='FINAL'&&row.exhibition_complete===true&&race.exhibition_input_key!==row.provenance?.exhibition_input_key)
           throw new Error('FORECAST_BATCH_RACE_CHANGED');
       }

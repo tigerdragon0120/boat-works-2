@@ -9,6 +9,7 @@ import { computeLanePast10Stats } from '../../shared/lanePast10Engine.js';
 import { buildRaceKey } from '../../shared/raceKey.js';
 import { runV8LiveGeneration } from '../../shared/v8LiveGeneration.js';
 import { selectLiveInputRaces, isSavedExhibitionComplete } from '../../shared/liveInputPriority.js';
+import { forecastCaptureOpen } from '../../shared/v8CaptureWindow.js';
 import { readV8Rows } from '../../shared/v8Repository.js';
 import { planRaceCardEntries } from '../../shared/raceCardEntryPlan.js';
 import { fetchOriginalExhibition } from '../../shared/originalExhibition.js';
@@ -592,8 +593,11 @@ async function fetchAndSaveExhibition(base44: any, raceDate: string, timeBudgetM
     return single;
   };
   let fetched = 0;
-  // 展示が揃ったレースは、この回の最後にV7のFINAL判定へ回す
+  // 展示が揃ったレースは、この回の最後にV8のFINAL判定へ回す。
+  // 締切15分以内に展示が揃ったレースは、次回を待たずこの場で生成する。
   const forecastReadyKeys = new Set<string>();
+  const URGENT_FINAL_WINDOW_MS = 15 * 60 * 1000;
+  let urgentFinalRaces = 0;
   // 取得先ごとのアクセス状態。403を受けた取得先はクールダウン中スキップし、
   // 全レースで同じ拒否を繰り返さない(公式のアクセス制限に従う)。
   const access = await readSourceAccess(sr, raceDate);
@@ -615,7 +619,7 @@ async function fetchAndSaveExhibition(base44: any, raceDate: string, timeBudgetM
     const deadlineMs = new Date(race.deadline).getTime();
     if (!Number.isFinite(deadlineMs)) continue;
     const nowMs = Date.now();
-    if (options.liveOnly && deadlineMs <= nowMs + 90000) continue;
+    if (options.liveOnly && !forecastCaptureOpen(race.deadline, nowMs)) continue;
     if (nowMs < deadlineMs - 60 * 60 * 1000 || nowMs > deadlineMs + 30 * 60 * 1000) continue;
     const inFinalRefreshWindow = nowMs >= deadlineMs - 12 * 60 * 1000 && nowMs <= deadlineMs - 1 * 60 * 1000;
     // Page/manual collection can have saved values before the commit marker was
@@ -820,7 +824,25 @@ async function fetchAndSaveExhibition(base44: any, raceDate: string, timeBudgetM
       }
     }
     // Recheck complete saved values even when the source has not changed.
-    if (complete && sourceCommitted && raceSaved && deadlineMs > Date.now() + 90000) forecastReadyKeys.add(race.race_key);
+    // A FINAL must be archived before deadline-60s: a race whose exhibition
+    // lands inside that window is generated now, not left for the next run.
+    if (complete && sourceCommitted && raceSaved && forecastCaptureOpen(deadlineMs)) {
+      const urgent = !options.deferForecasts && deadlineMs - Date.now() <= URGENT_FINAL_WINDOW_MS
+        && Date.now() + 8000 < startTime + timeBudgetMs;
+      if (!urgent) forecastReadyKeys.add(race.race_key);
+      else {
+        const saved = await runV8LiveGeneration(base44, { generation_origin: 'DAILY_AUTO_UPDATE', race_keys: [race.race_key],
+          deadlineMs: Math.min(startTime + timeBudgetMs, Date.now() + 45000) });
+        if (Number(saved?.v8?.final || 0) > 0) {
+          urgentFinalRaces++;
+          logs.push(`${venueName} R${raceNumber}: 締切間近のため展示後予想を即時保存`);
+        } else {
+          // Keep the key so this run's batch retry and the next run still cover it.
+          forecastReadyKeys.add(race.race_key);
+          if (saved?.result_status !== 'SKIPPED') warnings.push(`${venueName} R${raceNumber}: 展示後予想の即時生成を保留（${saved?.v8?.pending?.[0]?.code || saved?.result_status || 'unknown'}）`);
+        }
+      }
+    }
     if (updated > 0 || complete) {
       fetched++;
       logs.push(`${venueName} R${raceNumber}: 展示${updated}艇更新 / 保存済み${complete?'全艇確認':'一部不足'} (取得${realCount}/${activeBoatCount}) / SUM元データ ${original.snapshot.status}`);
@@ -836,12 +858,12 @@ async function fetchAndSaveExhibition(base44: any, raceDate: string, timeBudgetM
     v8 = await runV8LiveGeneration(base44, {generation_origin: 'DAILY_AUTO_UPDATE', 
       race_keys: [...forecastReadyKeys], deadlineMs: startTime + timeBudgetMs,
     });
-    logs.push(`V8: 展示後予想 ${Number(v8?.v8?.final || 0)}R保存`);
+    logs.push(`V8: 展示後予想 ${Number(v8?.v8?.final || 0)}R保存（うち締切間近の即時生成 ${urgentFinalRaces}R）`);
     if (v8.ok === false) errors.push(`V8予想保存: ${v8.error || 'failed'}`);
-  }
+  } else if (urgentFinalRaces) logs.push(`V8: 締切間近の即時生成 ${urgentFinalRaces}R`);
   // Access state is kept with the day so the next run does not repeat a refusal.
   await saveSourceAccess(sr, access.day, access.map, raceDate).catch(() => false);
-  return { total: races.length, fetched, ready_keys: [...forecastReadyKeys], forecasts: v8,
+  return { total: races.length, fetched, ready_keys: [...forecastReadyKeys], forecasts: v8, urgent_finals: urgentFinalRaces,
     source_outcomes: outcomeCounts,
     source_access: { official_blocked: primaryAccessDenied, backup_blocked: backupBlocked }, errors };
 }

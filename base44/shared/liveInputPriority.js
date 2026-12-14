@@ -1,6 +1,7 @@
 // Live input collection helpers. These select work and describe saved evidence;
 // they do not create predictions or decide BUY eligibility.
 import { platformUtc, timeMs } from './liveV7Time.js';
+import { FORECAST_CAPTURE_CUTOFF_MS } from './v8CaptureWindow.js';
 
 const finiteNumber = value => {
   if (typeof value === 'number') return Number.isFinite(value) ? value : null;
@@ -16,7 +17,8 @@ const deadlineTime = value => typeof value === 'string'
   ? timeMs(platformUtc(value.trim())) : null;
 
 /** Select only still-actionable races, nearest deadline first, without mutating input. */
-export function selectLiveInputRaces(races, nowMs, { horizonMinutes = 60, cutoffMs = 90000 } = {}) {
+// Inputs are collected only while a FINAL can still be archived before the cutoff.
+export function selectLiveInputRaces(races, nowMs, { horizonMinutes = 60, cutoffMs = FORECAST_CAPTURE_CUTOFF_MS } = {}) {
   if (!Array.isArray(races) || !Number.isFinite(nowMs)
     || !Number.isFinite(horizonMinutes) || horizonMinutes <= 0
     || !Number.isFinite(cutoffMs) || cutoffMs < 0) return [];

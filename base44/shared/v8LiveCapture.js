@@ -20,6 +20,7 @@ import {readForecastReferences,readForecastBody,readForecastBodies} from './v8Fo
 import {appendForecastBatch} from './v8ForecastBatchSave.js';
 import {operationalReadClient} from './v8OperationalReadClient.js';
 import {projectCaptureIndex as projectIndex} from './v8ForecastCaptureIndex.js';
+import {forecastCaptureOpen} from './v8CaptureWindow.js';
 
 // Cache contents are read once per run. Include only the six current racers'
 // immutable records so newly collected pre-race history can append a new PRE.
@@ -104,7 +105,7 @@ export async function runV8LiveCapture(client,options={}){
   const phaseBudget=milliseconds=>Math.min(deadlineMs,Date.now()+milliseconds);
   const expired=()=>Date.now()>=deadlineMs;
   const summary={ok:true,revision:FORECAST_REVISION,today,tomorrow,races:0,created:0,day_before:0,pre:0,final:0,buys:0,held:0,existing:0,errors:0,attempted:0,reasons:{}};
-  const pending=new Map(),meetCache=new Map();
+  const pending=new Map(),meetCache=new Map(),learningByStage=new Map();
   let currentRace=null,currentStage=null,racePhase='QUEUE';
   const waitFor=(code,retryable=false)=>{
     if(currentRace)pending.set(currentRace.id,{race_key:currentRace.race_key,stage:currentStage,phase:racePhase,code,retryable});
@@ -148,28 +149,52 @@ export async function runV8LiveCapture(client,options={}){
     const uniqueRaces=[...raceGroups.values()].filter(group=>group.length===1).map(g=>g[0]);
     summary.races=uniqueRaces.length;
     summary.duplicate_race_keys=groupBy(races,'race_key').size-uniqueRaces.length;
-    for(const [key,group] of raceGroups)if(group.length>1&&group.some(r=>!['finished','cancelled'].includes(r.status)&&utcMs(r.deadline)>Date.now()+90000))
+    for(const [key,group] of raceGroups)if(group.length>1&&group.some(r=>!['finished','cancelled'].includes(r.status)&&forecastCaptureOpen(r.deadline)))
       pending.set('duplicate:'+key,{race_key:key,stage:null,phase:'READ_RACES',code:'DUPLICATE_RACE_KEY',retryable:false});
-    const active=uniqueRaces.filter(r=>!['finished','cancelled'].includes(r.status)&&utcMs(r.deadline)>Date.now()+90000);
+    // A race inside the save margin can no longer be archived before the
+    // eligibility cutoff. It is reported as a missed window, never as "no work".
+    const open=uniqueRaces.filter(r=>!['finished','cancelled'].includes(r.status)&&utcMs(r.deadline)>Date.now());
+    const marginClosed=open.filter(r=>!forecastCaptureOpen(r.deadline));
+    const active=open.filter(r=>forecastCaptureOpen(r.deadline));
     // First cover today's closing races; then fill all remaining pre-race plans and tomorrow.
     active.sort((a,b)=>Number(a.race_date!==today)-Number(b.race_date!==today)||utcMs(a.deadline)-utcMs(b.deadline));
     const todo=active,activeIds=todo.map(r=>r.id);
+    // Only a race whose exhibition was already saved can have a FINAL due, so
+    // only those are read to prove whether the window was actually missed.
+    const marginDue=marginClosed.filter(r=>r.exhibition_ready===true),scopeIds=[...activeIds,...marginDue.map(r=>r.id)];
     summary.active_races=todo.length;
+    summary.deadline_margin_skipped=marginClosed.length;
+    summary.deadline_margin_skipped_keys=marginClosed.slice(0,50).map(r=>r.race_key);
     for(const race of todo)pending.set(race.id,{race_key:race.race_key,stage:race.race_date===tomorrow?'DAY_BEFORE':race.exhibition_ready?'FINAL':'PRE',
       phase:'QUEUE',code:'NOT_PROCESSED',retryable:true});
     if(expired()){stopForBudget();return finish();}
-    if(!todo.length){trace('COMPLETE');return finish();}
+    if(!todo.length&&!marginDue.length){trace('COMPLETE');return finish();}
     trace('READ_PRIOR_INDEX_AND_SOURCES');
     const [prior,racerDatasetRead]=await Promise.all([
-      readForecastReferences(sr,[...new Set(todo.map(r=>r.race_date))],{budget:phaseBudget(20000),verify:true,view:'capture'})
-        .then(rows=>rows.filter(row=>activeIds.includes(row.race_id)).map(row=>projectIndex(row))),
-      loadLatestRacerDataset(sr,{budget:phaseBudget(15000)})
+      // A reference gap must be reported, never allowed to stop a FINAL that can
+      // still be archived. allowArchive reads the archive once with the same
+      // capture projection instead of holding the race for a reference repair.
+      readForecastReferences(sr,[...new Set(todo.concat(marginDue).map(r=>r.race_date))],{budget:phaseBudget(20000),verify:true,view:'capture',allowArchive:true})
+        .then(rows=>rows.filter(row=>scopeIds.includes(row.race_id)).map(row=>projectIndex(row))),
+      todo.length?loadLatestRacerDataset(sr,{budget:phaseBudget(15000)})
         .then(dataset=>({dataset,status:dataset?'READY':'ABSENT'}))
-        .catch(error=>{console.warn('[V8_RACER_TERM] optional dataset unavailable',String(error?.message||error).slice(0,120));return {dataset:null,status:'READ_FAILED'};}),
+        .catch(error=>{console.warn('[V8_RACER_TERM] optional dataset unavailable',String(error?.message||error).slice(0,120));return {dataset:null,status:'READ_FAILED'};})
+        :Promise.resolve({dataset:null,status:'NO_WORK'}),
     ]);
     summary.racer_term={status:racerDatasetRead.status,dataset_key:racerDatasetRead.dataset?.metadata?.dataset_key||null,
       term_key:racerDatasetRead.dataset?.metadata?.term_key||null,enriched_forecasts:0,skipped:{}};
     summary.prior_index_rows=prior.length;
+    // Only a race without an archived FINAL inside the save margin is a miss.
+    // A FINAL already saved before the cutoff is reported as covered.
+    const finalSavedIds=new Set(prior.filter(row=>row.stage==='FINAL'&&row.exhibition_complete===true
+      &&Array.isArray(row.research_tickets)&&row.research_tickets.length>0).map(row=>row.race_id));
+    summary.deadline_margin_missed=0;
+    for(const race of marginDue){
+      if(finalSavedIds.has(race.id))continue;
+      summary.deadline_margin_missed++;
+      pending.set(race.id,{race_key:race.race_key,stage:'FINAL',phase:'CUTOFF',code:'DEADLINE_MARGIN_SKIPPED',retryable:false});
+    }
+    if(!todo.length){trace('COMPLETE');return finish();}
     if(expired()){stopForBudget();return finish();}
     const canonical=canonicalForecasts(prior),byRace=groupBy(canonical.rows,'race_id'),saved=new Set(prior.map(p=>p.forecast_key));
     summary.ambiguous_forecast_keys=canonical.conflicts.length;
@@ -249,7 +274,7 @@ export async function runV8LiveCapture(client,options={}){
       if(summary.created>=MAX_FORECASTS_PER_RUN){summary.partial=true;pendingQueue('BATCH_LIMIT');break;}
       if(expired()){stopForBudget();break;}
       currentRace=race;currentStage=pending.get(race.id)?.stage||null;racePhase='SELECT_ENTRIES';summary.attempted++;
-      if(utcMs(race.deadline)<=Date.now()+90000){hold('CUTOFF');continue;}
+      if(!forecastCaptureOpen(race.deadline)){hold('CUTOFF');continue;}
       const selected=selectV7RaceEntries(entriesByRace.get(race.id)||[],race);
       if(selected.reason){hold(selected.reason);continue;}
       const entries=selected.entries;
@@ -352,8 +377,11 @@ export async function runV8LiveCapture(client,options={}){
       const sameHistorySource=record=>record?.provenance?.empirical_read_key===historyReadKey;
       const sameRecentSource=record=>!!record?.provenance&&Object.hasOwn(record.provenance,'recent_lane_snapshot_id')
         &&record.provenance.recent_lane_snapshot_id===recentSnapshotId;
-      const learning=await loadLearningInputs(sr,{asOf:new Date().toISOString(),stage,modelRevision:TRIFECTA_PROBABILITY_REVISION})
-        .catch(()=>({placementProfile:null,calibration:null,calibrationCheck:{ok:false,reasons:['CALIBRATION_READ_FAILED']}}));
+      // The calibration/profile inputs are identical for every race at a stage.
+      // Read them once per run instead of once per race (duplicate reads).
+      if(!learningByStage.has(stage))learningByStage.set(stage,await loadLearningInputs(sr,{asOf:new Date().toISOString(),stage,modelRevision:TRIFECTA_PROBABILITY_REVISION})
+        .catch(()=>({placementProfile:null,calibration:null,calibrationCheck:{ok:false,reasons:['CALIBRATION_READ_FAILED']}})));
+      const learning=learningByStage.get(stage);
       const learningProfileKey=learning.placementProfile?.sample_key||null;
       const learningCalibrationKey=null;
       const sameLearning=record=>(record?.provenance?.placement_profile_key??null)===learningProfileKey
@@ -390,7 +418,7 @@ export async function runV8LiveCapture(client,options={}){
       try{
         racePhase='READ_RACE';
         const fresh=await sr.Race.get(race.id);
-        if(!fresh||fresh.race_key!==race.race_key||['finished','cancelled'].includes(fresh.status)||utcMs(fresh.deadline)<=Date.now()+90000){hold('RACE_CHANGED_OR_CLOSED');continue;}
+        if(!fresh||fresh.race_key!==race.race_key||['finished','cancelled'].includes(fresh.status)||!forecastCaptureOpen(fresh.deadline)){hold('RACE_CHANGED_OR_CLOSED');continue;}
         racePhase='READ_RESULT';
         const results=resultsByRace.get(race.id)||[];
         if(expired()){stopForBudget();break;}
@@ -471,7 +499,7 @@ export async function runV8LiveCapture(client,options={}){
           else {summary.existing++;savedWork(output.record);}
           continue;
         }
-        if(utcMs(fresh.deadline)<=Date.now()+90000){hold('CUTOFF');continue;}
+        if(!forecastCaptureOpen(fresh.deadline)){hold('CUTOFF');continue;}
         if(expired()){stopForBudget();break;}
         // Four-key duplicate checks and readback receipts replace per-row reads.
         // A near-cutoff candidate is flushed immediately, never left in memory.
@@ -490,11 +518,12 @@ export async function runV8LiveCapture(client,options={}){
     }
     if(!summary.fatal&&!expired()&&summary.last_failure?.http_status!==429){trace('SAVE_FORECASTS');await flushForecasts();}
     trace('COMPLETE');return finish();
-  }catch(error){console.error('[V8_CAPTURE_FAILURE]',JSON.stringify({phase,elapsed_ms:Date.now()-started,
-    kind:['Error','TypeError','RangeError','ReferenceError','SyntaxError','AbortError','TimeoutError'].includes(error?.name)?error.name:'UnknownError',
-    prior_index_rows:summary.prior_index_rows||0,created:summary.created}));
-    summary.errors++;
+  }catch(error){
     const failure=classifyLiveFailure(error,phase);
+    console.error('[V8_CAPTURE_FAILURE]',JSON.stringify({phase,code:failure.code,elapsed_ms:Date.now()-started,
+      kind:['Error','TypeError','RangeError','ReferenceError','SyntaxError','AbortError','TimeoutError'].includes(error?.name)?error.name:'UnknownError',
+      prior_index_rows:summary.prior_index_rows||0,created:summary.created}));
+    summary.errors++;
     // A completed run with a known read outage stays PARTIAL with its exact
     // pending queue, rather than losing the entire schedule after five retries.
     // Malformed ledgers, authorization and programming failures remain fatal.

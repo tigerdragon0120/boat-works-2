@@ -168,13 +168,27 @@ test('the three-minute throttle never delays completed or corrected exhibition i
 });
 
 test('V8 live capture excludes closed, cutoff and confirmed-result races',async t=>{
-  const finished=makeRace('finished',6,{status:'finished'}),cutoff=makeRace('cutoff',7,{deadline:new Date(NOW+90000).toISOString()}),
+  const finished=makeRace('finished',6,{status:'finished'}),cutoff=makeRace('cutoff',7,{deadline:new Date(NOW+60000).toISOString()}),
+    // 98 seconds was previously discarded by a 90-second guard; it must be captured.
+    late=makeRace('late',12,{deadline:new Date(NOW+98000).toISOString()}),
     resulted=makeRace('resulted',8),active=makeRace('active',9);
-  const state=setup(t,{races:[finished,cutoff,resulted,active],entries:[finished,cutoff,resulted,active].flatMap(r=>entriesFor(r)),
+  const state=setup(t,{races:[finished,cutoff,late,resulted,active],entries:[finished,cutoff,late,resulted,active].flatMap(r=>entriesFor(r)),
     results:[{id:'confirmed',race_id:resulted.id,result_status:'RESULT_FINAL'}]});
   const result=await runV8LiveCapture(state.client);
-  assert.equal(result.created,1);assert.equal(result.reasons.RESULT_ALREADY_AVAILABLE,1);
-  assert.equal(state.tables.V8RaceForecast[0].race_id,'active');
+  assert.equal(result.created,2);assert.equal(result.reasons.RESULT_ALREADY_AVAILABLE,1);
+  assert.equal(result.deadline_margin_skipped,1);
+  assert.deepEqual(state.tables.V8RaceForecast.map(row=>row.race_id).sort(),['active','late'].sort());
+});
+
+test('a FINAL that lost the save window is reported instead of completing quietly',async t=>{
+  const missed=makeRace('missed',13,{deadline:new Date(NOW+60000).toISOString(),exhibition_ready:true});
+  const pre={...buildRaceForecast({race:{...missed,exhibition_ready:false},entries:entriesFor(missed),stage:'PRE',now:'2026-11-22T02:30:00Z'}).record,
+    id:'missed-pre',created_date:'2026-11-22T02:30:00Z'};
+  const state=setup(t,{races:[missed],entries:entriesFor(missed,true),forecasts:[pre]});
+  const result=await runV8LiveCapture(state.client);
+  assert.equal(result.result_status,'PARTIAL');assert.equal(result.deadline_margin_missed,1);
+  assert.equal(result.pending[0].code,'DEADLINE_MARGIN_SKIPPED');
+  assert.deepEqual(state.tables.V8RaceForecast,[pre]);
 });
 
 test('V8 capture stops after an in-flight write settles and resumes missing keys without overwriting',async t=>{
@@ -297,7 +311,7 @@ test('a newly available venue source appends a richer PRE without rewriting the 
 
 test('capture scopes its lightweight full-cursor index to actionable races and hydrates only the selected PRE',async t=>{
   const active=makeRace('active-index',1,{exhibition_ready:true}),closed=makeRace('closed-index',2,{status:'finished'}),
-    cutoff=makeRace('cutoff-index',3,{deadline:new Date(NOW+90000).toISOString()});
+    cutoff=makeRace('cutoff-index',3,{deadline:new Date(NOW+60000).toISOString()});
   const baseline={...buildRaceForecast({race:{...active,exhibition_ready:false},entries:entriesFor(active),stage:'PRE',now:'2026-11-22T02:30:00Z'}).record,
     id:'chosen-pre',created_date:'2026-11-22T02:30:00Z'};
   const historical=Array.from({length:200},(_,i)=>({...baseline,id:'history-'+i,forecast_key:'history-'+i,stage:'FINAL',

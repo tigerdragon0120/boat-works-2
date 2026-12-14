@@ -4,15 +4,23 @@
 import {createClientFromRequest} from 'npm:@base44/sdk@0.8.60';
 import {runV8LiveGeneration} from '../../shared/v8LiveGeneration.js';
 import {liveResponseStatus} from '../../shared/v8LiveStatus.js';
-import {prepareForecastReferences,forecastCoverage} from '../../shared/v8ForecastOperations.js';
+import {prepareForecastReferences,forecastCoverage,auditFinalCapture} from '../../shared/v8ForecastOperations.js';
 
 export default async function(req:Request):Promise<Response>{
   const client=createClientFromRequest(req);let user:any=null;
   try{user=await client.auth.me()}catch{}
   if(user?.role!=='admin')return Response.json({ok:false,error:'Forbidden'},{status:403});
   const body=await req.json().catch(()=>({}));
-  if(!body||typeof body!=='object'||Array.isArray(body)||!['generate','coverage','prepare_read_model','diagnose_reads'].includes(body.mode||'generate'))
+  if(!body||typeof body!=='object'||Array.isArray(body)||!['generate','coverage','prepare_read_model','diagnose_reads','final_audit'].includes(body.mode||'generate'))
     return Response.json({ok:false,error:'INVALID_MODE'},{status:400});
+  if(body.mode==='final_audit'){
+    try{return Response.json(await auditFinalCapture(client));}
+    catch(error:any){
+      if(error?.retryable_read===true||error?.http_status===429||error?.response?.status===429)
+        return Response.json({ok:false,error:'AUDIT_DEFERRED',next_retry_policy:'NEXT_SCHEDULED_RUN'},{status:503});
+      throw error;
+    }
+  }
   if(body.mode==='diagnose_reads'){
     try{
       const page=await client.asServiceRole.entities.AutoUpdateStatus.filter({name:'v8_live_generation'},{limit:2,fields:['id','name','status','last_updated']});
