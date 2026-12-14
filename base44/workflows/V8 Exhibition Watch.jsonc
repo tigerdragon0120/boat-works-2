@@ -1,0 +1,47 @@
+{
+  "trigger": {
+    "condition": null,
+    "config": {
+      "trigger_type": "scheduled",
+      "events": [],
+      "schedule_mode": "recurring",
+      "cron_expression": "*/5 8-22 * * *",
+      "one_time_date": null,
+      "timezone": "Asia/Tokyo",
+      "interval_value": null,
+      "interval_unit": null,
+      "interval_anchor": null,
+      "ends_type": "never",
+      "ends_on_date": null,
+      "ends_after_count": null
+    }
+  },
+  "description": "\u7de0\u520710\u5206\u524d\u306b\u5165\u3063\u305f\u30ec\u30fc\u30b9\u3060\u3051\u3092\u5bfe\u8c61\u306b\u3001\u5c55\u793a\u3092\u77ed\u3044\u9593\u9694\u3067\u7e70\u308a\u8fd4\u3057\u53d6\u5f97\u3057\u3001\u63c3\u3063\u305f\u6642\u70b9\u3067\u5c55\u793a\u5f8c\u4e88\u60f3\u3092\u5373\u6642\u751f\u6210\u3059\u308b\u3002\u5c55\u793a\u306e\u516c\u958b\u304b\u3089\u4fdd\u5b58\u307e\u3067\u306e\u9045\u308c\u3092\u7e2e\u3081\u308b\u3002",
+  "definition": {
+    "document": {
+      "dsl": "1.0.0",
+      "name": "v8_exhibition_watch",
+      "version": "1.0",
+      "namespace": "base44"
+    },
+    "do": [
+      {
+        "watch_exhibition": {
+          "call": "invoke_backend_function",
+          "with": {
+            "function_name": "runDailyAutoUpdate",
+            "args": {
+              "step": "exhibition_watch"
+            }
+          },
+          "then": "end",
+          "x-base44": {
+            "title": "\u7de0\u5207\u9593\u8fd1\u306e\u5c55\u793a\u3092\u53d6\u5f97",
+            "description": "\u7de0\u520710\u5206\u524d\u306e\u30ec\u30fc\u30b9\u306b\u7d5e\u308a\u3001\u5c55\u793a\u304c\u63c3\u3044\u6b21\u7b2c\u305d\u306e\u5834\u3067FINAL\u3092\u4fdd\u5b58\u3059\u308b"
+          }
+        }
+      }
+    ]
+  },
+  "name": "V8 Exhibition Watch"
+}

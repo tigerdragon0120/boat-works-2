@@ -15,6 +15,7 @@ import { planRaceCardEntries } from '../../shared/raceCardEntryPlan.js';
 import { fetchOriginalExhibition } from '../../shared/originalExhibition.js';
 import { buildCommittedExhibitionKey } from '../../shared/exhibitionInputKey.js';
 import { fetchExhibitionSource } from '../../shared/exhibitionSource.js';
+import { recordForecastMisses } from '../../shared/v8ForecastMiss.js';
 import { readSourceAccess, saveSourceAccess, isProviderBlocked, noteProviderResult } from '../../shared/sourceAccessGate.js';
 import { saveV8WeatherObservation } from '../../shared/v8WeatherEvidenceStore.js';
 import { refreshOfficialDeadlines, hasConfirmedOfficialDeadline } from '../../shared/officialLiveDeadlines.js';
@@ -565,7 +566,19 @@ async function fetchAndSaveExhibition(base44: any, raceDate: string, timeBudgetM
   const cache = options.cache || null;
   const readRaces = () => sr.Race.filter({ race_date: raceDate }, 'deadline', 5000);
   const allRaces = uniqueRacesByKey(await (cache ? cache.once('race|' + raceDate, readRaces) : readRaces()));
-  const races = options.liveOnly ? selectLiveInputRaces(allRaces, startTime) : allRaces;
+  // 締切間近のレースへ取得枠を集中させる。予定収集の対象期間は既定より狭く取る。
+  const races = options.liveOnly
+    ? selectLiveInputRaces(allRaces, startTime, {horizonMinutes: Number(options.horizonMinutes) || 60})
+    : allRaces;
+  // 締切前にFINALを保存できなかった原因を1レース1件で残す(事後検証とは分離)。
+  const misses: any[] = [];
+  const noteMiss = (race: any, reason: string, detail: any = {}) => {
+    const deadlineMs = Date.parse(race?.deadline || '');
+    misses.push({race_key: race?.race_key, race_date: raceDate, venue_code: race?.venue_code,
+      race_number: race?.race_number, deadline: race?.deadline || null, reason,
+      seconds_before_deadline: Number.isFinite(deadlineMs) ? Math.round((deadlineMs - Date.now()) / 1000) : null,
+      ...detail});
+  };
 
   // 出走表は対象レース分を1回だけまとめて読み、レースごとの再読取を廃止する。
   // 台帳で確認できないレースだけ個別に読み直す(空を空と決めつけない)。
@@ -672,7 +685,9 @@ async function fetchAndSaveExhibition(base44: any, raceDate: string, timeBudgetM
       // 公式がまだ公開していない場合は「未公開」であり、アクセス拒否とは別物。
       const status = Number(acquired.http_status) || officialStatus;
       const backupBlocked = /BACKUP_BLOCKED/.test(String(acquired.reason || ''));
-      const outcome = status === 401 || status === 403 ? 'BLOCKED'
+      // 取得元がクールダウン中で一度も要求していない場合も「拒否」として区別する。
+      const cooldownSkip = primaryAccessDenied && /BACKUP_BLOCKED/.test(String(acquired.reason || ''));
+      const outcome = status === 401 || status === 403 || cooldownSkip ? 'BLOCKED'
         : status === 404 || backupBlocked || /NOT_PUBLISHED|UNPUBLISHED/.test(String(acquired.reason || '')) ? 'NOT_PUBLISHED'
           : /TIME_BUDGET/.test(String(acquired.reason || '')) ? 'DEFERRED' : 'FAILED';
       if (outcome === 'BLOCKED') outcomeCounts.blocked++;
@@ -682,6 +697,11 @@ async function fetchAndSaveExhibition(base44: any, raceDate: string, timeBudgetM
         : outcome === 'NOT_PUBLISHED' ? (backupBlocked ? 'は未公開（代替取得先は停止中）' : 'は未公開')
           : outcome === 'DEFERRED' ? 'は取得枠不足で保留' : 'の取得に失敗';
       warnings.push(`${venueName} R${raceNumber}: 展示${label}（${acquired.reason}・次回再取得）`);
+      noteMiss(race, outcome === 'BLOCKED' ? 'SOURCE_BLOCKED' : outcome === 'NOT_PUBLISHED' ? 'NOT_PUBLISHED'
+        : outcome === 'DEFERRED' ? 'FETCH_DEFERRED' : 'FETCH_FAILED',
+        {source_provider: acquired.source?.provider || null,
+          http_status: Number.isFinite(status) ? status : null,
+          detail: String(acquired.reason || '').slice(0, 120)});
       continue;
     }
     const parsed = {data:acquired.data};
@@ -826,7 +846,15 @@ async function fetchAndSaveExhibition(base44: any, raceDate: string, timeBudgetM
     // Recheck complete saved values even when the source has not changed.
     // A FINAL must be archived before deadline-60s: a race whose exhibition
     // lands inside that window is generated now, not left for the next run.
-    if (complete && sourceCommitted && raceSaved && forecastCaptureOpen(deadlineMs)) {
+    if (complete && sourceCommitted && raceSaved && !forecastCaptureOpen(race.deadline)) {
+      // 締切70秒前を切った展示は事前保存できない。原因を残し、予想は事後検証へ回す。
+      noteMiss(race, 'EXHIBITION_AFTER_CUTOFF', {exhibition_committed_at: race.exhibition_committed_at || null,
+        source_provider: acquired.source?.provider || null,
+        detail: '展示の保存が締切直前のためFINAL対象外'});
+      warnings.push(`${venueName} R${raceNumber}: 展示保存が締切${Math.max(0, Math.round((deadlineMs - Date.now()) / 1000))}秒前のため展示後予想は事後検証へ回します`);
+    }
+    // 締切は文字列のまま渡す(数値では判定できない)。
+    if (complete && sourceCommitted && raceSaved && forecastCaptureOpen(race.deadline)) {
       const urgent = !options.deferForecasts && deadlineMs - Date.now() <= URGENT_FINAL_WINDOW_MS
         && Date.now() + 8000 < startTime + timeBudgetMs;
       if (!urgent) forecastReadyKeys.add(race.race_key);
@@ -863,7 +891,9 @@ async function fetchAndSaveExhibition(base44: any, raceDate: string, timeBudgetM
   } else if (urgentFinalRaces) logs.push(`V8: 締切間近の即時生成 ${urgentFinalRaces}R`);
   // Access state is kept with the day so the next run does not repeat a refusal.
   await saveSourceAccess(sr, access.day, access.map, raceDate).catch(() => false);
+  const missSave = await recordForecastMisses(sr, {raceDate, rows: misses}).catch(() => ({saved: 0}));
   return { total: races.length, fetched, ready_keys: [...forecastReadyKeys], forecasts: v8, urgent_finals: urgentFinalRaces,
+    misses: misses.slice(0, 50), misses_saved: missSave?.saved || 0,
     source_outcomes: outcomeCounts,
     source_access: { official_blocked: primaryAccessDenied, backup_blocked: backupBlocked }, errors };
 }
@@ -1116,8 +1146,9 @@ async function autoUpdate(base44: any, today: string, tomorrow: string, timeBudg
       return result;
     }, {ok:false,updated:0,checked:0});
     steps.push(`live_deadlines: 締切${Number(schedule.deadline_updated||0)}R補正・中止/順延${Number(schedule.disruption_updated||0)}R反映`);
-    const exhibition = await runPhase('exhibition', () => fetchAndSaveExhibition(base44, today, Math.min(30000, remaining()), logs, errors, {liveOnly:true,deferForecasts:true,cache:runCache}, warnings), {fetched:0,ready_keys:[]});
-    steps.push(`exhibition: ${exhibition.failed ? '保留' : exhibition.fetched + 'R'}`);
+    const exhibition = await runPhase('exhibition', () => fetchAndSaveExhibition(base44, today, Math.min(45000, remaining()), logs, errors,
+      {liveOnly:true,deferForecasts:true,cache:runCache,horizonMinutes:20}, warnings), {fetched:0,ready_keys:[]});
+    steps.push(`exhibition: ${exhibition.failed ? '保留' : exhibition.fetched + 'R'}${exhibition.misses?.length ? ` / 締切前未保存${exhibition.misses.length}R` : ''}`);
     const odds = remaining() > 3000
       ? await runPhase('live_odds', () => fetchLiveOdds(base44, today, Math.min(18000, remaining()), logs, errors, warnings), {saved:0,ready_keys:[]})
       : {saved:0,ready_keys:[]};
@@ -1202,6 +1233,20 @@ export default async function(req: Request) {
       case 'exhibition':
         result = await fetchAndSaveExhibition(base44, today, TIME_BUDGET, logs, errors, {}, warnings);
         break;
+      case 'exhibition_watch': {
+        // 締切10分前のレースに絞り、取得→即時生成を短い間隔で最大2回試す。
+        // 展示の公開から保存までの遅れを、実行を待たずに縮める。
+        const passes: any[] = [];
+        for (let pass = 0; pass < 2; pass++) {
+          if (pass > 0) await sleep(20000);
+          passes.push(await fetchAndSaveExhibition(base44, today, 25000, logs, errors,
+            {liveOnly:true,horizonMinutes:10}, warnings));
+        }
+        result = {...passes[passes.length - 1],
+          watch_passes: passes.map(row => ({fetched: row.fetched, urgent_finals: row.urgent_finals,
+            ready_keys: row.ready_keys?.length || 0, misses: row.misses?.length || 0}))};
+        break;
+      }
       case 'odds_capture': {
         // Bounded input-only entry point. Every window is one scheduler cadence
         // wide, so the final capture always falls inside the last five minutes.

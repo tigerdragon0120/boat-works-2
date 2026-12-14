@@ -4,7 +4,8 @@
 // remembered for a cooldown so later runs skip that source entirely, while a
 // 404 (not published yet) is recorded separately and never blocks the source.
 export const SOURCE_ACCESS_REVISION = 'SOURCE_ACCESS_1';
-export const ACCESS_BLOCK_COOLDOWN_MS = 30 * 60 * 1000;
+// 締切間近のレースは待てないため、拒否の記憶は短くする(次の収集周期で再確認する)。
+export const ACCESS_BLOCK_COOLDOWN_MS = 5 * 60 * 1000;
 
 export const SOURCE_PROVIDERS = { BOATRACE: 'BOATRACE', BOATCAST: 'BOATCAST' };
 export const SOURCE_OUTCOME = {
@@ -32,7 +33,10 @@ function providerRow(map, provider) {
 export function isProviderBlocked(map, provider, now = Date.now()) {
   if (!map || map.revision !== SOURCE_ACCESS_REVISION) return false;
   const until = time(map.providers?.[provider]?.blocked_until);
-  return until != null && until > now;
+  if (until == null || until <= now) return false;
+  // 現在の待機時間より長く残っている拒否は、以前の長い設定で保存された古い状態。
+  // 締切間近の取得を止め続けないよう、その場合は待機しない。
+  return until - now <= ACCESS_BLOCK_COOLDOWN_MS;
 }
 
 /**
