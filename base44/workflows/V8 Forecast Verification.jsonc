@@ -22,21 +22,23 @@
     "document": {
       "dsl": "1.0.0",
       "name": "v8_forecast_verification",
-      "version": "1.0.0",
+      "version": "1.1.0",
       "namespace": "base44"
     },
     "do": [
       {
-        "verify": {
+        "verify_research_tick": {
           "call": "invoke_backend_function",
           "with": {
-            "function_name": "v8VerifyForecasts",
-            "args": {}
+            "function_name": "v8VerifyResearch",
+            "args": {
+              "mode": "execute"
+            }
           },
           "then": "end",
           "x-base44": {
-            "title": "\u5f53\u65e5BUY\u306e\u7d50\u679c\u88dc\u5b8c\u3068\u7167\u5408",
-            "description": "\u5f53\u65e5BUY\u306e\u516c\u5f0f\u7740\u9806\u30fbF/L\u3092\u512a\u5148\u53d6\u5f97\u3057\u3001\u4fdd\u5b58\u6e08\u307f\u4e88\u60f3\u306e\u7167\u5408\u8a18\u9332\u3092\u8ffd\u8a18"
+            "title": "\u7d50\u679c\u7167\u5408\u3068\u5168\u30ec\u30fc\u30b9\u7814\u7a76",
+            "description": "\u65e2\u5b58\u306e3\u65e5\u7167\u5408\u3068\u7814\u7a76\u30ad\u30e5\u30fc\u3092\u4e00\u56de\u306e\u547c\u51fa\u3057\u3067\u9806\u6b21\u5b9f\u884c"
           }
         }
       }
