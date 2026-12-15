@@ -10,7 +10,9 @@ export async function runV8VerificationService(client,options={}){
   const started=Date.now(),today=jstDate(),requested=options.race_date;
   if(requested!=null&&(!dateValid(requested)||requested>today))throw new Error('INVALID_VERIFICATION_DATE');
   const dates=requested?[requested]:[today,jstDate(-1),jstDate(-2)];
-  const budget=started+80000,recoveryDeadline=started+25000;
+  // 統合tickからは絶対時刻(deadline_ms)で予算を受け取る。未指定なら従来どおり80秒。
+  const budget=Math.min(started+80000,Number.isFinite(options.deadline_ms)?options.deadline_ms:Infinity);
+  const recoveryDeadline=Math.min(started+25000,budget);
   const recovery=[],errors=[];
   let lock=null;
   try{

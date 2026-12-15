@@ -28,6 +28,7 @@ import { createRunReadCache } from '../../shared/runReadCache.js';
 import { parseOfficialMeetMetadata } from '../../shared/officialMeetMetadata.js';
 import { meetMetadataPatch } from '../../shared/meetMetadataPatch.js';
 import { runDailyAutoTick } from '../../shared/dailyAutoTick.js';
+import { confirmedFetchKey, refetchDecision } from '../../shared/exhibitionRefetchGate.js';
 
 const num = (v: any) => {
   if (v === null || v === undefined || v === '') return null;
@@ -621,6 +622,10 @@ async function fetchAndSaveExhibition(base44: any, raceDate: string, timeBudgetM
   // 同一実行内で「取得窓内に取得し、保存を確認できた」レース。統合候補(step=auto_tick)が
   // この set を全レーンで共有し、重複要求だけを省略する。失敗・未公開・429/503は入らない。
   const fetchedKeys: Set<string> | null = options.fetched || null;
+  // 即時FINALの保存結果は入力keyとは別に持つ。未保存のレースは2回目で必ず再取得し、
+  // 統合tickの final_retry で予想を作り直す(pendingFinal)。保存できたら finalSaved に入れる。
+  const finalSavedKeys: Set<string> | null = options.finalSaved || null;
+  const pendingFinalKeys: Set<string> | null = options.pendingFinal || null;
   let alreadyFetched = 0;
 
   for (const race of races) {
@@ -647,7 +652,12 @@ async function fetchAndSaveExhibition(base44: any, raceDate: string, timeBudgetM
       && Number.isFinite(savedCommitAt) && savedCommitAt <= nowMs;
     if (race.exhibition_ready && hasSavedCommit && !inFinalRefreshWindow) continue;
     // 取得窓内で取得し、保存まで確認できたレースは同じ実行の中で再要求しない。
-    if (fetchedKeys && fetchedKeys.has(race.race_key)) { alreadyFetched++; continue; }
+    // ただし締切が変わり得る最終更新窓(12分前〜1分前)は、取得済みでも公式を再取得する。
+    if (fetchedKeys && fetchedKeys.has(race.race_key)) {
+      const gate = refetchDecision({ alreadyFetched: true, inFinalRefreshWindow,
+        raceSaved: true, sourceCommitted: true, complete: true });
+      if (gate.skip) { alreadyFetched++; continue; }
+    }
 
     const venueCode = race.venue_code;
     const raceNumber = race.race_number;
@@ -840,8 +850,7 @@ async function fetchAndSaveExhibition(base44: any, raceDate: string, timeBudgetM
     }
     // Exhibition is already durable. Persist the weather from that same HTTP
     // response independently; an optional weather outage cannot undo it.
-    // 保存を確認できたレースだけを「取得済み」として記録する(再試行対象から外す)。
-    if (fetchedKeys && raceSaved && sourceCommitted) fetchedKeys.add(race.race_key);
+    // 「取得済み」の記録は、必要なFINALの保存結果が決まった後に行う(下の confirmedFetchKey)。
     if (raceSaved && acquired.weather_evidence && Date.now()+500<startTime+timeBudgetMs) {
       try {
         const weather=await saveV8WeatherObservation(sr,{race,kind:'PRE_REFERENCE',
@@ -863,22 +872,32 @@ async function fetchAndSaveExhibition(base44: any, raceDate: string, timeBudgetM
       warnings.push(`${venueName} R${raceNumber}: 展示保存が締切${Math.max(0, Math.round((deadlineMs - Date.now()) / 1000))}秒前のため展示後予想は事後検証へ回します`);
     }
     // 締切は文字列のまま渡す(数値では判定できない)。
+    let finalRequired = false, finalSavedThisRace = false;
     if (complete && sourceCommitted && raceSaved && forecastCaptureOpen(race.deadline)) {
       const urgent = !options.deferForecasts && deadlineMs - Date.now() <= URGENT_FINAL_WINDOW_MS
         && Date.now() + 8000 < startTime + timeBudgetMs;
       if (!urgent) forecastReadyKeys.add(race.race_key);
       else {
+        finalRequired = true;
         const saved = await runV8LiveGeneration(base44, { generation_origin: 'DAILY_AUTO_UPDATE', race_keys: [race.race_key],
           deadlineMs: Math.min(startTime + timeBudgetMs, Date.now() + 45000) });
         if (Number(saved?.v8?.final || 0) > 0) {
+          finalSavedThisRace = true;
+          finalSavedKeys?.add(race.race_key);
+          pendingFinalKeys?.delete(race.race_key);
           urgentFinalRaces++;
           logs.push(`${venueName} R${raceNumber}: 締切間近のため展示後予想を即時保存`);
         } else {
-          // Keep the key so this run's batch retry and the next run still cover it.
+          // 入力は保存済みでもFINALは未保存。2回目の取得と final_retry で必ず再試行する。
           forecastReadyKeys.add(race.race_key);
+          pendingFinalKeys?.add(race.race_key);
           if (saved?.result_status !== 'SKIPPED') warnings.push(`${venueName} R${raceNumber}: 展示後予想の即時生成を保留（${saved?.v8?.pending?.[0]?.code || saved?.result_status || 'unknown'}）`);
         }
       }
+    }
+    // 取得済みキーは「入力keyの保存」と「必要なFINALの保存」を分けて確認できたときだけ記録する。
+    if (fetchedKeys && confirmedFetchKey({ raceSaved, sourceCommitted, complete, finalRequired, finalSaved: finalSavedThisRace })) {
+      fetchedKeys.add(race.race_key);
     }
     if (updated > 0 || complete) {
       fetched++;
@@ -1147,17 +1166,31 @@ async function autoUpdate(base44: any, today: string, tomorrow: string, timeBudg
   };
 
   // Time-sensitive inputs come first. V1-V6 PRE/FINAL expansion is retired from AUTO.
+  // 統合tickは締切確認を先に済ませる。その場合だけ同じ確認を繰り返さない(既定は従来どおり)。
+  const oddsReserveMs = Math.max(0, Number(options.oddsReserveMs) || 0);
   if (jstHour >= 8 && jstHour <= 22) {
     logs.push('AUTO: 公式の開催状況・締切を確認して展示・オッズを取得（V8）');
-    const schedule = await runPhase('live_deadlines', async () => {
-      const result = await refreshOfficialDeadlines(base44,
-        {date:today,deadlineMs:Date.now()+Math.min(8000,remaining())});
-      if (result.ok === false) warnings.push(`公式の開催状況・締切の確認を完了できませんでした（${result.reason||'次回再取得'}）`);
-      return result;
-    }, {ok:false,updated:0,checked:0});
-    steps.push(`live_deadlines: 締切${Number(schedule.deadline_updated||0)}R補正・中止/順延${Number(schedule.disruption_updated||0)}R反映`);
-    const exhibition = await runPhase('exhibition', () => fetchAndSaveExhibition(base44, today, Math.min(45000, remaining()), logs, errors,
-      {liveOnly:true,deferForecasts:true,cache:runCache,horizonMinutes:20,fetched:options.fetched}, warnings), {fetched:0,ready_keys:[]});
+    if (options.skipDeadlines === true) {
+      steps.push('live_deadlines: 統合tickで確認済み');
+    } else {
+      const schedule = await runPhase('live_deadlines', async () => {
+        const result = await refreshOfficialDeadlines(base44,
+          {date:today,deadlineMs:Date.now()+Math.min(8000,remaining())});
+        if (result.ok === false) warnings.push(`公式の開催状況・締切の確認を完了できませんでした（${result.reason||'次回再取得'}）`);
+        return result;
+      }, {ok:false,updated:0,checked:0});
+      steps.push(`live_deadlines: 締切${Number(schedule.deadline_updated||0)}R補正・中止/順延${Number(schedule.disruption_updated||0)}R反映`);
+      // 締切変更・中止/順延を後続フェーズの読取キャッシュで隠さない(変わった日だけ捨てる)。
+      if (Number(schedule.deadline_updated||0) + Number(schedule.disruption_updated||0) > 0) {
+        runCache.clear?.('race|' + today);
+        runCache.clear?.('entry|' + today);
+      }
+    }
+    // オッズ取得枠を先に確保し、展示が長引いても締切前オッズを落とさない。
+    const exhibitionBudget = Math.min(45000, Math.max(0, remaining() - oddsReserveMs));
+    const exhibition = await runPhase('exhibition', () => fetchAndSaveExhibition(base44, today, exhibitionBudget, logs, errors,
+      {liveOnly:true,deferForecasts:true,cache:runCache,horizonMinutes:20,fetched:options.fetched,
+        finalSaved:options.finalSaved,pendingFinal:options.pendingFinal}, warnings), {fetched:0,ready_keys:[]});
     steps.push(`exhibition: ${exhibition.failed ? '保留' : exhibition.fetched + 'R'}${exhibition.misses?.length ? ` / 締切前未保存${exhibition.misses.length}R` : ''}`);
     const odds = remaining() > 3000
       ? await runPhase('live_odds', () => fetchLiveOdds(base44, today, Math.min(18000, remaining()), logs, errors, warnings), {saved:0,ready_keys:[]})
@@ -1259,11 +1292,32 @@ export default async function(req: Request) {
       }
       case 'auto_tick': {
         // 統合候補(明示モード)。既定の 'auto' / 'exhibition_watch' はこの分岐を通らない。
-        // 展示(締切10分・即時FINAL) → 20秒後の未取得再試行 → 通常収集(autoUpdate) を
+        // 締切確認 → 展示(即時FINAL) → 20秒後の未取得再試行 → 未保存FINALの再試行 → 通常収集 を
         // 1回の関数呼出で、既存実装をそのまま呼んで実行する。
         const tick = await runDailyAutoTick({
           planOnly: body?.plan_only === true,
+          jstHour: parseInt(nowJSTTime().split(':')[0], 10),
           exhibition: ({budgetMs, options}: any) => fetchAndSaveExhibition(base44, today, budgetMs, logs, errors, options, warnings),
+          // 締切と中止/順延を最優先で確認する(変更があれば当日の読取キャッシュを捨てる)。
+          deadlines: async ({budgetMs, cache}: any) => {
+            const result = await refreshOfficialDeadlines(base44, {date:today, deadlineMs:Date.now()+budgetMs});
+            if (result.ok === false) warnings.push(`公式の開催状況・締切の確認を完了できませんでした（${result.reason||'次回再取得'}）`);
+            if (Number(result.deadline_updated||0) + Number(result.disruption_updated||0) > 0) {
+              cache?.clear?.('race|' + today);
+              cache?.clear?.('entry|' + today);
+            }
+            return result;
+          },
+          // 入力は保存済みでFINALだけ未保存のレースを作り直す(取得は繰り返さない)。
+          retryFinals: async ({race_keys, budgetMs}: any) => {
+            const out = await runV8LiveGeneration(base44, {generation_origin: 'DAILY_AUTO_UPDATE',
+              race_keys, deadlineMs: Date.now() + budgetMs});
+            const pending = Array.isArray(out?.v8?.pending) ? out.v8.pending : [];
+            const pendingKeys = new Set(pending.map((row: any) => String(row?.race_key || '')).filter(Boolean));
+            const saved = Number(out?.v8?.final || 0);
+            return {ok: out?.ok !== false, saved, result_status: out?.result_status || null,
+              race_keys: saved > 0 ? race_keys.filter((key: string) => !pendingKeys.has(key)) : []};
+          },
           autoUpdate: ({timeBudgetMs, options}: any) => autoUpdate(base44, today, tomorrow, timeBudgetMs, logs, errors, warnings, options),
           sleep,
           createCache: createRunReadCache,

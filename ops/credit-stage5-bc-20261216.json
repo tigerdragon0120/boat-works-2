@@ -1,0 +1,165 @@
+{
+  "revision": "CREDIT_STAGE5_BC_20261216",
+  "applied_at": "2026-12-16",
+  "scope": "クレジット削減の実切替の継続。Aは切替済みのため定義・関数・cron・既存データを触らない。B/Cはコード監査で見つかった機能欠落を修正し、切替可能な状態にする。稼働中ワークフロー・公開版・予想/BUYロジック・履歴・既存データは無変更。新規ワークフローなし。開催中の切替なし。",
+  "candidate_a": {
+    "status": "switched_and_observed",
+    "workflow": "V8 Two Stage Forecasts (58a06252acf5de42c27f5dd84dd7504daa11afddaa96b7a22eb3c1f7ddedc62c)",
+    "observed": "定期3回とも completed・0.2 credit。旧定義は0.3 credit/実行",
+    "billing_basis": "Aの実行履歴 credits_consumed の実測(新0.2 / 旧0.3)を課金試算の基準にする",
+    "changes_this_turn": "なし(定義・関数・cron・既存データを変更していない)"
+  },
+  "candidate_b": {
+    "status": "gaps_fixed_ready_to_switch",
+    "entry_point": "runDailyAutoUpdate step='auto_tick'(明示モードのみ。既定の 'auto'/'exhibition_watch' は不変)",
+    "defects_found_and_fixed": [
+      {
+        "defect": "統合候補が全時間帯で展示2パス+20秒待機を実行していた(旧watchは8-22時のみ)",
+        "fix": "exhibitionWatchEnabled(jstHour) で 8-22時だけ展示レーンを実行。6-7時/23時は auto のみ。jstHour は entry が nowJSTTime() から渡す",
+        "test": "dailyAutoTick: 時間帯境界(6,7,23,0 は auto のみ / 8,22 は展示あり)"
+      },
+      {
+        "defect": "展示対象が0件でも20秒待機していた",
+        "fix": "1回目の total===0 かつ例外なしなら待機せず2回目も実行しない(exhibition_retry skipped=NO_TARGET_RACES)",
+        "test": "dailyAutoTick: no exhibition target means no 20s wait"
+      },
+      {
+        "defect": "取得済みキーが raceSaved && sourceCommitted だけで入り、展示不完全や即時FINAL未保存(lock/予算/失敗)でも2回目をskipしていた",
+        "fix": "exhibitionRefetchGate.confirmedFetchKey(入力保存+完全+必要なFINAL保存)で判定。不完全・入力未確認・FINAL未保存は再取得。最終更新窓(締切12分前〜1分前)は取得済みでも公式再取得",
+        "test": "exhibitionRefetchGate 6件 + creditCutoverWiring"
+      },
+      {
+        "defect": "即時FINALが未保存でも再試行経路が無かった",
+        "fix": "pendingFinal に記録し、2回目の取得と final_retry(runV8LiveGeneration / DAILY_AUTO_UPDATE)で必ず予想を再試行。保存できたレースだけを解決済みにし、未解決は unresolved_finals として返す",
+        "test": "dailyAutoTick: FINAL未保存の再試行 / 未解決の報告 / 依存なしの明示"
+      },
+      {
+        "defect": "通常autoの締切確認が展示より後になり、統合時は展示が古い締切で動いていた",
+        "fix": "レーン順を deadlines → exhibition → 20秒 → retry → final_retry → auto に固定。締切確認が成立したtickだけ auto が skipDeadlines で二重確認しない(失敗時は auto が再確認)",
+        "test": "dailyAutoTick: deadlines_settled / skipDeadlines / creditCutoverWiring: レーン順"
+      },
+      {
+        "defect": "共通読取キャッシュが締切変更・中止/順延を隠し得た",
+        "fix": "締切補正または中止/順延の更新があった日だけ race|<date> と entry|<date> を破棄(更新0件の日は再読取しない)",
+        "test": "creditCutoverWiring: cache clear 条件"
+      },
+      {
+        "defect": "live_odds が展示(最大45秒)の後ろで予算切れになり得た",
+        "fix": "oddsReserveMs=18000 を展示より先に確保し、展示へは remaining-18秒 を上限に配分(既定は reserve 0 で従来と同一)",
+        "test": "creditCutoverWiring: exhibitionBudget / dailyAutoTick: oddsReserveMs"
+      }
+    ],
+    "budget": {
+      "total_ms": 175000,
+      "lanes": { "deadlines_ms": 8000, "immediate_ms": 25000, "retry_delay_ms": 20000, "retry_ms": 25000, "final_retry_ms": 15000, "auto_ms": 80000, "odds_reserve_ms": 18000, "min_auto_ms": 25000 },
+      "worst_case_seconds": 173,
+      "function_runtime_limit_seconds": 300,
+      "guarantees": ["締切・中止確認を最初に実行", "締切前オッズ窓18秒を先に確保", "番組(today_card)/結果(today_results)/翌日予約(tomorrow_card)は auto 内で従来順", "予算不足時は auto を次回へ回し、予算を超えて走らない"]
+    },
+    "preserved_default_paths": [
+      "step='auto': autoUpdate を従来の引数・順序・80秒で実行(oddsReserveMs未指定=0、skipDeadlines未指定)",
+      "step='exhibition_watch': 25秒×2+20秒待機、horizon10、deferForecastsなしを変更なし",
+      "ロック解放・状態保存・JST日跨ぎ・中止/順延・V8_FORECASTの締切窓は既存実装のまま"
+    ],
+    "not_done": "実開催時間での2レーン合計時間・即時FINAL件数・展示未保存件数の実測。B/Cの旧定義の credits_consumed と統合後の実測は未取得(別途)"
+  },
+  "candidate_c": {
+    "status": "gaps_fixed_ready_to_switch",
+    "entry_point": "v8VerifyResearch(mode=plan_only|dry_run|execute)。adminのみ",
+    "defects_found_and_fixed": [
+      {
+        "defect": "verify が race_date:today を強制し、現行の [today,yesterday,day-before] を失っていた",
+        "fix": "race_date を渡さない。既存 runV8VerificationService の既定3日とBUY優先をそのまま使う",
+        "test": "v8VerifyResearchTick: execute は race_date を渡さない / v8VerificationService: 既定 dates"
+      },
+      {
+        "defect": "研究が『過去の既存V8ResearchDayだけ』を選ぶため、当日や未bootstrap日が永久に処理されなかった",
+        "fix": "独自の日付選択(pickPastDate)を撤去し、既存 runV8CompleteRaceResearch の bootstrap→選択(当日を含む)をそのまま使う",
+        "test": "v8VerifyResearchTick: research は race_date を渡さない / entry に pickPastDate が無い"
+      },
+      {
+        "defect": "固定budgetを渡すだけで、サービス側の実際の打ち切り時刻を守っていなかった",
+        "fix": "絶対時刻 deadline_ms を両サービスへ渡し、各サービスは min(自上限, deadline_ms) で打ち切る(未指定時は従来の80秒/90秒)",
+        "test": "v8VerificationService: deadline_ms=+500ms は VERIFICATION_BUDGET_EXHAUSTED / 既定は3日"
+      },
+      {
+        "defect": "予算残り不足時の扱いが不明瞭で、研究失敗が照合を巻き添えにし得た",
+        "fix": "残り<20秒は研究のみ deferred=true で明示的に次回へ。研究の例外・失敗は verification を書き換えない。照合失敗時は研究を実行しない",
+        "test": "v8VerifyResearchTick: TIME_BUDGET defer / RESEARCH_THREW / VERIFY_FAILED"
+      },
+      {
+        "defect": "両方の処理結果と残件が記録されていなかった",
+        "fix": "verification / research の結果、verification_dates・verification_created・research_date・research_pending・research_registered_dates を返す",
+        "test": "v8VerifyResearchTick: remaining の内容"
+      }
+    ],
+    "budget": { "verify_ms": 80000, "research_ms": 90000, "total_ms": 180000, "min_research_ms": 20000, "worst_case_seconds": 180, "order": "verify → research(同一tick、専用ロックは各サービス)" },
+    "preserved": [
+      "当日BUY優先の結果補完と V8_BUY_VERIFICATION_CYCLE ロック",
+      "V8ResearchDay の bootstrap/選択(当日を含む)・COMPLETE 判定・研究行の追記",
+      "REPLAY と LIVE の分離、時点観測・学習データへの非干渉"
+    ],
+    "not_done": "実データでの execute 1回(開催時間外)と、研究レーンが当日照合の所要時間へ与える影響の実測"
+  },
+  "tests": {
+    "run": "node --test tests/dailyAutoTick.test.mjs tests/v8VerifyResearchTick.test.mjs tests/exhibitionRefetchGate.test.mjs tests/creditCutoverWiring.test.mjs tests/v8VerificationService.test.mjs",
+    "result": "45/45 pass (B/C候補40 + 照合サービス5)",
+    "new_coverage": [
+      "実配線: jstHour の取得元、キャッシュ失効、オッズ枠、final_retry の引数、締切レーンが展示より前",
+      "日時境界: JST 6/7/8/22/23/0 の展示レーン有無",
+      "展示不完全・入力未確認・FINAL未保存・最終更新窓での再取得判定",
+      "FINAL未保存の再試行と未解決の報告",
+      "3日照合の既定維持 / 当日を含む研究の既定維持 / 新規日 bootstrap の維持(ソース配線)",
+      "deadline_ms によるサービス側の打ち切り(実測: +500ms で予算超過を返し照合しない)",
+      "予算不足時の研究 defer と、研究失敗が照合を変えないこと"
+    ],
+    "harness_fix": "tests/v8VerificationService.test.mjs が operationalReadClient を注入しておらず4件が恒常失敗していたため、テスト側の依存注入へ追加(実装は無変更)。これで同ファイル5/5が実行・合格",
+    "existing_failures_not_caused_by_this_change": {
+      "v8LiveGeneration.test.mjs": "21件(既知・capture経路。今回の変更経路と無関係)",
+      "latestRacerEvidence.test.mjs": "5件(既知・テストハーネス)",
+      "v8ResearchRecovery.test.mjs": "6件(dateValid / runV8CompleteRaceResearch がハーネスに未注入。今回の変更前から同じ理由で失敗。未修正)"
+    },
+    "caveat": "単体テストの合格は安全の根拠にしない。開催時間外の短い実測と24時間比較を切替判断に含める"
+  },
+  "live_check_method": {
+    "step_1_no_write": "runDailyAutoUpdate {step:'auto_tick', plan_only:true} → 200・jst_hour・watch_enabled・レーン計画のみ(今回 200/256ms・書込なし)",
+    "step_2_no_write": "v8VerifyResearch {mode:'plan_only'} → 200(今回 200/190ms)。dry_run も読取なしで計画のみ",
+    "step_3_outside_race_hours": "全レース確定後〜翌朝の情報公開前に、管理実行で auto_tick を1回だけ実行し、result.lanes の deadlines_settled / urgent_finals / pending_finals / unresolved_finals と steps(live_odds の保存数)を確認",
+    "step_4_c_verify": "同じ時間帯に v8VerifyResearch {mode:'execute'} を1回。verification.dates が3日、research.date が当日または未完了日、research_deferred=false を確認",
+    "step_5_24h": "切替後24時間、V8ForecastMiss(EXHIBITION_AFTER_CUTOFF/FETCH_DEFERRED)件数、締切前FINAL件数、V8ResearchDay の COMPLETE 到達、当日BUY精算の遅延を切替前と比較"
+  },
+  "switch_plan": {
+    "prerequisite": "開催時間外に実施。開催開始前に十分な検証が完了しない場合は、開催中に停止も切替もしない",
+    "before": ["対象ワークフローの定義JSONを保存(旧定義のバックアップ)", "AutoUpdateStatus / V8ResearchDay / V8ForecastMiss の当日値を控える", "V8_LIVE_GENERATION / V8_FORECAST_CAPTURE / V8_BUY_VERIFICATION_CYCLE / V8_COMPLETE_RACE_RESEARCH の有効ロックが無いことを確認"],
+    "order": [
+      { "step": 1, "candidate": "B", "switch": "Daily Auto Update を step=auto_tick の1ステップへ置換し、V8 Exhibition Watch を停止", "verify": ["urgent_finals が現行2レーン合計と同等", "misses が増えない", "live_odds の保存数が維持", "1実行が175秒以内"], "stop_if": ["即時FINALが前日比▲30%", "展示未保存が2倍", "unresolved_finals が2回連続で1以上", "実行が175秒超"] },
+      { "step": 2, "candidate": "C", "switch": "V8 Forecast Verification を v8VerifyResearch(mode=execute) の1ステップへ置換し、V8 All Race Research を停止", "verify": ["verification.dates が3日", "当日BUY精算の遅延が10分以内", "V8ResearchDay の COMPLETE 到達が遅れない", "research_deferred が連続しない"], "stop_if": ["当日精算が20分超", "verification_ok=false が2回連続", "研究日の未完了が積み上がる"] }
+    ],
+    "rollback": "各段階とも保存した旧定義JSONへ戻すだけ。データ移行なし。候補関数・共有モジュールは残してよい(参照されなければ稼働に影響しない)",
+    "old_definitions": {
+      "B": "Daily Auto Update(do: invoke_backend_function runDailyAutoUpdate {step:'auto'}) + V8 Exhibition Watch({step:'exhibition_watch'}) の2ワークフロー定義",
+      "C": "V8 Forecast Verification(v8VerifyForecasts) + V8 All Race Research(v8CompleteRaceResearch) の2ワークフロー定義",
+      "restore": "各ワークフロー定義ファイルのJSONを切替前の内容へ戻す。関数・データの変更は無い"
+    },
+    "stop_conditions_common": ["V8_FORECAST の締切前FINAL保存が前日比▲20%", "AutoUpdateStatus の severity=CRITICAL が2回連続", "ロック残留(同一ロックの取得失敗が3回連続)"]
+  },
+  "credit_estimate": {
+    "basis": "Aの実測(新0.2 / 旧0.3 credits_consumed)を優先。B/Cは旧定義の credits_consumed を未取得のため、ステップ数からの試算のみ",
+    "B": { "before_runs_per_day": 396, "after_runs_per_day": 216, "before_steps": 792, "after_steps": 432 },
+    "C": { "before_runs_per_day": 288, "after_runs_per_day": 144, "before_steps": 576, "after_steps": 288 },
+    "actual_billing": "B/Cの旧各実行 credits_consumed と統合後の実測は別途取得する(Workspace settings > Credit usage)"
+  },
+  "no_changes": [
+    "Aの定義・関数・cron・既存データは無変更",
+    "稼働中ワークフローの定義・状態・cronは無変更。新規ワークフローなし",
+    "既存データ・予想・BUY・展示・結果・研究・履歴の書込なし(plan_only の2回のみ実行し、いずれも書込なし)",
+    "auto_tick / v8VerifyResearch はどのワークフローからも参照されていない",
+    "公開していない"
+  ],
+  "open_items": [
+    "B/Cの実開催時間での実測(1実行の所要時間・FINAL件数・オッズ取得率)",
+    "v8VerifyResearch の execute 1回(開催時間外)",
+    "B/Cの旧定義 credits_consumed と統合後の実測",
+    "v8ResearchRecovery.test.mjs の6件(ハーネス未注入・既存)。修正は別作業"
+  ]
+}

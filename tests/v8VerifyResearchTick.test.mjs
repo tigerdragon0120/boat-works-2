@@ -1,6 +1,6 @@
-// CANDIDATE C checks (credit reduction stage 4): same-day verification first, research
-// only for past dates, and a research failure never takes the same-day verification down.
-// Dependency-injected only: no entity writes, no network, no workflow change.
+// CANDIDATE C checks (credit reduction stage 5): verification first, research second,
+// with the existing default scopes (3-day verification / research queue including today).
+// 依存を注入した模擬のみ。実エンティティへの書込・ネットワーク・ワークフロー変更はしない。
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFile,readdir} from 'node:fs/promises';
@@ -8,80 +8,95 @@ import {runVerifyResearchTick,VERIFY_RESEARCH_BUDGET} from '../base44/shared/v8V
 
 const fakeClock=(start=1_000_000)=>{let t=start;return {now:()=>t,advance:(ms)=>{t+=ms;}};};
 
-test('plan_only calls neither service nor the queue read',async()=>{
+test('plan_only calls neither service and returns the default scopes',async()=>{
   let called=false;
   const out=await runVerifyResearchTick({
     mode:'plan_only',
     verify:async()=>{called=true;return {};},
     research:async()=>{called=true;return {};},
-    pickPastDate:async()=>{called=true;return '2026-12-14';},
   });
   assert.equal(called,false);
   assert.equal(out.plan_only,true);
-  assert.deepEqual(out.plan.lanes.map((row)=>row.lane),['verify_same_day','research_past']);
+  assert.deepEqual(out.plan.lanes.map((row)=>row.lane),['verify','research']);
+  assert.equal(out.plan.lanes[0].scope,'DEFAULT_3_DAY');
+  assert.equal(out.plan.lanes[1].scope,'DEFAULT_QUEUE');
 });
 
-test('dry_run reads the queue but writes nothing',async()=>{
-  let verifyCalled=false,researchCalled=false;
+test('dry_run performs no read and forces no date',async()=>{
+  let called=false;
   const out=await runVerifyResearchTick({
     mode:'dry_run',
-    raceDate:'2026-12-15',
-    verify:async()=>{verifyCalled=true;return {};},
-    research:async()=>{researchCalled=true;return {};},
-    pickPastDate:async()=>'2026-12-13',
+    verify:async()=>{called=true;return {};},
+    research:async()=>{called=true;return {};},
   });
-  assert.equal(verifyCalled,false);
-  assert.equal(researchCalled,false);
+  assert.equal(called,false);
   assert.equal(out.dry_run,true);
-  assert.equal(out.would_execute[1].race_date,'2026-12-13');
+  assert.equal(out.would_execute[0].race_date,null);
+  assert.equal(out.would_execute[1].race_date,null);
 });
 
-test('execute runs the same-day verification before the past-date research',async()=>{
+test('execute runs verification before research and forces no race_date',async()=>{
   const order=[];
   const args={};
   const out=await runVerifyResearchTick({
     mode:'execute',
-    raceDate:'2026-12-15',
-    verify:async(a)=>{order.push('verify');args.verify=a;return {ok:true,created:3};},
-    research:async(a)=>{order.push('research');args.research=a;return {ok:true,status:'PARTIAL'};},
-    pickPastDate:async()=>'2026-12-14',
+    verify:async(a)=>{order.push('verify');args.verify=a;return {ok:true,created:3,dates:['2026-12-15','2026-12-14','2026-12-13']};},
+    research:async(a)=>{order.push('research');args.research=a;return {ok:true,status:'PARTIAL',date:'2026-12-15',pending:[{race_key:'a'}]};},
   });
   assert.deepEqual(order,['verify','research']);
-  assert.equal(args.verify.race_date,'2026-12-15');
-  assert.equal(args.verify.budgetMs,VERIFY_RESEARCH_BUDGET.verifyMs);
-  // 研究は過去日だけを受け取る(当日のLIVE検証には触れない)。
-  assert.equal(args.research.race_date,'2026-12-14');
-  assert.equal(args.research.budgetMs,VERIFY_RESEARCH_BUDGET.researchMs);
+  // 対象日はサービス側の既定に任せる(当日・前日・前々日 / 当日を含む研究キュー)。
+  assert.equal('race_date' in args.verify,false);
+  assert.equal('race_date' in args.research,false);
+  assert.ok(Number.isFinite(args.verify.deadline_ms));
+  assert.ok(Number.isFinite(args.research.deadline_ms));
   assert.equal(out.ok,true);
   assert.equal(out.verification.created,3);
+  assert.deepEqual(out.remaining.verification_dates,['2026-12-15','2026-12-14','2026-12-13']);
+  assert.equal(out.remaining.research_pending,1);
+  assert.equal(out.remaining.research_date,'2026-12-15');
 });
 
-test('a research exception never changes the same-day verification result',async()=>{
+test('the services receive an absolute deadline, not just a fixed budget',async()=>{
+  const clock=fakeClock();
+  const deadlines={};
+  await runVerifyResearchTick({
+    mode:'execute',
+    now:clock.now,
+    verify:async(a)=>{deadlines.verify=a.deadline_ms;clock.advance(30000);return {ok:true};},
+    research:async(a)=>{deadlines.research=a.deadline_ms;return {ok:true};},
+  });
+  const started=1_000_000;
+  assert.equal(deadlines.verify,started+VERIFY_RESEARCH_BUDGET.verifyMs);
+  // 研究の締切は「残り時間」と「研究の上限」の早い方。総予算を超えない。
+  assert.ok(deadlines.research<=started+VERIFY_RESEARCH_BUDGET.totalMs);
+  assert.ok(deadlines.research<=started+30000+VERIFY_RESEARCH_BUDGET.researchMs);
+  assert.ok(VERIFY_RESEARCH_BUDGET.totalMs<=200000);
+});
+
+test('a research exception never changes the verification result',async()=>{
   const out=await runVerifyResearchTick({
     mode:'execute',
-    raceDate:'2026-12-15',
     verify:async()=>({ok:true,created:5}),
     research:async()=>{throw new Error('RESEARCH_BOOM');},
-    pickPastDate:async()=>'2026-12-14',
   });
   assert.equal(out.ok,true);
   assert.equal(out.verification_ok,true);
   assert.equal(out.verification.created,5);
   assert.equal(out.research_ok,false);
-  assert.equal(out.executed.find((row)=>row.lane==='research_past').error,'RESEARCH_THREW');
+  assert.equal(out.executed.find((row)=>row.lane==='research').error,'RESEARCH_THREW');
 });
 
-test('a failed verification skips research and reports the failure',async()=>{
+test('a failed verification defers research and reports the failure',async()=>{
   let researchCalled=false;
   const out=await runVerifyResearchTick({
     mode:'execute',
     verify:async()=>{throw new Error('VERIFY_BOOM');},
     research:async()=>{researchCalled=true;return {};},
-    pickPastDate:async()=>'2026-12-14',
   });
   assert.equal(researchCalled,false);
   assert.equal(out.ok,false);
-  assert.equal(out.executed.find((row)=>row.lane==='research_past').skipped,'VERIFY_FAILED');
+  assert.equal(out.executed.find((row)=>row.lane==='research').skipped,'VERIFY_FAILED');
+  assert.equal(out.research_deferred,true);
 });
 
 test('a locked verification still lets research run (no wasted tick)',async()=>{
@@ -90,38 +105,25 @@ test('a locked verification still lets research run (no wasted tick)',async()=>{
     mode:'execute',
     verify:async()=>({ok:true,skipped:'locked'}),
     research:async()=>{researchCalled=true;return {ok:true};},
-    pickPastDate:async()=>'2026-12-14',
   });
   assert.equal(researchCalled,true);
   assert.equal(out.ok,true);
 });
 
-test('no pending past date skips research without touching the verification result',async()=>{
-  const out=await runVerifyResearchTick({
-    mode:'execute',
-    verify:async()=>({ok:true,created:1}),
-    research:async()=>{throw new Error('SHOULD_NOT_RUN');},
-    pickPastDate:async()=>null,
-  });
-  assert.equal(out.ok,true);
-  assert.equal(out.research,null);
-  assert.equal(out.executed.find((row)=>row.lane==='research_past').skipped,'NO_PENDING_PAST_DATE');
-});
-
-test('an exhausted budget defers research to the next tick',async()=>{
+test('an exhausted budget defers research without touching the verification result',async()=>{
   const clock=fakeClock();
   let researchCalled=false;
   const out=await runVerifyResearchTick({
     mode:'execute',
     now:clock.now,
-    verify:async()=>{clock.advance(VERIFY_RESEARCH_BUDGET.totalMs);return {ok:true};},
+    verify:async()=>{clock.advance(VERIFY_RESEARCH_BUDGET.totalMs);return {ok:true,created:2};},
     research:async()=>{researchCalled=true;return {};},
-    pickPastDate:async()=>'2026-12-14',
   });
   assert.equal(researchCalled,false);
-  assert.equal(out.executed.find((row)=>row.lane==='research_past').skipped,'TIME_BUDGET');
-  // 80+90+余裕=185秒。公式上限300秒内。
-  assert.ok(VERIFY_RESEARCH_BUDGET.totalMs<=200000);
+  assert.equal(out.ok,true);
+  assert.equal(out.verification.created,2);
+  assert.equal(out.research_deferred,true);
+  assert.equal(out.executed.find((row)=>row.lane==='research').skipped,'TIME_BUDGET');
 });
 
 test('invalid modes and dependencies are rejected',async()=>{
@@ -132,19 +134,30 @@ test('invalid modes and dependencies are rejected',async()=>{
   assert.equal(deps.error,'INVALID_DEPS');
 });
 
-test('the candidate reuses the existing services and stays unwired',async()=>{
+test('the candidate reuses the existing services, keeps their defaults and stays unwired',async()=>{
   for(const file of await readdir('base44/workflows')){
     const text=await readFile(`base44/workflows/${file}`,'utf8');
     assert.equal(text.includes('v8VerifyResearch'),false,`${file} must not use the candidate yet`);
   }
   const entry=await readFile('base44/functions/v8VerifyResearch/entry.ts','utf8');
-  assert.ok(entry.includes('runV8VerificationService'));
-  assert.ok(entry.includes('runV8CompleteRaceResearch'));
-  // 当日を研究レーンへ渡さない(REPLAY・過去補完の分離)。
-  assert.ok(entry.includes("row.race_date<today"));
+  assert.ok(entry.includes('runV8VerificationService(client,{deadline_ms:args?.deadline_ms})'));
+  assert.ok(entry.includes('runV8CompleteRaceResearch(client,{deadline_ms:args?.deadline_ms})'));
+  // 過去日だけを選ぶ独自ロジックを持たない(当日・未登録日も既存サービスが処理する)。
+  assert.equal(entry.includes('pickPastDate'),false);
+  assert.equal(entry.includes('row.race_date<today'),false);
+  assert.equal(entry.includes('race_date:args'),false);
+
+  // 既存サービスの既定対象範囲は変わらない。
+  const verification=await readFile('base44/shared/v8VerificationService.js','utf8');
+  assert.ok(verification.includes('const dates=requested?[requested]:[today,jstDate(-1),jstDate(-2)];'));
+  assert.ok(verification.includes('options.deadline_ms'));
+  assert.ok(verification.includes("'V8_BUY_VERIFICATION_CYCLE'"));
+  const research=await readFile('base44/shared/v8CompleteRaceResearch.js','utf8');
+  assert.ok(research.includes('options.deadline_ms'));
+  assert.ok(research.includes('researchBootstrapDates(recentRaces,queue,today,requested)'));
+  assert.ok(research.includes('selectResearchDay(queue,today,requested)'));
   // 研究本体は共有モジュールにあり、既存関数も同じものを使う(二重保守なし)。
-  const shared=await readFile('base44/shared/v8CompleteRaceResearch.js','utf8');
-  assert.ok(shared.includes('export async function runV8CompleteRaceResearch'));
+  assert.ok(research.includes('export async function runV8CompleteRaceResearch'));
   const legacy=await readFile('base44/functions/v8CompleteRaceResearch/entry.ts','utf8');
   assert.ok(legacy.includes("from '../../shared/v8CompleteRaceResearch.js'"));
   assert.equal(legacy.includes('recoverRaceResearchInputs'),false);

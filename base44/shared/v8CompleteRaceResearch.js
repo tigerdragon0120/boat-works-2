@@ -19,7 +19,8 @@ export async function runV8CompleteRaceResearch(client,options={}){
   const sr=client.asServiceRole.entities,started=Date.now(),today=jstDate();
   const requested=options.race_date||null;
   if(requested&&(!dateValid(requested)||requested>today))throw new Error('INVALID_RESEARCH_DATE');
-  const budget=started+90000,remaining=()=>Math.max(0,budget-Date.now());
+  // 統合tickからは絶対時刻(deadline_ms)で予算を受け取る。未指定なら従来どおり90秒。
+  const budget=Math.min(started+90000,Number.isFinite(options.deadline_ms)?options.deadline_ms:Infinity),remaining=()=>Math.max(0,budget-Date.now());
   const summary={ok:true,date:null,recovery:null,forecasts:null,verification:null,coverage:null,errors:[]};
   let lock=null,day=null;
   try{

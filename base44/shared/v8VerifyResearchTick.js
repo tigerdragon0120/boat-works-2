@@ -1,33 +1,36 @@
-// CANDIDATE C (credit reduction stage 4): same-day verification first, research second.
+// CANDIDATE C (credit reduction stage 5): verification and research in one call.
 // 既定経路(V8 Forecast Verification / V8 All Race Research)はこのモジュールを通らない。
 // 管理実行の明示モード(plan_only / dry_run / execute)からのみ呼ばれる。
 //
 // 現行は10分ごとに2つの関数呼出が走る。
-//   V8 Forecast Verification 01,11,21,...,51分(144回/日): 当日の結果補完とBUY精算
+//   V8 Forecast Verification 01,11,21,...,51分(144回/日): 当日BUY優先で結果補完・照合
 //   V8 All Race Research     09,19,29,...,59分(144回/日): 入力補完 → REPLAY予想 → 検証 → 研究行
-// 研究は入力補完・REPLAY予想・研究行を含むため、当日の確定後照合と同じ実行に置くと
-// 研究側の遅延が当日照合を巻き添えにしうる。そこで順序と分離を固定する。
+// 統合tickは順序と分離だけを固定し、対象日の決定は既存サービスへ返す。
 //
-// 守るもの:
-//  - 当日照合(verify_same_day)を必ず先に、現行と同じサービス・同じ80秒予算で実行する
-//  - 研究(research_past)は「過去日」を明示して呼ぶ。当日のLIVE検証・時点観測・学習には触れない
-//  - 研究が失敗・予算切れ・例外でも、当日照合の結果はそのまま返す(巻き添えにしない)
-//  - 当日照合が失敗しても研究は実行しない(優先順位は当日照合が先)
-//  - plan_only はサービスを一切呼ばない / dry_run は読取だけで「実行したら何をするか」を返す
-//  - 書込を伴うのは execute だけ
+// 対象範囲(既存の既定をそのまま使う。ここで日付を固定しない):
+//  - 照合: runV8VerificationService の既定 = [当日, 前日, 前々日] + BUY優先の結果補完
+//  - 研究: runV8CompleteRaceResearch の既定 = V8ResearchDay の登録(bootstrap) → 選択(当日を含む)
+//  過去日だけを選ぶ独自ロジックは持たない(当日や未登録日が永久に処理されない原因になる)。
+//
+// 予算:
+//  - 固定値を渡すだけでなく、絶対時刻(deadline_ms)として両サービスへ渡す。
+//    サービス側は「自分の上限」と「渡された deadline」の早い方で打ち切る。
+//  - 残りが minResearchMs 未満なら、既存処理を壊さず研究だけを明示的に次回へ回す(deferred)。
+//  - 研究の失敗・例外・予算切れは照合の結果を書き換えない(巻き添えにしない)。
 export const VERIFY_RESEARCH_BUDGET = Object.freeze({
-  verifyMs: 80000, // runV8VerificationService の内部予算と同一
-  researchMs: 90000, // runV8CompleteRaceResearch の内部予算と同一
-  totalMs: 185000, // 80 + 90 + 余裕。公式の関数上限300秒内
+  verifyMs: 80000, // runV8VerificationService の内部上限と同一
+  researchMs: 90000, // runV8CompleteRaceResearch の内部上限と同一
+  totalMs: 180000, // 80 + 90 + 余裕。公式の関数上限300秒内
   minResearchMs: 20000, // これ未満は研究を次回へ回す
 });
+
+const VERIFY_SCOPE = 'DEFAULT_3_DAY'; // 当日・前日・前々日(既存サービスの既定)
+const RESEARCH_SCOPE = 'DEFAULT_QUEUE'; // 登録(bootstrap)→選択(当日を含む)
 
 export async function runVerifyResearchTick({
   mode = 'plan_only',
   verify,
   research,
-  pickPastDate,
-  raceDate = null,
   now = () => Date.now(),
   budget = {},
 } = {}) {
@@ -36,33 +39,25 @@ export async function runVerifyResearchTick({
     mode: 'verify_research_tick',
     budget: cfg,
     lanes: [
-      { lane: 'verify_same_day', budget_ms: cfg.verifyMs, race_date: raceDate },
-      { lane: 'research_past', budget_ms: cfg.researchMs, race_date: null },
+      { lane: 'verify', budget_ms: cfg.verifyMs, scope: VERIFY_SCOPE },
+      { lane: 'research', budget_ms: cfg.researchMs, scope: RESEARCH_SCOPE },
     ],
   };
 
   if (mode === 'plan_only') {
-    // 読取もしない。ここで返すのは順序と予算だけ。
+    // 読取もしない。ここで返すのは順序・予算・対象範囲だけ。
     return { ok: true, mode, plan_only: true, executed: [], plan };
   }
 
   if (mode === 'dry_run') {
-    // 読取だけで対象日を確認する。サービス(書込)は呼ばない。
-    let date = null, reason = null;
-    try {
-      date = typeof pickPastDate === 'function' ? await pickPastDate() : null;
-    } catch (error) {
-      reason = String(error?.message || 'DATE_READ_FAILED').slice(0, 120);
-    }
-    plan.lanes[1].race_date = date;
+    // 対象日は既存サービスが決めるため、ここでは読取も日付の推測もしない。
     return {
       ok: true, mode, dry_run: true, executed: [], plan,
       would_execute: [
-        { lane: 'verify_same_day', budget_ms: cfg.verifyMs, race_date: raceDate },
-        date
-          ? { lane: 'research_past', budget_ms: cfg.researchMs, race_date: date }
-          : { lane: 'research_past', skipped: 'NO_PENDING_PAST_DATE', reason },
+        { lane: 'verify', budget_ms: cfg.verifyMs, scope: VERIFY_SCOPE, race_date: null },
+        { lane: 'research', budget_ms: cfg.researchMs, scope: RESEARCH_SCOPE, race_date: null },
       ],
+      note: '対象日は既存サービスが決めます（照合=当日/前日/前々日、研究=登録済みの未完了日と当日）。',
     };
   }
 
@@ -73,49 +68,48 @@ export async function runVerifyResearchTick({
 
   const started = now();
   const executed = [];
+  const elapsed = () => now() - started;
 
-  // 1) 当日の確定後照合。ここが失敗したら研究は実行しない。
+  // 1) 照合(当日BUY優先・既定3日)。対象日は固定せず、絶対deadlineだけを渡す。
   let verification = null, verificationFailed = false;
+  const verifyDeadline = Math.min(started + cfg.verifyMs, started + cfg.totalMs);
   try {
-    verification = await verify({ race_date: raceDate, budgetMs: cfg.verifyMs });
+    verification = await verify({ deadline_ms: verifyDeadline });
     verificationFailed = verification?.ok === false && verification?.skipped !== 'locked';
-    executed.push({ lane: 'verify_same_day', ok: !verificationFailed, elapsed_ms: now() - started });
+    executed.push({ lane: 'verify', ok: !verificationFailed, elapsed_ms: elapsed(), scope: VERIFY_SCOPE,
+      dates: verification?.dates || null, created: Number(verification?.created || 0),
+      skipped: verification?.skipped || null });
   } catch (error) {
     verificationFailed = true;
-    executed.push({ lane: 'verify_same_day', ok: false, elapsed_ms: now() - started, error: 'VERIFY_THREW' });
+    executed.push({ lane: 'verify', ok: false, elapsed_ms: elapsed(), error: 'VERIFY_THREW', scope: VERIFY_SCOPE });
     verification = { ok: false, error: 'VERIFY_THREW', reason: String(error?.message || error).slice(0, 120) };
   }
 
-  // 2) 研究(過去日のみ)。当日照合の結果は絶対に書き換えない。
-  let researchResult = null;
-  const remaining = cfg.totalMs - (now() - started);
+  // 2) 研究(既定の登録→選択。当日を含む)。照合の結果は絶対に書き換えない。
+  const remaining = cfg.totalMs - elapsed();
+  let researchResult = null, researchDeferred = false;
   if (verificationFailed) {
-    executed.push({ lane: 'research_past', ok: true, skipped: 'VERIFY_FAILED' });
+    executed.push({ lane: 'research', ok: true, skipped: 'VERIFY_FAILED', deferred: true });
+    researchDeferred = true;
   } else if (remaining < cfg.minResearchMs) {
-    executed.push({ lane: 'research_past', ok: true, skipped: 'TIME_BUDGET', budget_ms: remaining });
+    executed.push({ lane: 'research', ok: true, skipped: 'TIME_BUDGET', deferred: true, budget_ms: remaining });
+    researchDeferred = true;
   } else {
-    let date = null;
+    const before = elapsed();
+    const researchDeadline = Math.min(now() + cfg.researchMs, started + cfg.totalMs);
     try {
-      date = typeof pickPastDate === 'function' ? await pickPastDate() : null;
+      researchResult = await research({ deadline_ms: researchDeadline });
+      executed.push({
+        lane: 'research', ok: researchResult?.ok !== false, scope: RESEARCH_SCOPE,
+        elapsed_ms: elapsed() - before, status: researchResult?.status || null,
+        race_date: researchResult?.date || null, skipped: researchResult?.skipped || null,
+        registered_dates: researchResult?.registered_dates?.length ?? null,
+        pending: Array.isArray(researchResult?.pending) ? researchResult.pending.length : null,
+      });
     } catch (error) {
-      executed.push({ lane: 'research_past', ok: true, skipped: 'DATE_READ_FAILED' });
-    }
-    if (date) {
-      const before = now();
-      try {
-        researchResult = await research({ race_date: date, budgetMs: cfg.researchMs });
-        executed.push({
-          lane: 'research_past', ok: researchResult?.ok !== false, race_date: date,
-          elapsed_ms: now() - before, status: researchResult?.status || null,
-          skipped: researchResult?.skipped || null,
-        });
-      } catch (error) {
-        // 研究の失敗は当日照合を巻き添えにしない(結果はそのまま返す)。
-        executed.push({ lane: 'research_past', ok: false, race_date: date, elapsed_ms: now() - before, error: 'RESEARCH_THREW' });
-        researchResult = { ok: false, error: 'RESEARCH_THREW', reason: String(error?.message || error).slice(0, 120) };
-      }
-    } else if (!executed.some((row) => row.lane === 'research_past')) {
-      executed.push({ lane: 'research_past', ok: true, skipped: 'NO_PENDING_PAST_DATE' });
+      // 研究の失敗は照合を巻き添えにしない(結果はそのまま返す)。
+      executed.push({ lane: 'research', ok: false, elapsed_ms: elapsed() - before, error: 'RESEARCH_THREW', scope: RESEARCH_SCOPE });
+      researchResult = { ok: false, error: 'RESEARCH_THREW', reason: String(error?.message || error).slice(0, 120) };
     }
   }
 
@@ -124,9 +118,17 @@ export async function runVerifyResearchTick({
     mode, plan, executed,
     verification,
     research: researchResult,
-    // 当日照合の成否だけを ok に反映する(研究の失敗で当日照合を失敗扱いにしない)。
     verification_ok: !verificationFailed,
     research_ok: researchResult ? researchResult.ok !== false : null,
-    duration_ms: now() - started,
+    research_deferred: researchDeferred,
+    // 残件: 照合は日付範囲と未処理、研究は対象日と未完了レース。
+    remaining: {
+      verification_dates: verification?.dates || null,
+      verification_created: Number(verification?.created || 0),
+      research_date: researchResult?.date || null,
+      research_pending: Array.isArray(researchResult?.pending) ? researchResult.pending.length : null,
+      research_registered_dates: researchResult?.registered_dates || null,
+    },
+    duration_ms: elapsed(),
   };
 }

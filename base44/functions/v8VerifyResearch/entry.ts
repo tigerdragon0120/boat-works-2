@@ -1,22 +1,22 @@
-// CANDIDATE C (credit reduction stage 4). どのワークフローからも呼ばれていない。
-// V8 Forecast Verification(01,11,21,…分=144回/日) と V8 All Race Research(09,19,29,…分=144回/日) を
+// CANDIDATE C (credit reduction stage 5). どのワークフローからも呼ばれていない。
+// V8 Forecast Verification(01,11,21,…分) と V8 All Race Research(09,19,29,…分) を
 // 1回の関数呼出にまとめるための統合候補。切替時はこの関数を1ステップで呼ぶ。
 //
-// 順序と分離:
-//  1) 当日の確定後照合 … runV8VerificationService(現行と同一サービス・同一80秒予算・専用ロック)
-//  2) 研究(過去日のみ) … runV8CompleteRaceResearch(現行と同一サービス・同一90秒予算・専用ロック)
-// 研究は過去日を明示して呼ぶため、当日のLIVE検証・時点観測・学習データには触れない。
-// 研究が失敗・例外・予算切れでも当日照合の結果はそのまま返す(巻き添えにしない)。
+// 順序と対象範囲:
+//  1) 照合 … runV8VerificationService(既定の[当日,前日,前々日]・BUY優先・専用ロック)
+//  2) 研究 … runV8CompleteRaceResearch(既定のqueue/bootstrap/選択=当日を含む・専用ロック)
+// 対象日はここで固定しない(過去日だけを選ぶ独自ロジックを持たない)。
+// 予算は絶対時刻(deadline_ms)で渡し、サービス側の上限と早い方で打ち切る。
+// 研究が失敗・予算切れでも照合の結果はそのまま返す(巻き添えにしない)。
 //
 // モード(admin のみ):
-//  plan_only … サービスを一切呼ばない。順序と予算だけ返す
-//  dry_run   … 読取だけで対象の過去日を確認し、実行したら何をするかを返す(書込なし)
+//  plan_only … サービスを一切呼ばない。順序・予算・対象範囲だけ返す
+//  dry_run   … 読取もせず、実行したら何をするかを返す(書込なし)
 //  execute   … 実際に実行する
 import {createClientFromRequest} from 'npm:@base44/sdk@0.8.60';
 import {runV8VerificationService} from '../../shared/v8VerificationService.js';
 import {runV8CompleteRaceResearch} from '../../shared/v8CompleteRaceResearch.js';
 import {runVerifyResearchTick} from '../../shared/v8VerifyResearchTick.js';
-import {jstDate,dateValid,readV8Rows} from '../../shared/v8Repository.js';
 
 const MODES=['plan_only','dry_run','execute'];
 
@@ -28,23 +28,12 @@ export default async function(req:Request):Promise<Response>{
   const mode=String(body?.mode||'plan_only');
   if(!MODES.includes(mode))return Response.json({ok:false,error:'INVALID_MODE',modes:MODES},{status:400});
 
-  const today=jstDate();
   const out=await runVerifyResearchTick({
     mode,
-    raceDate:today,
-    // 当日の確定後照合(現行と同じサービス)。
-    verify:(args:any)=>runV8VerificationService(client,{race_date:args?.race_date||today}),
-    // 研究は過去日だけ。当日を渡さない(REPLAY・過去補完の分離)。
-    research:(args:any)=>runV8CompleteRaceResearch(client,{race_date:args?.race_date}),
-    pickPastDate:async()=>{
-      const rows=await readV8Rows(client.asServiceRole.entities.V8ResearchDay,{},
-        {budget:Date.now()+8000,maxPages:6,fields:['id','race_date','status','last_attempt_at']});
-      const past=rows
-        .filter((row:any)=>dateValid(row.race_date)&&row.race_date<today&&row.status!=='COMPLETE')
-        .sort((a:any,b:any)=>(Date.parse(a.last_attempt_at||0)||0)-(Date.parse(b.last_attempt_at||0)||0)
-          ||String(a.race_date).localeCompare(String(b.race_date)));
-      return past[0]?.race_date||null;
-    },
+    // 当日・前日・前々日は既存サービスの既定。ここで race_date を固定しない。
+    verify:(args:any)=>runV8VerificationService(client,{deadline_ms:args?.deadline_ms}),
+    // 当日を含む研究日の登録・選択は既存サービスに任せる(過去日だけに絞らない)。
+    research:(args:any)=>runV8CompleteRaceResearch(client,{deadline_ms:args?.deadline_ms}),
   });
   return Response.json(out);
 }

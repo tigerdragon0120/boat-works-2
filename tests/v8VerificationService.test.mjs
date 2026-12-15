@@ -5,14 +5,16 @@ import {jstDate,dateValid} from '../base44/shared/v8Repository.js';
 
 const source=readFileSync(new URL('../base44/shared/v8VerificationService.js',import.meta.url),'utf8')
   .replace(/^import .*;\r?\n/gm,'').replace(/^export /gm,'');
-const factory=new Function('acquireLock','releaseLock','jstDate','dateValid','readV8Rows','recoverRaceResearchInputs','runV8VerifyForecasts',source+'\nreturn runV8VerificationService;');
+const factory=new Function('acquireLock','releaseLock','jstDate','dateValid','readV8Rows','recoverRaceResearchInputs','runV8VerifyForecasts','operationalReadClient',source+'\nreturn runV8VerificationService;');
 const NOW=Date.parse('2026-12-02T12:00:00Z');
 function setup({read,recover,verify,lock='lock'}={}){
   const calls=[],client={asServiceRole:{entities:{V8RaceForecast:{}}}};
   const run=factory(async()=>lock,async id=>calls.push({type:'release',id}),jstDate,dateValid,
     async(...args)=>{calls.push({type:'read',query:args[1],options:args[2]});return read?read(...args):[{id:'f-today',race_id:'today-buy',race_date:'2026-12-02'},{id:'f-yesterday',race_id:'yesterday-buy',race_date:'2026-12-01'}];},
     async(c,options)=>{calls.push({type:'recover',options});return recover?recover(c,options):{date:options.date,result_saved:1,remaining_pending:0,errors:0};},
-    async(c,options)=>{calls.push({type:'verify',options});return verify?verify(c,options):{ok:true,created:3,remaining_sources:0};});
+    async(c,options)=>{calls.push({type:'verify',options});return verify?verify(c,options):{ok:true,created:3,remaining_sources:0};},
+    // 実装側の読取クライアント変換(テストでは素通し)。
+    (client)=>client);
   return {run,client,calls};
 }
 test('today BUY result details are recovered before settlement, independent of the historical queue',async t=>{
@@ -46,4 +48,16 @@ test('invalid dates and overlapping cycles do not write or recover results',asyn
   const env=setup({lock:null});
   assert.equal((await env.run(env.client)).skipped,'locked');assert.equal(env.calls.length,0);
   await assert.rejects(()=>env.run(env.client,{race_date:'2026-12-03'}),/INVALID_VERIFICATION_DATE/);
+});
+test('an absolute deadline is honoured before settlement starts',async t=>{
+  t.mock.timers.enable({apis:['Date'],now:NOW});
+  const env=setup();
+  // 統合tickから渡される絶対時刻。固定80秒ではなく、早い方で打ち切る。
+  const out=await env.run(env.client,{deadline_ms:NOW+500});
+  assert.equal(out.ok,false);
+  assert.equal(out.error,'VERIFICATION_BUDGET_EXHAUSTED');
+  assert.equal(env.calls.some(call=>call.type==='verify'),false);
+  // 既定(指定なし)は従来どおり3日分を照合する。
+  const normal=await env.run(env.client);
+  assert.deepEqual(normal.dates,[jstDate(),jstDate(-1),jstDate(-2)]);
 });

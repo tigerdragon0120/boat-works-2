@@ -121,12 +121,18 @@ test('an exhausted budget still delegates to capture so TIME_BUDGET is classifie
   assert.equal(out.http_status,200);
 });
 
-test('candidate stays isolated: no workflow references it, no date/window logic is reimplemented', async()=>{
+test('the switched workflow is the only reference and no date/window logic is reimplemented', async()=>{
   const dir='base44/workflows';
+  const referencing=[];
   for(const file of await readdir(dir)){
     const text=await readFile(`${dir}/${file}`,'utf8');
-    assert.equal(text.includes('v8TwoStageTick'),false,`${file} must not reference the candidate`);
+    if(text.includes('v8TwoStageTick'))referencing.push(file);
+    // B/Cの統合候補は未切替のまま(開催前の検証が終わるまで参照しない)。
+    assert.equal(text.includes('auto_tick'),false,`${file} must not use the B candidate yet`);
+    assert.equal(text.includes('v8VerifyResearch'),false,`${file} must not use the C candidate yet`);
   }
+  // Aは切替済み(定期3回 completed・0.2 credit)。参照はこの1本だけ。
+  assert.deepEqual(referencing,['V8 Two Stage Forecasts.jsonc']);
   const entry=await readFile('base44/functions/v8TwoStageTick/entry.ts','utf8');
   assert.ok(entry.includes("generation_origin:'SCHEDULED_HTTP'"));
   assert.equal(entry.includes('CAPTURE_HTTP'),false);
