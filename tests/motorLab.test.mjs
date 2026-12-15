@@ -204,7 +204,7 @@ test('コース母数が3件そろえば残差を出す', () => {
       for (const boat of [1, 2, 3]) entries.push(entry(boat, { race_id: id, motor_number: 20 + boat }));
       results.push(result([1, 2, 3].map((boat) => boatRow(boat, { finish_order: boat })), { race_id: id }));
     }
-    return aggregateMotors(buildSlots({ races, entries, results }).slots);
+    return aggregateMotors({ slots: buildSlots({ races, entries, results }).slots });
   };
   const two = build(2);
   assert.equal(two.motors.find((m) => m.motor_number === 21).stats.residual, null);
@@ -237,7 +237,7 @@ test('気象補正は未実施であることを保持する', () => {
   const races = [race()];
   const entries = [entry(1)];
   const results = [result([boatRow(1)], { conditions: { wind_speed: 2, wave_height: 1 } })];
-  const motor = aggregateMotors(buildSlots({ races, entries, results }).slots).motors[0];
+  const motor = aggregateMotors({ slots: buildSlots({ races, entries, results }).slots }).motors[0];
   assert.equal(motor.conditions.weather_correction, 'NOT_APPLIED');
   assert.equal(motor.conditions.lap_count, 'UNCONFIRMED');
   assert.equal(motor.conditions.stabilizer, 'UNCONFIRMED');
