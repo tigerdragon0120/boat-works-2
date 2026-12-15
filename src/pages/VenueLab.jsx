@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { BookOpen } from "lucide-react";
 import VenueLabCard from "@/components/venueLab/VenueLabCard";
+import LabHeader from "@/components/lab/LabHeader";
 import { count, dateText, timeText, useVenueLab } from "@/lib/venueLabClient";
 
 const FILTERS = [
@@ -22,46 +23,35 @@ export default function VenueLab() {
   return (
     <div className="min-h-screen bg-white">
       <div className="mx-auto max-w-[1100px] px-3 py-4 sm:px-5 sm:py-6">
-        <header className="rounded-2xl border border-slate-200 bg-gradient-to-br from-white to-sky-50/60 p-4 sm:p-6">
-          <div className="flex items-center gap-2 text-[11px] font-bold tracking-widest text-sky-600">
-            <BookOpen className="h-4 w-4" />24場研究室
-          </div>
-          <h1 className="mt-1 text-[22px] font-black leading-tight text-slate-900 sm:text-[26px]">競艇を知る。競艇を楽しむ。</h1>
-          <p className="mt-1 text-[13px] leading-relaxed text-slate-600">
-            24場すべての水面を、確定結果の実データで読み解く観戦のための百科事典です。予想や買い目とは独立しています。
-          </p>
-          <p className="mt-2 text-[11px] leading-relaxed text-slate-500">
-            割合には必ず母数（n）を添えています。データが無い場は0%ではなく「未蓄積」として表示します。
-          </p>
-        </header>
-
-        <div className="mt-3 grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-5">
-          {[
+        <LabHeader
+          eyebrow="競艇を知る。競艇を楽しむ。"
+          icon={BookOpen}
+          title="24場研究室"
+          description="24場すべての水面を、確定結果の実データで読み解く観戦のための百科事典です。予想や買い目とは独立しています。"
+          notes={["割合には必ず母数（n）を添えています。データが無い場は0%ではなく「未蓄積」として表示します。"]}
+          chips={[
             { label: "掲載場", value: `${count(summary.venues)}場` },
             { label: "データあり", value: `${count(summary.with_data)}場` },
             { label: "本日開催", value: `${count(summary.running_today)}場` },
             { label: "蓄積レース", value: `${count(summary.races)}R` },
             { label: "集計期間", value: `${dateText(summary.period_from)}〜${dateText(summary.period_to)}` },
-          ].map((item) => (
-            <div key={item.label} className="rounded-xl border border-slate-200 bg-white px-3 py-2">
-              <div className="text-[10px] font-semibold text-slate-500">{item.label}</div>
-              <div className="mt-0.5 truncate text-[13px] font-bold text-slate-900">{item.value}</div>
-            </div>
-          ))}
-        </div>
+            { label: "最終更新", value: timeText(summary.built_at) },
+          ]}
+          links={[{ to: "/racer-lab", label: "選手研究室" }, { to: "/motor-lab", label: "モーター研究室" }, { to: "/ai-lab", label: "AIデータ研究室" }]}
+        />
 
         <div className="mt-3 flex flex-wrap items-center justify-between gap-2">
-          <div className="flex gap-1.5">
+          <div role="group" aria-label="表示する場の絞り込み" className="flex flex-wrap gap-1.5">
             {FILTERS.map((item) => (
-              <button key={item.key} onClick={() => setFilter(item.key)}
-                className={`rounded-full border px-3 py-1.5 text-[12px] font-semibold transition ${
+              <button key={item.key} onClick={() => setFilter(item.key)} aria-pressed={filter === item.key}
+                className={`inline-flex min-h-[44px] items-center rounded-full border px-3.5 text-[12px] font-semibold transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-500 ${
                   filter === item.key ? "border-sky-600 bg-sky-600 text-white" : "border-slate-200 bg-white text-slate-600 hover:border-sky-300"
                 }`}>
                 {item.label}
               </button>
             ))}
           </div>
-          <div className="text-[11px] text-slate-500">最終更新 {timeText(summary.built_at)}</div>
+          <div className="text-[11px] text-slate-500">{venues.length}場を表示</div>
         </div>
 
         {loading ? (

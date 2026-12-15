@@ -16,8 +16,8 @@ const windBasis = (row) => {
 const GroupTable = ({ rows, empty }) => {
   if (!rows?.length) return <p className="mt-2 text-[12px] text-slate-500">{empty}</p>;
   return (
-    <div className="mt-1 overflow-hidden rounded-xl border border-slate-200">
-      <table className="w-full text-left text-[13px]">
+    <div className="mt-1 overflow-x-auto rounded-xl border border-slate-200">
+      <table className="w-full min-w-[420px] text-left text-[13px]">
         <thead className="bg-slate-50 text-[11px] font-semibold text-slate-500">
           <tr>
             <th className="px-3 py-2">条件</th>

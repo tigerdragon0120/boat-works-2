@@ -1,7 +1,8 @@
 import { Link, useSearchParams } from "react-router-dom";
 import { ArrowLeft, Gauge } from "lucide-react";
-import { backLabel, dateText, identityLabel, safeBackPath, timeText, useMotorLab } from "@/lib/motorLabClient";
+import { backLabel, identityLabel, safeBackPath, timeText, useMotorLab } from "@/lib/motorLabClient";
 import MotorLabCard from "@/components/motorLab/MotorLabCard";
+import LabHeader from "@/components/lab/LabHeader";
 
 export default function MotorLab() {
   const [params] = useSearchParams();
@@ -18,26 +19,24 @@ export default function MotorLab() {
           <ArrowLeft className="h-3.5 w-3.5" />{backLabel(back)}
         </Link>
 
-        <header className="mt-2 rounded-2xl border border-slate-200 bg-gradient-to-br from-white to-sky-50/60 p-4 sm:p-5">
-          <h1 className="flex items-center gap-2 text-[22px] font-black text-slate-900">
-            <Gauge className="h-5 w-5 text-sky-600" />モーター研究室
-          </h1>
-          <p className="mt-1 text-[12px] leading-relaxed text-slate-600">
-            全国24場のモーター番号ごとに、出走表の公式2連率・3連率と、確定結果から数えた実測（着順・ST・展示タイム・実走タイム）を分けて掲載します。
-            交換期の公式情報が未取得のため、モーターは<strong>同一開催内の暫定識別</strong>として扱い、開催をまたいだ長期成績は表示しません。
-          </p>
-          <div className="mt-2 flex flex-wrap gap-2 text-[11px]">
-            <span className="rounded-full border border-slate-200 bg-white px-2.5 py-1 text-slate-600">
-              集計済み {withData.length}場 / {venues.length}場
-            </span>
-            <span className="rounded-full border border-slate-200 bg-white px-2.5 py-1 text-slate-600">
-              最終更新 {timeText(progress.last_updated)}
-            </span>
-            <span className="rounded-full border border-slate-200 bg-white px-2.5 py-1 text-slate-600">
-              日次処理済み {progress.dates_processed || 0}日
-            </span>
-          </div>
-        </header>
+        <div className="mt-2">
+          <LabHeader
+            eyebrow="競艇を知る。競艇を楽しむ。"
+            icon={Gauge}
+            title="モーター研究室"
+            description="全国24場のモーター番号ごとに、出走表の公式2連率・3連率と、確定結果から数えた実測（着順・ST・展示タイム・実走タイム）を分けて掲載します。"
+            notes={[
+              "交換期の公式情報が未取得のため、モーターは同一開催内の暫定識別として扱い、開催をまたいだ長期成績は表示しません。",
+              "欠損は「—」、母数3件未満は参考値として扱い、実在しない過去推移は表示しません。",
+            ]}
+            chips={[
+              { label: "集計済み", value: `${withData.length}場 / ${venues.length}場` },
+              { label: "最終更新", value: timeText(progress.last_updated) },
+              { label: "日次処理済み", value: `${progress.dates_processed || 0}日` },
+            ]}
+            links={[{ to: "/lab", label: "24場研究室" }, { to: "/racer-lab", label: "選手研究室" }, { to: "/ai-lab", label: "AIデータ研究室" }]}
+          />
+        </div>
 
         {loading ? (
           <div className="flex items-center justify-center py-16">

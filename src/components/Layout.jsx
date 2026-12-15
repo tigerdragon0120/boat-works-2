@@ -1,41 +1,23 @@
 import React, { useEffect, useState } from "react";
 import { Link, useLocation, Outlet } from "react-router-dom";
-import { Waves, Home, BarChart3, Settings, Search, Ticket, CalendarDays, Newspaper, Video, Database, BellRing, BookOpen, Users, Gauge, FlaskConical } from "lucide-react";
-import { cn } from "@/lib/utils";
+import { BookOpen, Gauge, Users, Waves } from "lucide-react";
 import { resumeKBatchImport, subscribeKBatchImport, getKBatchImportState } from "@/lib/kBatchImportManager";
 import { resumeRacerTermImport, subscribeRacerTermImport, getRacerTermImportState } from "@/lib/racerTermImportManager";
 import { base44 } from "@/api/base44Client";
 import { useAuth } from "@/lib/AuthContext";
+import TopNav from "@/components/layout/TopNav";
+import BottomNav from "@/components/layout/BottomNav";
+import NavSheet from "@/components/layout/NavSheet";
+import { LAB_ENTRIES, otherEntriesFor, isOtherActive } from "@/components/layout/navConfig";
 
-const navAll = [
-  { to: "/", label: "レース一覧", icon: Home },
-  { to: "/lab", label: "24場研究室", icon: BookOpen },
-  { to: "/racer-lab", label: "選手研究室", icon: Users },
-  { to: "/motor-lab", label: "モーター研究室", icon: Gauge },
-  { to: "/ai-lab", label: "AIデータ研究室", short: "AI研究", icon: FlaskConical },
-  { to: "/alerts", label: "アラート", icon: BellRing },
-  { to: "/verify", label: "検証", icon: BarChart3 },
-  { to: "/database", label: "DB", icon: Database },
-  { to: "/admin", label: "管理", icon: Settings },
-];
-
-// BOATCAST風 補助ナビ(装飾用、実導線は上記nav)
-const subNav = [
-  { label: "投票", icon: Ticket },
-  { label: "レースLIVE", icon: Waves },
-  { label: "配信スケジュール", icon: CalendarDays },
-  { label: "ニュース", icon: Newspaper },
-  { label: "動画コンテンツ", icon: Video },
-];
+const LAB_ICONS = { venue: BookOpen, racer: Users, motor: Gauge };
 
 export default function Layout() {
   const loc = useLocation();
   const { isAuthenticated, user } = useAuth();
-  // 匿名閲覧はレース一覧・保存済みV8アラート。管理系(DB・管理)は管理者のみ。
+  // 匿名閲覧はレース一覧・保存済みアラート・各研究室。管理系(DB・管理)は管理者のみ。
   const isAdmin = isAuthenticated && user?.role === "admin";
-  const nav = !isAuthenticated
-    ? navAll.filter((n) => n.to === "/" || n.to === "/alerts" || n.to === "/lab" || n.to === "/racer-lab" || n.to === "/motor-lab" || n.to === "/ai-lab")
-    : isAdmin ? navAll : navAll.filter((n) => n.to !== "/database" && n.to !== "/admin");
+  const [sheet, setSheet] = useState(null);
   const [kImport, setKImport] = useState(getKBatchImportState());
   const [termImport, setTermImport] = useState(getRacerTermImportState());
 
@@ -104,70 +86,78 @@ export default function Layout() {
       unsubTerm?.();
     };
   }, [isAuthenticated]);
+
+  // ページ遷移時はメニューを閉じる(戻る操作でも開きっぱなしにしない)。
+  useEffect(() => { setSheet(null); }, [loc.pathname]);
+
+  const labItems = LAB_ENTRIES.map((entry) => ({
+    to: entry.to,
+    label: entry.label,
+    desc: entry.desc,
+    icon: LAB_ICONS[entry.key],
+    active: loc.pathname === entry.to || loc.pathname.startsWith(`${entry.to}/`),
+  }));
+  const otherItems = otherEntriesFor({ isAuthenticated, isAdmin }).map((entry) => ({
+    to: entry.to,
+    label: entry.label,
+    desc: entry.desc,
+    active: loc.pathname === entry.to,
+  }));
+  const otherActive = isOtherActive(loc.pathname);
+  const bannerVisible = kImport?.running || kImport?.uploading || termImport?.running || termImport?.uploading;
+
   return (
-    <div className="min-h-screen bg-[#eef2f7] text-[#26364d]">
-      <header className="sticky top-0 z-30 bg-gradient-to-r from-[#153aa8] to-[#075ee8] border-b border-blue-700 shadow-sm">
-        <div className="max-w-[1400px] mx-auto px-3 sm:px-5 h-14 sm:h-16 flex items-center justify-between gap-4">
-          <Link to="/" className="flex items-center gap-2.5 min-w-0 shrink-0">
-            <div className="w-8 h-8 sm:w-9 sm:h-9 rounded-lg bg-white/10 border border-white/60 flex items-center justify-center shrink-0">
-              <Waves className="w-5 h-5 text-white" strokeWidth={2.4} />
-            </div>
-            <div className="leading-none">
-              <div className="font-display font-black tracking-tight text-white text-[15px] sm:text-[17px] whitespace-nowrap">BOAT WORKS 2</div>
-              <div className="hidden sm:block text-[9px] text-blue-100 font-semibold tracking-widest mt-0.5 whitespace-nowrap">データで勝つ、ボートレース</div>
-            </div>
+    <div className="min-h-screen bg-[#f5f7fb] text-slate-800">
+      <a
+        href="#main"
+        className="sr-only focus:not-sr-only focus:fixed focus:left-2 focus:top-2 focus:z-50 focus:rounded-lg focus:bg-white focus:px-3 focus:py-2 focus:text-[12px] focus:font-bold focus:text-sky-700 focus:shadow"
+      >
+        本文へ
+      </a>
+      <header className="sticky top-0 z-30 border-b border-slate-200 bg-white/95 backdrop-blur">
+        <div className="mx-auto flex h-14 max-w-[1400px] items-center justify-between gap-3 px-3 sm:px-5 lg:h-16">
+          <Link to="/" className="flex min-w-0 items-center gap-2.5 rounded-lg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-500">
+            <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-brand">
+              <Waves className="h-5 w-5 text-white" strokeWidth={2.4} aria-hidden="true" />
+            </span>
+            <span className="min-w-0 leading-none">
+              <span className="block truncate font-display text-[15px] font-black tracking-tight text-slate-900 sm:text-[17px]">BOAT WORKS 2</span>
+              <span className="mt-0.5 block truncate text-[9px] font-semibold tracking-[0.06em] text-sky-700 sm:text-[10px]">競艇を知る。競艇を楽しむ。</span>
+            </span>
           </Link>
 
-          {/* BOATCAST風 横並びナビ (PC) */}
-          <nav className="hidden xl:flex items-center gap-1 shrink-0">
-            {subNav.map((n) => {
-              const Icon = n.icon;
-              return (
-                <span key={n.label} className="flex items-center gap-1.5 px-3 h-9 whitespace-nowrap rounded-lg text-[13px] font-medium text-blue-50 hover:text-white hover:bg-white/10 cursor-default transition-colors">
-                  <Icon className="w-3.5 h-3.5" />
-                  {n.label}
-                </span>
-              );
-            })}
-          </nav>
+          <TopNav
+            pathname={loc.pathname}
+            onOpenLabs={() => setSheet("labs")}
+            onOpenOther={() => setSheet("other")}
+            otherActive={otherActive}
+          />
 
-          <div className="flex items-center gap-1.5 shrink-0">
+          <div className="flex shrink-0 items-center gap-1.5">
             {!isAuthenticated && (
-              <Link to="/login" className="px-3 h-9 sm:h-10 inline-flex items-center rounded-lg bg-white text-[#075ee8] text-sm font-bold">ログイン</Link>
+              <Link
+                to="/login"
+                className="inline-flex h-11 items-center rounded-lg bg-brand px-3.5 text-[13px] font-bold text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-500 focus-visible:ring-offset-1"
+              >
+                ログイン
+              </Link>
             )}
-            <button className="w-9 h-9 sm:w-10 sm:h-10 rounded-lg text-white hover:bg-white/10 flex items-center justify-center transition-colors">
-              <Search className="w-4.5 h-4.5" />
-            </button>
-            <nav className="hidden sm:flex items-center gap-1">
-              {nav.map((n) => {
-                const active = loc.pathname === n.to || (n.to === "/" && loc.pathname.startsWith("/venue")) || (n.to === "/race" && loc.pathname.startsWith("/race")) || (n.to === "/lab" && loc.pathname.startsWith("/lab")) || (n.to === "/racer-lab" && loc.pathname.startsWith("/racer-lab")) || (n.to === "/motor-lab" && loc.pathname.startsWith("/motor-lab")) || (n.to === "/ai-lab" && loc.pathname.startsWith("/ai-lab"));
-                const Icon = n.icon;
-                return (
-                  <Link key={n.to} to={n.to} aria-label={n.label} className={cn(
-                    "flex items-center gap-1.5 px-2.5 sm:px-3 h-9 whitespace-nowrap sm:h-10 rounded-lg text-sm font-semibold transition-colors",
-                    active ? "bg-white text-[#075ee8]" : "text-white hover:bg-white/10"
-                  )}>
-                    <Icon className="w-4 h-4" />
-                    <span className="hidden md:inline">{n.label}</span>
-                  </Link>
-                );
-              })}
-            </nav>
           </div>
         </div>
       </header>
-      {(kImport?.running || kImport?.uploading || termImport?.running || termImport?.uploading) && (
-        <div className="sticky top-14 sm:top-16 z-20 border-b border-emerald-700/40 bg-emerald-950/95 backdrop-blur px-3 py-2 text-emerald-100 shadow-sm">
-          <div className="max-w-[1400px] mx-auto flex flex-wrap items-center gap-x-4 gap-y-1 text-xs sm:text-sm font-semibold">
+
+      {bannerVisible && (
+        <div className="sticky top-14 z-20 border-b border-emerald-700/40 bg-emerald-950/95 px-3 py-2 text-emerald-100 shadow-sm backdrop-blur lg:top-16">
+          <div className="mx-auto flex max-w-[1400px] flex-wrap items-center gap-x-4 gap-y-1 text-xs font-semibold sm:text-sm">
             {kImport?.running && (
               <span className="inline-flex items-center gap-2">
-                <span className="inline-block w-2 h-2 rounded-full bg-emerald-400 animate-pulse" />
+                <span className="inline-block h-2 w-2 animate-pulse rounded-full bg-emerald-400" />
                 K結果をバックグラウンド取込中 {kImport.current || 0}/{kImport.total || 0}{kImport.file ? ` — ${kImport.file}` : ""}
               </span>
             )}
             {termImport?.running && (
               <span className="inline-flex items-center gap-2">
-                <span className="inline-block w-2 h-2 rounded-full bg-sky-400 animate-pulse" />
+                <span className="inline-block h-2 w-2 animate-pulse rounded-full bg-sky-400" />
                 {termImport.uploading
                   ? `選手期別成績を準備・取込中 ${termImport.uploadCurrent || 0}/${termImport.uploadTotal || termImport.total || 0}${termImport.file ? ` — ${termImport.file}` : ""}`
                   : `選手期別成績をバックグラウンド取込中 ${termImport.current || 0}/${termImport.total || 0}${termImport.file ? ` — ${termImport.file}` : ""}${termImport.recordTotal ? ` — ${termImport.recordCurrent || 0}/${termImport.recordTotal}件` : ""}`}
@@ -176,14 +166,15 @@ export default function Layout() {
           </div>
         </div>
       )}
-      <main className="max-w-[1400px] mx-auto px-2.5 sm:px-4 py-3 sm:py-5 pb-24 sm:pb-12"><Outlet /></main>
-      <footer className="fixed bottom-0 inset-x-0 z-40 sm:hidden bg-white/95 backdrop-blur border-t border-[#d9e1ec] shadow-[0_-4px_14px_rgba(15,23,42,0.06)] flex pb-[env(safe-area-inset-bottom)]">
-        {nav.map((n) => {
-          const active = loc.pathname === n.to || (n.to === "/" && loc.pathname.startsWith("/venue")) || (n.to === "/lab" && loc.pathname.startsWith("/lab")) || (n.to === "/racer-lab" && loc.pathname.startsWith("/racer-lab")) || (n.to === "/motor-lab" && loc.pathname.startsWith("/motor-lab")) || (n.to === "/ai-lab" && loc.pathname.startsWith("/ai-lab"));
-          const Icon = n.icon;
-          return <Link key={n.to} to={n.to} className={cn("flex-1 min-h-14 flex flex-col items-center justify-center py-2.5 text-[11px] font-medium", active ? "text-[#075ee8]" : "text-slate-500")}><Icon className="w-5 h-5 mb-0.5" />{n.short || n.label}</Link>;
-        })}
-      </footer>
+
+      <main id="main" tabIndex={-1} className="mx-auto max-w-[1400px] px-2.5 py-3 pb-28 focus-visible:outline-none sm:px-4 sm:py-5 lg:pb-10">
+        <Outlet />
+      </main>
+
+      <BottomNav pathname={loc.pathname} onOpenLabs={() => setSheet("labs")} onOpenOther={() => setSheet("other")} />
+
+      <NavSheet open={sheet === "labs"} onClose={() => setSheet(null)} title="研究室" items={labItems} />
+      <NavSheet open={sheet === "other"} onClose={() => setSheet(null)} title="その他" items={otherItems} />
     </div>
   );
 }

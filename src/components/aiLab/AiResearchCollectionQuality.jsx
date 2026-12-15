@@ -128,8 +128,8 @@ export default function AiResearchCollectionQuality() {
         })}
       </div>
 
-      <div className="mt-3 overflow-hidden rounded-xl border border-slate-200">
-        <table className="w-full text-left text-[12px]">
+      <div className="mt-3 overflow-x-auto rounded-xl border border-slate-200">
+        <table className="w-full min-w-[560px] text-left text-[12px]">
           <thead className="bg-slate-50 text-[10px] font-semibold text-slate-500">
             <tr>
               <th className="px-2.5 py-1.5">日付</th>

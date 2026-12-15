@@ -10,7 +10,8 @@ export default function AiResearchCategoryTabs({ categories = [], value, onChang
             key={block.key}
             type="button"
             onClick={() => onChange(block.key)}
-            className={`shrink-0 rounded-full border px-3 py-1.5 text-[12px] font-bold transition ${
+            aria-pressed={active}
+            className={`inline-flex min-h-[44px] shrink-0 items-center rounded-full border px-3.5 text-[12px] font-bold transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-500 ${
               active ? "border-sky-600 bg-sky-600 text-white" : "border-slate-200 bg-white text-slate-600 hover:border-sky-300"}`}
           >
             {block.label}

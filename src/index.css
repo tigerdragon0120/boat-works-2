@@ -10,8 +10,10 @@
     --card-foreground: 0 0% 3.9%;
     --popover: 0 0% 100%;
     --popover-foreground: 0 0% 3.9%;
-    --primary: 0 0% 9%;
-    --primary-foreground: 0 0% 98%;
+    --primary: 216 82% 45%;
+    --primary-foreground: 0 0% 100%;
+    --brand: 216 82% 45%;
+    --brand-soft: 210 100% 97%;
     --decision-buy: 161 94% 30%;
     --decision-buy-foreground: 0 0% 100%;
     --secondary: 0 0% 96.1%;

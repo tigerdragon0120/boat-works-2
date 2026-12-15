@@ -17,6 +17,10 @@ module.exports = {
                 DEFAULT: 'hsl(var(--decision-buy))',
                 foreground: 'hsl(var(--decision-buy-foreground))'
             },
+            brand: {
+                DEFAULT: 'hsl(var(--brand))',
+                soft: 'hsl(var(--brand-soft))'
+            },
   			card: {
   				DEFAULT: 'hsl(var(--card))',
   				foreground: 'hsl(var(--card-foreground))'

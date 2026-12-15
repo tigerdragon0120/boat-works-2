@@ -1,7 +1,8 @@
-import { useEffect, useMemo, useState } from "react";
-import { Link, useNavigate, useParams } from "react-router-dom";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { ArrowLeft, ArrowRight, FlaskConical } from "lucide-react";
 import { CATEGORY_STATUS, REPORT_STATUS, dateText, fetchAiLab, timeText } from "@/lib/aiResearchClient";
+import LabHeader from "@/components/lab/LabHeader";
 import AiResearchCategoryTabs from "@/components/aiLab/AiResearchCategoryTabs";
 import AiResearchFindingCard from "@/components/aiLab/AiResearchFindingCard";
 import AiResearchAccumulation from "@/components/aiLab/AiResearchAccumulation";
@@ -17,6 +18,9 @@ export default function AiResearchLab() {
   const [loadingReport, setLoadingReport] = useState(false);
   const [error, setError] = useState(null);
   const [category, setCategory] = useState("VENUE");
+  const [params] = useSearchParams();
+  const qualityRef = useRef(null);
+  const focusQuality = params.get("focus") === "quality";
 
   useEffect(() => {
     let alive = true;
@@ -57,6 +61,15 @@ export default function AiResearchLab() {
     return () => { alive = false; };
   }, [selected]);
 
+  // トップの「データ蓄積」から来たときは、収集品質パネルまで移動して読み上げ位置も合わせる。
+  useEffect(() => {
+    if (!focusQuality || loadingIndex) return;
+    const node = qualityRef.current;
+    if (!node) return;
+    node.scrollIntoView({ behavior: "smooth", block: "start" });
+    node.focus({ preventScroll: true });
+  }, [focusQuality, loadingIndex]);
+
   const categories = report?.categories || [];
   const activeBlock = useMemo(
     () => categories.find((block) => block.key === category) || categories[0] || null,
@@ -71,22 +84,20 @@ export default function AiResearchLab() {
   return (
     <div className="min-h-screen bg-white text-slate-800">
       <div className="mx-auto max-w-[1100px] px-3 py-4 sm:px-5 sm:py-6">
-        <div className="flex flex-wrap items-end justify-between gap-2">
-          <div>
-            <div className="text-[11px] font-bold tracking-widest text-slate-400">BOAT WORKS 2</div>
-            <h1 className="flex items-center gap-2 text-[22px] font-black leading-tight text-slate-900">
-              <FlaskConical className="h-5 w-5 text-sky-600" />AIデータ研究室
-            </h1>
-            <p className="mt-0.5 text-[11px] leading-relaxed text-slate-500">
-              前日の確定データから、観戦を楽しむための観察事実と条件比較を毎日1回まとめます。舟券の購入指示や収益の保証はしません。
-            </p>
-          </div>
-          <div className="flex flex-wrap items-center gap-1.5">
-            <Link to="/lab" className="rounded-full border border-slate-200 bg-white px-2.5 py-1 text-[11px] font-semibold text-slate-600 hover:border-sky-300">24場研究室</Link>
-            <Link to="/racer-lab" className="rounded-full border border-slate-200 bg-white px-2.5 py-1 text-[11px] font-semibold text-slate-600 hover:border-sky-300">選手研究室</Link>
-            <Link to="/motor-lab" className="rounded-full border border-slate-200 bg-white px-2.5 py-1 text-[11px] font-semibold text-slate-600 hover:border-sky-300">モーター研究室</Link>
-          </div>
-        </div>
+        <LabHeader
+          eyebrow="競艇を知る。競艇を楽しむ。"
+          icon={FlaskConical}
+          title="AIデータ研究室"
+          description="前日の確定データから、観戦を楽しむための観察事実と条件比較を毎日1回まとめます。舟券の購入指示や収益の保証はしません。"
+          notes={["条件比較は探索的な観察です。母数が少ない観察は順位や確度として扱いません。"]}
+          chips={[
+            { label: "対象日", value: dateText(report?.report_date || selected) },
+            { label: "状態", value: REPORT_STATUS[report?.status] || "—" },
+            { label: "生成", value: timeText(report?.generated_at) },
+            { label: "未取得", value: `${(report?.categories || []).filter((block) => block.status === "UNAVAILABLE" || block.status === "NO_DATA").length}区分` },
+          ]}
+          links={[{ to: "/lab", label: "24場研究室" }, { to: "/racer-lab", label: "選手研究室" }, { to: "/motor-lab", label: "モーター研究室" }]}
+        />
 
         {loadingIndex ? (
           <div className="flex items-center justify-center py-16">
@@ -105,7 +116,7 @@ export default function AiResearchLab() {
           <>
             <div className="mt-3 flex items-center gap-1.5">
               <button type="button" disabled={!older} onClick={() => older && navigate(`/ai-lab/${older.report_date}`)}
-                className="inline-flex h-8 items-center gap-1 rounded-lg border border-slate-200 px-2 text-[11px] font-bold text-slate-600 disabled:opacity-40">
+                className="inline-flex min-h-[44px] items-center gap-1 rounded-lg border border-slate-200 px-2.5 text-[11px] font-bold text-slate-600 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-500 disabled:opacity-40">
                 <ArrowLeft className="h-3.5 w-3.5" />前日
               </button>
               <div className="-mx-1 flex flex-1 gap-1 overflow-x-auto px-1">
@@ -113,7 +124,8 @@ export default function AiResearchLab() {
                   const active = row.report_date === selected;
                   return (
                     <button key={row.report_key || row.report_date} type="button" onClick={() => navigate(`/ai-lab/${row.report_date}`)}
-                      className={`shrink-0 rounded-lg border px-2.5 py-1 text-[11px] font-bold ${
+                      aria-current={active ? "page" : undefined}
+                      className={`inline-flex min-h-[44px] shrink-0 items-center rounded-lg border px-2.5 text-[11px] font-bold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-500 ${
                         active ? "border-sky-600 bg-sky-600 text-white" : "border-slate-200 bg-white text-slate-600 hover:border-sky-300"}`}>
                       {dateText(row.report_date)}
                       <span className={`ml-1 text-[9px] ${active ? "text-sky-100" : row.status === "COMPLETE" ? "text-emerald-600" : "text-amber-600"}`}>
@@ -124,7 +136,7 @@ export default function AiResearchLab() {
                 })}
               </div>
               <button type="button" disabled={!newer} onClick={() => newer && navigate(`/ai-lab/${newer.report_date}`)}
-                className="inline-flex h-8 items-center gap-1 rounded-lg border border-slate-200 px-2 text-[11px] font-bold text-slate-600 disabled:opacity-40">
+                className="inline-flex min-h-[44px] items-center gap-1 rounded-lg border border-slate-200 px-2.5 text-[11px] font-bold text-slate-600 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-500 disabled:opacity-40">
                 翌日<ArrowRight className="h-3.5 w-3.5" />
               </button>
             </div>
@@ -188,7 +200,7 @@ export default function AiResearchLab() {
           </>
         )}
 
-        <div className="mt-3">
+        <div id="quality" ref={qualityRef} tabIndex={-1} className="mt-3 scroll-mt-20 focus-visible:outline-none">
           <AiResearchCollectionQuality />
         </div>
 

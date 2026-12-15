@@ -14,6 +14,26 @@ export async function fetchAiLab(mode, payload = {}) {
   return response?.data ?? response;
 }
 
+// トップのカードと研究室で同じ読取を共有する。同時実行はまとめ、60秒だけ保持して
+// 画面を往復しても新しい呼び出しを増やさない(全件走査はしない)。
+let cardCache = { at: 0, data: null, promise: null };
+export function fetchAiLabCard() {
+  const now = Date.now();
+  if (cardCache.data && now - cardCache.at < 60000) return Promise.resolve(cardCache.data);
+  if (cardCache.promise) return cardCache.promise;
+  const promise = fetchAiLab("card")
+    .then((data) => {
+      cardCache = { at: Date.now(), data, promise: null };
+      return data;
+    })
+    .catch((error) => {
+      cardCache = { at: 0, data: null, promise: null };
+      throw error;
+    });
+  cardCache = { at: cardCache.at, data: cardCache.data, promise };
+  return promise;
+}
+
 export const dateText = (value) => (value ? String(value).slice(0, 10).replace(/-/g, "/") : "—");
 export const timeText = (value) => {
   if (!value) return "—";

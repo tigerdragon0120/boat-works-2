@@ -1,7 +1,8 @@
 import { useState } from "react";
 import { Link } from "react-router-dom";
 import { Users } from "lucide-react";
-import { count, dateText, useRacerLab } from "@/lib/racerLabClient";
+import { count, dateText, timeText, useRacerLab } from "@/lib/racerLabClient";
+import LabHeader from "@/components/lab/LabHeader";
 import RacerLabSearch from "@/components/racerLab/RacerLabSearch";
 import RacerLabTodayList from "@/components/racerLab/RacerLabTodayList";
 import RacerLabProgressPanel from "@/components/racerLab/RacerLabProgressPanel";
@@ -14,16 +15,18 @@ export default function RacerLab() {
   return (
     <div className="min-h-screen bg-white">
       <div className="mx-auto max-w-[1100px] px-3 py-4 sm:px-5 sm:py-6">
-        <header className="rounded-2xl border border-slate-200 bg-gradient-to-br from-white to-sky-50/60 p-4 sm:p-5">
-          <div className="flex items-center gap-2 text-[11px] font-bold tracking-widest text-slate-400">
-            <Users className="h-3.5 w-3.5" />RACER LAB
-          </div>
-          <h1 className="mt-1 text-[22px] font-black leading-tight text-slate-900 sm:text-[26px]">選手研究室</h1>
-          <p className="mt-1 text-[12px] leading-relaxed text-slate-600 sm:text-[13px]">
-            登録番号で選手を探し、確定した着順から数えた実測成績を場・コース・気象条件ごとに見られます。
-            予想やBUY判定とは独立した観戦用のデータです。データが無い項目は「—」で表示します。
-          </p>
-        </header>
+        <LabHeader
+          eyebrow="競艇を知る。競艇を楽しむ。"
+          icon={Users}
+          title="選手研究室"
+          description="登録番号で選手を探し、確定した着順から数えた実測成績を場・コース・気象条件ごとに見られます。予想やBUY判定とは独立した観戦用のデータです。"
+          notes={["データが無い項目は「—」で表示します。全選手の総件数は実測していないため表示しません。"]}
+          chips={[
+            { label: "当日の出走表", value: dateText(data?.today) },
+            { label: "最終更新", value: timeText(data?.progress?.built_at) },
+          ]}
+          links={[{ to: "/lab", label: "24場研究室" }, { to: "/motor-lab", label: "モーター研究室" }, { to: "/ai-lab", label: "AIデータ研究室" }]}
+        />
 
         <div className="mt-3">
           <RacerLabSearch

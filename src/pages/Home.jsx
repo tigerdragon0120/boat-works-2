@@ -5,7 +5,7 @@ import { listTodayRaces } from "@/lib/predictionService";
 import { dashboardDate, dashboardTime, describeVenueRaces } from "@/lib/venueDashboard";
 import { describeVenueMeet } from "@/lib/venueMeetInfo";
 import VenueMeetInfo from "@/components/home/VenueMeetInfo";
-import AiResearchTodayCard from "@/components/aiLab/AiResearchTodayCard";
+import HomeResearchEntry from "@/components/home/HomeResearchEntry";
 import { cn } from "@/lib/utils";
 
 const VENUES = [
@@ -96,15 +96,15 @@ export default function Home() {
           <h1 className="text-lg sm:text-xl font-black text-[#123d9c]">本日の開催</h1>
           <div className="text-[10px] text-slate-500">24場を1画面で確認 · {date?.slice(5).replace('-', '/')}（日本時間）</div>
         </div>
-        <button onClick={() => refresh.current(true)} disabled={loading} className="h-9 px-3 rounded-lg border border-[#e8c900] bg-[#ffe600] text-[#16254a] shadow-sm flex items-center gap-2 text-xs font-black hover:bg-[#ffeb33] active:scale-[0.98] transition disabled:opacity-60"><RefreshCw className={cn("w-4 h-4", loading && "animate-spin")} />{loading ? '確認中' : '更新'}</button>
+        <button onClick={() => refresh.current(true)} disabled={loading} className="inline-flex min-h-[44px] items-center gap-2 rounded-lg bg-brand px-3.5 text-xs font-black text-white shadow-sm transition hover:bg-[#0f52b0] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-500 focus-visible:ring-offset-1 active:scale-[0.98] disabled:opacity-60"><RefreshCw className={cn("w-4 h-4", loading && "animate-spin")} aria-hidden="true" />{loading ? '確認中' : '更新'}</button>
       </div>
       {error && <div role="alert" className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-900">{loaded ? '更新できませんでした。前回取得分を表示しています。' : '開催情報を取得できませんでした。更新で再試行できます。'}</div>}
-      <AiResearchTodayCard />
+      <HomeResearchEntry />
       <div className="flex justify-between gap-2 text-[10px] text-slate-500" aria-live="polite">
         <span>結果確定・中止・順延を分けて表示</span>
         <span>{loaded ? `取得 ${dashboardTime(new Date(snapshot.fetchedAt).toISOString())}` : loading ? '本日の開催を確認中' : '未取得'}</span>
       </div>
-      <section aria-label="各場一覧" className="rounded-xl border border-[#d4dde9] bg-[#f7f9fc] p-1.5 sm:p-2 shadow-sm">
+      <section id="today-races" tabIndex={-1} aria-label="各場一覧" className="scroll-mt-20 rounded-xl border border-[#d4dde9] bg-white p-1.5 shadow-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-500 sm:p-2">
         <div className="grid grid-cols-4 sm:grid-cols-6 auto-rows-fr gap-1.5">
           {venues.map(view => {
             const { code, name, races, counts, nextRace, focusRace, title, detail, kind, reason, meet } = view;
