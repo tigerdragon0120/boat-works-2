@@ -45,7 +45,10 @@ export default function RacerLabDetail() {
                 </div>
                 <div className="flex flex-wrap gap-2 text-[12px]">
                   {data?.profile?.player_class ? (
-                    <span className="rounded-full border border-sky-200 bg-sky-50 px-2.5 py-1 font-bold text-sky-700">{data.profile.player_class}</span>
+                    <span className="rounded-full border border-sky-200 bg-sky-50 px-2.5 py-1 font-bold text-sky-700">
+                      {data.profile.current_class?.value || data.profile.player_class}
+                      <span className="ml-1 text-[10px] font-normal">{data.profile.current_class?.value ? "現行" : "最新期別"}</span>
+                    </span>
                   ) : null}
                   {data?.profile?.branch_name ? (
                     <span className="rounded-full border border-slate-200 bg-white px-2.5 py-1 font-bold text-slate-600">{data.profile.branch_name}支部</span>
@@ -82,10 +85,19 @@ export default function RacerLabDetail() {
               {data?.stat?.scope?.note ? (
                 <p className="mt-2 text-[11px] leading-relaxed text-slate-500">{data.stat.scope.note}</p>
               ) : null}
+              {data?.stat?.data_quality?.consistent === false ? (
+                <div className="mt-2 flex items-start gap-1.5 rounded-xl border border-amber-200 bg-amber-50 px-3 py-2 text-[11px] leading-relaxed text-amber-900">
+                  <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+                  <span>
+                    保存済みの集計値に整合しない件数があるため、該当する率は表示していません（{data.stat.data_quality.reasons.join("／")}）。
+                    0で埋めて正常には見せません。
+                  </span>
+                </div>
+              ) : null}
             </header>
 
             <div className="mt-3 space-y-3">
-              <RacerLabProfilePanel profile={data?.profile} term={data?.term} />
+              <RacerLabProfilePanel profile={data?.profile} term={data?.term} legacy={data?.profile_legacy} />
               <RacerLabVenuePanel stat={data?.stat} />
               <RacerLabCoursePanel stat={data?.stat} />
               <RacerLabRecentPanel recent={data?.recent} />

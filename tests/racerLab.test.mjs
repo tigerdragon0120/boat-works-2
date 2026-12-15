@@ -240,9 +240,16 @@ test('率は1着率<=2連対率<=3連対率<=100の順序を守る', () => {
   assert.equal(s.overall.first_rate, 33.3);
   assert.equal(s.overall.top2_rate, 66.7);
   assert.equal(s.overall.top3_rate, 66.7);
-  // 保存値が壊れていても100%を超えない
+  // 保存値が母数を超える場合は、100%で頭打ちにせず率を出さずに不整合として示す
   const broken = summarize({ ...compactCounters(c), runs: 1, wins: 5, second: 5, third: 5 });
-  assert.equal(broken.overall.top3_rate, 100);
+  assert.equal(broken.overall.top3_rate, null);
+  assert.equal(broken.overall.first_rate, null);
+  assert.equal(broken.overall.inconsistent, true);
+  assert.equal(broken.data_quality.consistent, false);
+  // compactで落ちた0の復元は不整合と区別する(正常な保存値は率を出す)
+  const restored = summarize(compactCounters(c));
+  assert.equal(restored.data_quality.consistent, true);
+  assert.equal(restored.overall.top3_rate, 66.7);
 });
 
 test('0走は率null、欠損キーは0として復元する', () => {

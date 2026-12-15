@@ -32,8 +32,14 @@ export const toNumber = (value) => {
   return Number.isFinite(parsed) ? parsed : null;
 };
 const num = toNumber;
-// 率は母数0でnull。保存値が100%を超えていても100%で頭打ちにし、分母は別項目で保持する。
-const rate = (count, total) => (total > 0 ? Math.min(100, Math.round((count / total) * 1000) / 10) : null);
+// 率は母数0でnull。件数が母数を超える保存値は不整合なので、100%で頭打ちにせずnullを返す
+// (compactで落ちた0の復元は fillNumbers が担う。不整合の隠蔽とは分離する)。
+const rate = (count, total) => {
+  if (!(total > 0)) return null;
+  const value = Number(count);
+  if (!Number.isFinite(value) || value < 0 || value > total) return null;
+  return Math.round((value / total) * 1000) / 10;
+};
 
 export const emptyCounters = () => ({
   runs: 0, wins: 0, second: 0, third: 0, st_sum: 0, st_n: 0,
@@ -202,6 +208,28 @@ export function normalizeCounters(counters) {
   };
 }
 
+/**
+ * 保存済みカウンタの整合性検査。件数が母数を超える・ST件数が走数を超える等は
+ * 「率を出せない状態」として明示する(0で埋めて正常に見せない)。
+ */
+export function checkCounters(counters) {
+  const c = normalizeCounters(counters);
+  const reasons = [];
+  const bucketCheck = (label, row) => {
+    if (!row) return;
+    if (row.wins < 0 || row.second < 0 || row.third < 0) reasons.push(`${label}: 件数が負`);
+    if (row.wins + row.second + row.third > row.runs) reasons.push(`${label}: 1〜3着の合計が出走数を超過`);
+    if (row.st_n > row.runs) reasons.push(`${label}: ST件数が出走数を超過`);
+  };
+  bucketCheck('全体', c);
+  for (const key of ['venue', 'course', 'frame', 'wind', 'wind_speed', 'wave', 'water']) {
+    for (const [k, row] of Object.entries(c[key] || {})) bucketCheck(`${key}:${k}`, row);
+  }
+  const methodWins = Object.values(c.methods || {}).reduce((sum, value) => sum + (Number(value) || 0), 0);
+  if (methodWins > c.wins) reasons.push('決まり手の合計が勝ち数を超過');
+  return { consistent: reasons.length === 0, reasons: reasons.slice(0, 6) };
+}
+
 /** 1日分の確定内容ハッシュ。追加・訂正・取消のいずれでも値が変わる。 */
 export function dayContentHash(rows = []) {
   const parts = rows.map((row) => [
@@ -271,6 +299,8 @@ const windLabel = (key) => (key === 'NA' ? '風向コード未取得' : `公式�
 export function summarize(counters) {
   // 保存値は0を落として圧縮されているため、数える前に欠損キーを0で復元する。
   const c = normalizeCounters(counters);
+  // 復元しても説明できない保存値(件数が母数を超える等)は、率を出さずに不整合として示す。
+  const quality = checkCounters(counters);
   const venueKeys = Object.keys(VENUE_NAME).filter((code) => (c.venue?.[code]?.runs || 0) > 0).sort();
   const venues = rateRows(c.venue, venueKeys, {}).map((row) => ({ ...row, venue_code: row.key, venue_name: VENUE_NAME[row.key] }))
     .sort((a, b) => b.runs - a.runs);
@@ -285,10 +315,12 @@ export function summarize(counters) {
     return acc;
   }, { runs: 0, wins: 0, top2: 0, top3: 0 });
   return {
+    data_quality: quality,
     overall: {
       runs: c.runs, wins: c.wins, second: c.second, third: c.third,
       first_rate: rate(c.wins, c.runs), top2_rate: rate(c.wins + c.second, c.runs), top3_rate: rate(c.wins + c.second + c.third, c.runs),
-      avg_st: c.st_n ? Math.round((c.st_sum / c.st_n) * 1000) / 1000 : null, st_n: c.st_n,
+      avg_st: c.st_n ? Math.round(c.st_sum / c.st_n * 1000) / 1000 : null, st_n: c.st_n,
+      inconsistent: !quality.consistent,
     },
     by_venue: venues,
     by_course: rateRows(c.course, ['1', '2', '3', '4', '5', '6']).map((row) => ({ ...row, course: Number(row.key) })),

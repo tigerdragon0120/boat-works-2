@@ -61,9 +61,17 @@ export default function RacerLab() {
                         <div className="truncate text-[14px] font-bold text-slate-900">{row.racer_name || `登録${row.registration_number}`}</div>
                         <div className="mt-0.5 flex flex-wrap items-center gap-x-2 text-[11px] text-slate-500">
                           <span className="font-mono">登録{row.registration_number}</span>
-                          {row.player_class ? <span>{row.player_class}</span> : null}
+                          {row.player_class ? (
+                            <span>
+                              {row.player_class}
+                              <span className="ml-1 text-[10px] text-slate-400">{row.profile_term_key ? `期別 ${row.profile_term_key}` : "期別"}</span>
+                            </span>
+                          ) : null}
                           {row.branch_name ? <span>{row.branch_name}</span> : null}
                           <span>公式勝率 {Number.isFinite(Number(row.national_win_rate)) ? Number(row.national_win_rate).toFixed(2) : "—"}</span>
+                          {Number.isFinite(Number(row.fukusho_rate)) ? (
+                            <span>複勝率 {Number(row.fukusho_rate).toFixed(1)}</span>
+                          ) : null}
                           <span>実測 {row.in_lab ? `${count(row.lab_runs)}走` : "未集計"}</span>
                         </div>
                       </div>
