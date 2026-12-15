@@ -16,6 +16,7 @@ export default function RacerLabProfilePanel({ profile, term }) {
       </h2>
       <p className="mt-1 text-[12px] leading-relaxed text-slate-500">
         既存プロフィール（RacerProfile）と期別成績の取込データです。公式の公表値と、下段の実測値は集計方法が違うため混ぜていません。
+        プロフィールの数値は取込日時ではなく、どの期の値か（対象期）を根拠に選んでいます。
       </p>
 
       {profile ? (
@@ -30,10 +31,23 @@ export default function RacerLabProfilePanel({ profile, term }) {
             <Cell label="3連対率" value={num(profile.national_3rate)} />
             <Cell label="平均ST" value={num(profile.avg_st, 3)} />
           </div>
-          <p className="mt-2 text-[11px] leading-relaxed text-slate-500">
-            出典: {profile.source}。このプロフィールには集計期間の項目がないため、期間は「未記録」として扱い取得日のみ表示します（取得 {timeText(profile.fetched_at)}）。
-            F{profile.f_count ?? "—"} / L{profile.l_count ?? "—"}、年齢 {profile.age ?? "—"}・体重 {profile.weight ?? "—"}kg。
-          </p>
+          <div className="mt-2 rounded-xl bg-slate-50 px-3 py-2 text-[11px] leading-relaxed text-slate-600">
+            <div className="font-bold text-slate-800">
+              対象期: {profile.term_key || "特定できません"}
+              {profile.period_from || profile.period_to
+                ? `（${dateText(profile.period_from)}〜${dateText(profile.period_to)}）`
+                : ""}
+            </div>
+            <div className="mt-0.5">{profile.note}</div>
+            <div className="mt-1 text-slate-500">
+              出典: {profile.source}。取込 {timeText(profile.fetched_at)}。F{profile.f_count ?? "—"} / L{profile.l_count ?? "—"}、年齢 {profile.age ?? "—"}・体重 {profile.weight ?? "—"}kg。
+            </div>
+            {profile.conflict ? (
+              <div className="mt-1 font-semibold text-amber-700">
+                同じ期の候補が複数あり内容が一致しません。混ぜずに1件だけ表示しています。
+              </div>
+            ) : null}
+          </div>
         </>
       ) : (
         <p className="mt-3 text-[13px] text-slate-500">公式プロフィールが未登録です（登録番号に一致するレコードがありません）。</p>
@@ -59,7 +73,7 @@ export default function RacerLabProfilePanel({ profile, term }) {
               <Cell label="期間" value={`${dateText(term.period_from)}〜`} />
             </div>
             <p className="mt-1.5 text-[11px] leading-relaxed text-slate-500">
-              出典: {term.source}。取り込み済みの最新期のみ表示します。複勝率など定義が確認できない指標は取込元の表記のまま載せ、当アプリで再計算していません。
+              出典: {term.source}。取り込み済みの最新期のみ表示します。公式サイトの現行値との照合は未実施です。複勝率など定義が確認できない指標は取込元の表記のまま載せ、当アプリで再計算していません。
             </p>
           </div>
         ) : (

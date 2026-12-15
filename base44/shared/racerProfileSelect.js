@@ -23,13 +23,16 @@ export function termOrderOf(termKey) {
   return m ? Number(m[1]) * 2 + (m[2] === 'SECOND' ? 1 : 0) : -1;
 }
 
-/** 期間開始日から期の順序を導く(このアプリの期は前期=5/1開始、後期=11/1開始)。 */
+/**
+ * 期間開始日から期の順序を導く。このアプリの期は前期=5/1開始、後期=11/1開始で、
+ * 後期は前年11月開始のため期の年は開始年+1になる(例 2025-11-01 → 2026_SECOND)。
+ */
 export function termOrderFromDate(value) {
   const m = /^(\d{4})-(\d{2})/.exec(String(value ?? ''));
   if (!m) return -1;
   const year = Number(m[1]);
   const month = Number(m[2]);
-  if (month >= 11) return year * 2 + 1;
+  if (month >= 11) return (year + 1) * 2 + 1;
   if (month >= 5) return year * 2;
   return -1;
 }

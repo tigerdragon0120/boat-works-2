@@ -26,7 +26,11 @@ const numOrNull = (value: any) => (value == null || value === '' || typeof value
   ? null : Number.isFinite(Number(value)) ? Number(value) : null);
 
 const escapeToken = (value: string) => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-const namePattern = (query: string) => query.trim().split(/[\s\u3000]+/).filter(Boolean).map(escapeToken).join('[\\s\\u3000]*');
+// 氏名は全角スペース入り(吉　田　拡　郎)で保存されているため、文字間を1文字ワイルドカードで
+// 照合する(このクエリ層は文字クラス付きの正規表現を受け付けない)。
+const namePattern = (query: string) => query.trim().split(/[\s\u3000]+/).filter(Boolean)
+  .map((token) => escapeToken(token).split('').join('.'))
+  .join('.');
 const pad = (value: any) => String(value ?? '').padStart(2, '0');
 const raceKeyOf = (row: any) => `${row.race_date}_${pad(row.venue_code)}_${pad(Number(row.race_number))}`;
 const sortRecent = (rows: any[]) => [...rows].sort((a, b) => String(b.race_date).localeCompare(String(a.race_date))
@@ -46,15 +50,37 @@ export default async function (req: Request): Promise<Response> {
       const query = String(body?.q || '').trim();
 
       if (query) {
-        // 登録番号は完全一致、氏名は部分一致(空白は全角/半角どちらでも当たる)。
+        // 登録番号は完全一致、氏名は部分一致(全角/半角の空白を挟んでも当たる)。
         const isNumber = /^\d{3,5}$/.test(query);
-        const [profiles, stats] = await Promise.all([
-          readV8Rows(sr.RacerProfile, isNumber ? {registration_number: query} : {racer_name: {$regex: namePattern(query)}},
-            {budget, maxPages: 2, sort: '-updated_date', fields: PROFILE_FIELDS}).catch(() => []),
-          readV8Rows(sr.RacerLabStat, isNumber ? {registration_number: query} : {racer_name: {$regex: namePattern(query)}},
+        const pattern = namePattern(query);
+        const profileQuery = isNumber
+          ? {registration_number: query}
+          : {$or: [{racer_name: {$regex: pattern}}, {player_name: {$regex: pattern}}]};
+        // 1ページだけ読む。氏名検索は一致件数が多く読み切れない場合があるため、
+        // 読み切れないことを例外にせず、取得できた行から一覧を作る。
+        const readOnePage = async (entity: any, q: any, options: any) => {
+          try {
+            const page: any = await entity.filter(q, options);
+            return page?.items || page || [];
+          } catch {
+            return [];
+          }
+        };
+        const matched = isNumber
+          ? await readV8Rows(sr.RacerProfile, profileQuery, {budget, maxPages: 2, sort: '-updated_date', fields: PROFILE_FIELDS}).catch(() => [])
+          : await readOnePage(sr.RacerProfile, profileQuery, {limit: 200, sort: '-updated_date', fields: PROFILE_FIELDS});
+        const regs = [...new Set(matched.map((row: any) => String(row.registration_number || '')).filter(Boolean))].slice(0, 20);
+        // 一覧も詳細と同じ候補集合(同一登録番号の全行)と、同じ採用規則を使う。
+        const [profiles, terms, stats] = await Promise.all([
+          isNumber
+            ? matched
+            : readOnePage(sr.RacerProfile, {registration_number: {$in: regs}}, {limit: 500, sort: '-updated_date', fields: PROFILE_FIELDS}),
+          regs.length
+            ? readOnePage(sr.RacerTermStats, {registration_number: {$in: regs}}, {limit: 500, sort: '-term_start_date', fields: TERM_BASIS_FIELDS})
+            : [],
+          readV8Rows(sr.RacerLabStat, isNumber ? {registration_number: query} : {racer_name: {$regex: pattern}},
             {budget, maxPages: 2, sort: '-built_at', fields: ['registration_number', 'racer_name', 'data_status', 'period_from', 'period_to', 'counters']}).catch(() => []),
         ]);
-        // 一覧も詳細と同じ採用規則を使う(取込日時ではなく対象期を根拠にする)。
         const byReg = new Map<string, any[]>();
         for (const row of profiles) {
           const reg = String(row.registration_number || '');
@@ -63,11 +89,6 @@ export default async function (req: Request): Promise<Response> {
           list.push(row);
           byReg.set(reg, list);
         }
-        const regs = [...byReg.keys()];
-        const terms = regs.length
-          ? await readV8Rows(sr.RacerTermStats, {registration_number: {$in: regs.slice(0, 40)}},
-            {budget: Math.min(budget, Date.now() + 8000), maxPages: 2, fields: TERM_BASIS_FIELDS}).catch(() => [])
-          : [];
         const termsByReg = new Map<string, any[]>();
         for (const row of terms) {
           const reg = String(row.registration_number || '');

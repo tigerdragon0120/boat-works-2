@@ -51,7 +51,7 @@ export default function RacerLabDetail() {
                     <span className="rounded-full border border-slate-200 bg-white px-2.5 py-1 font-bold text-slate-600">{data.profile.branch_name}支部</span>
                   ) : null}
                   <span className="rounded-full border border-slate-200 bg-white px-2.5 py-1 text-slate-600">
-                    実測 {data?.stat?.data_status === "READY" ? `${count(data.stat.overall?.runs)}走` : "未集計"}
+                    実測 {data?.stat?.data_status === "READY" ? `${count(data.stat.overall?.runs)}走（集計期間内）` : "未集計"}
                   </span>
                 </div>
               </div>
@@ -78,6 +78,9 @@ export default function RacerLabDetail() {
                   <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
                   参照表の氏名「{data.identity.reference_name}」が公式氏名「{data.identity.official_name}」と一致しません。登録番号を主キーに集計しています。
                 </div>
+              ) : null}
+              {data?.stat?.scope?.note ? (
+                <p className="mt-2 text-[11px] leading-relaxed text-slate-500">{data.stat.scope.note}</p>
               ) : null}
             </header>
 

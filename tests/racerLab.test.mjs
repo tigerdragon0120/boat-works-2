@@ -5,6 +5,7 @@ import {
   emptyCounters, applyHistoryRow, dedupeHistory, mergeCounters, summarize,
   recentWindows, meetSummary, buildFindings, MIN_REFERENCE,
   compactCounters, dayContentHash, dayContributions, mergeDays,
+  toNumber, normalizeCounters, isRefundRow,
 } from '../base44/shared/racerLab.js';
 
 const row = (over = {}) => ({
@@ -190,4 +191,107 @@ test('その日から居なくなった選手の寄与は削除で取り消せ�
   assert.equal(summarize(mergeDays(days)).overall.runs, 1);
   delete days['2026-12-15'];
   assert.equal(summarize(mergeDays(days)).overall.runs, 0);
+});
+
+// ---- 保存済みカウンタの欠損キー復元(実データ形: 14走/6勝/2着4/3着は省略) ----
+
+const compacted4166 = () => ({
+  runs: 14, wins: 6, second: 4, st_sum: 1.53, st_n: 14, weather_joined: 3, weather_missing: 11,
+  venue: { '16': { runs: 8, wins: 4, second: 3, st_sum: 0.81, st_n: 8 }, '10': { runs: 3, wins: 1, st_sum: 0.34, st_n: 3 } },
+  course: {
+    '1': { runs: 5, wins: 4, second: 1, st_sum: 0.54, st_n: 5 },
+    '2': { runs: 1, second: 1, st_sum: 0.01, st_n: 1 },
+    '3': { runs: 2, wins: 1, second: 1, st_sum: 0.23, st_n: 2 },
+    '4': { runs: 2, st_sum: 0.3, st_n: 2 },
+    '5': { runs: 2, wins: 1, second: 1, st_sum: 0.2, st_n: 2 },
+    '6': { runs: 2, st_sum: 0.25, st_n: 2 },
+  },
+  frame: { '1': { runs: 5, wins: 4, second: 1, st_sum: 0.54, st_n: 5 } },
+  methods: { UNKNOWN: 5, ESCAPE: 1 },
+  wind: { '0': { runs: 3, wins: 1, second: 1, st_sum: 0.38, st_n: 3 } },
+  wind_speed: { '0〜2m': { runs: 3, wins: 1, second: 1, st_sum: 0.38, st_n: 3 } },
+  wave: { '0〜2cm': { runs: 3, wins: 1, second: 1, st_sum: 0.38, st_n: 3 } },
+  water: { '15℃未満': { runs: 3, wins: 1, second: 1, st_sum: 0.38, st_n: 3 } },
+});
+
+test('保存時に落とされた0を復元し、3連対率をNaNにしない', () => {
+  const s = summarize(compacted4166());
+  assert.equal(s.overall.runs, 14);
+  assert.equal(s.overall.first_rate, 42.9);
+  assert.equal(s.overall.top2_rate, 71.4);
+  assert.equal(s.overall.top3_rate, 71.4);
+  assert.equal(s.by_course.find((r) => r.course === 1).top3_rate, 100);
+  assert.equal(s.by_course.find((r) => r.course === 4).top3_rate, 0);
+  const rows = [s.overall, ...s.by_course, ...s.by_frame, ...s.by_venue, s.outside,
+    ...s.conditions.wind, ...s.conditions.wind_speed, ...s.conditions.wave, ...s.conditions.water];
+  for (const r of rows) {
+    for (const key of ['first_rate', 'top2_rate', 'top3_rate']) {
+      if (key in r) assert.equal(Number.isNaN(r[key]), false, `${key} が NaN になっています`);
+    }
+  }
+});
+
+test('率は1着率<=2連対率<=3連対率<=100の順序を守る', () => {
+  const c = emptyCounters();
+  applyHistoryRow(c, row({ race_number: 1, finish_order: 1 }));
+  applyHistoryRow(c, row({ race_number: 2, finish_order: 2 }));
+  applyHistoryRow(c, row({ race_number: 3, finish_order: 4 }));
+  const s = summarize(c);
+  assert.equal(s.overall.first_rate, 33.3);
+  assert.equal(s.overall.top2_rate, 66.7);
+  assert.equal(s.overall.top3_rate, 66.7);
+  // 保存値が壊れていても100%を超えない
+  const broken = summarize({ ...compactCounters(c), runs: 1, wins: 5, second: 5, third: 5 });
+  assert.equal(broken.overall.top3_rate, 100);
+});
+
+test('0走は率null、欠損キーは0として復元する', () => {
+  const s = summarize(compactCounters(emptyCounters()));
+  assert.equal(s.overall.runs, 0);
+  assert.equal(s.overall.first_rate, null);
+  assert.equal(s.overall.top3_rate, null);
+  assert.equal(s.outside.first_rate, null);
+  assert.equal(s.overall.st_n, 0);
+  assert.equal(s.overall.avg_st, null);
+  assert.equal(normalizeCounters({ runs: 1 }).wins, 0);
+  assert.equal(normalizeCounters({ runs: 1 }).course['3'], undefined);
+});
+
+test('null/空文字を0として数えない', () => {
+  assert.equal(toNumber(null), null);
+  assert.equal(toNumber(''), null);
+  assert.equal(toNumber(undefined), null);
+  assert.equal(toNumber(0), 0);
+  assert.equal(toNumber('0.15'), 0.15);
+});
+
+test('STが欠損の走を平均STの分母に入れない', () => {
+  const c = emptyCounters();
+  applyHistoryRow(c, row({ race_number: 1, st: null }));
+  applyHistoryRow(c, row({ race_number: 2, st: '' }));
+  applyHistoryRow(c, row({ race_number: 3, st: '0.2' }));
+  const s = summarize(c);
+  assert.equal(s.overall.runs, 3);
+  assert.equal(s.overall.st_n, 1);
+  assert.equal(s.overall.avg_st, 0.2);
+});
+
+test('気象の欠損(null/空文字)を0m・0cmとして結合しない', () => {
+  const c = emptyCounters();
+  applyHistoryRow(c, row(), { wind_speed: null, wave_height: '', water_temp: null, wind_icon_code: null });
+  const s = summarize(c);
+  assert.equal(s.conditions.joined, 0);
+  assert.equal(s.conditions.missing, 1);
+  assert.equal(s.conditions.wind_speed.length, 0);
+  assert.equal(s.conditions.wave.length, 0);
+});
+
+test('直近N走の率から返還を外し、除外件数として残す', () => {
+  const rows = [row({ race_number: 1 }), row({ race_number: 2, finish_order: 2, finish_status: '返還' })];
+  const w = recentWindows(rows);
+  assert.equal(w.d10.runs, 1);
+  assert.equal(w.d10.wins, 1);
+  assert.equal(w.d10.excluded, 1);
+  assert.equal(isRefundRow(rows[1]), true);
+  assert.equal(isRefundRow(rows[0]), false);
 });

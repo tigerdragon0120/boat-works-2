@@ -2,9 +2,11 @@ import { useEffect, useState } from "react";
 import { base44 } from "@/api/base44Client";
 import { LAB_READ_TTL_MS, createReadCache, stableCacheKey } from "@/lib/readCache";
 
-export const num = (value, digits = 2) => (Number.isFinite(Number(value)) ? Number(value).toFixed(digits) : "—");
-export const pct = (value) => (Number.isFinite(Number(value)) ? `${Number(value)}%` : "—");
-export const count = (value) => (Number.isFinite(Number(value)) ? Number(value).toLocaleString("ja-JP") : "—");
+// 欠損(null/空文字)は0に変換せず「—」で返す。0 は「0だった」値としてのみ表示する。
+const blank = (value) => value == null || value === "";
+export const num = (value, digits = 2) => (blank(value) ? "—" : Number.isFinite(Number(value)) ? Number(value).toFixed(digits) : "—");
+export const pct = (value) => (blank(value) ? "—" : Number.isFinite(Number(value)) ? `${Number(value)}%` : "—");
+export const count = (value) => (blank(value) ? "—" : Number.isFinite(Number(value)) ? Number(value).toLocaleString("ja-JP") : "—");
 export const dateText = (value) => (value ? String(value).slice(0, 10).replace(/-/g, "/") : "—");
 export const timeText = (value) => {
   if (!value) return "—";
