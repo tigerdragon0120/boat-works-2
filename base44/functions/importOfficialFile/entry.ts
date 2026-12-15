@@ -255,7 +255,9 @@ async function processRacerData(base44: any, racers: any[]) {
     try {
       const reg = str(r.registration_number);
       if (!reg) { skipped++; continue; }
-      const existing = await sr.RacerProfile.filter({ registration_number: reg }, 'registration_number', 1);
+      // 期が確認できない取込なので「現在の公式値」とはみなさない。
+      // 期別成績に一致した行より優先させないため、根拠を UPLOADED_NO_PERIOD として残す。
+      const existing = await sr.RacerProfile.filter({ registration_number: reg }, '-updated_at', 1);
       const doc: any = {
         registration_number: reg,
         racer_name: str(r.racer_name),
@@ -273,6 +275,9 @@ async function processRacerData(base44: any, racers: any[]) {
         avg_st: num(r.avg_st),
         f_count: num(r.f_count) || 0,
         l_count: num(r.l_count) || 0,
+        // 期が確認できない取込。現在の公式値とはみなさない。
+        profile_basis: 'UPLOADED_NO_PERIOD',
+        observed_at: now,
         updated_at: now,
       };
       if (existing && existing[0]) {

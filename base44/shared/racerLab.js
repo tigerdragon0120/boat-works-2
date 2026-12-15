@@ -6,7 +6,7 @@
 //  - 気象は同一レースの RESULT_ACTUAL のみ結合。無い行は欠損として数え、推定で埋めない
 //  - 分母0は 0% ではなく null(未算出)。母数は必ず一緒に返す
 //  - 公式値(勝率・得点率)は算出しない。ここは実測カウントだけを持つ
-import { VENUE_NAME, share } from './venueLab.js';
+import { VENUE_NAME } from './venueLab.js';
 
 export const RACER_LAB_REVISION = 'RACER_LAB_2';
 export const MIN_SAMPLE = 30;
@@ -25,10 +25,15 @@ const band = (value, bands) => {
   const found = bands.find(([low, high]) => value >= low && value <= high);
   return found ? found[2] : null;
 };
-const num = (value) => {
+// Number(null)=0 / Number('')=0 を 0 として数えない。欠損は欠損のまま返す。
+export const toNumber = (value) => {
+  if (value == null || value === '' || typeof value === 'boolean') return null;
   const parsed = Number(value);
   return Number.isFinite(parsed) ? parsed : null;
 };
+const num = toNumber;
+// 率は母数0でnull。保存値が100%を超えていても100%で頭打ちにし、分母は別項目で保持する。
+const rate = (count, total) => (total > 0 ? Math.min(100, Math.round((count / total) * 1000) / 10) : null);
 
 export const emptyCounters = () => ({
   runs: 0, wins: 0, second: 0, third: 0, st_sum: 0, st_n: 0,
@@ -59,7 +64,7 @@ export function dedupeHistory(rows = []) {
     const current = kept.get(key);
     if (!current) { kept.set(key, row); continue; }
     removed += 1;
-    const score = (r) => (Number.isFinite(Number(r.finish_order)) ? 4 : 0) + (Number.isFinite(Number(r.st)) ? 2 : 0)
+    const score = (r) => (toNumber(r.finish_order) != null ? 4 : 0) + (toNumber(r.st) != null ? 2 : 0)
       + (r.is_absent === true ? 1 : 0) + (r.is_disqualified === true ? 1 : 0);
     const a = score(row), b = score(current);
     if (a > b || (a === b && String(row.updated_date || row.created_date || '') > String(current.updated_date || current.created_date || ''))) {
@@ -156,6 +161,47 @@ export function compactCounters(counters) {
   return out;
 }
 
+// ---- 保存済みカウンタの復元 ----
+// compactCounters は 0 を落とすため、保存値をそのまま足すと undefined が混ざり
+// 率が NaN(表示は「—」)になる。数える前に必ず既知のキーを0で補う。
+
+const COUNTER_KEYS = ['runs', 'wins', 'second', 'third', 'st_sum', 'st_n', 'absent', 'disqualified',
+  'no_finish', 'returned', 'weather_joined', 'weather_missing'];
+const BUCKET_KEYS = ['runs', 'wins', 'second', 'third', 'st_sum', 'st_n'];
+
+const fillNumbers = (row, keys) => keys.reduce((acc, key) => {
+  const value = toNumber(row?.[key]);
+  acc[key] = value == null ? 0 : value;
+  return acc;
+}, {});
+
+const fillBuckets = (map) => Object.entries(map && typeof map === 'object' ? map : {})
+  .reduce((acc, [key, row]) => {
+    if (row && typeof row === 'object') acc[key] = fillNumbers(row, BUCKET_KEYS);
+    return acc;
+  }, {});
+
+/** 保存時に0を落としたカウンタを、数える前の形に戻す(欠損キーは0)。 */
+export function normalizeCounters(counters) {
+  const methods = Object.entries(counters?.methods && typeof counters.methods === 'object' ? counters.methods : {})
+    .reduce((acc, [key, value]) => {
+      const count = toNumber(value);
+      if (count != null) acc[key] = count;
+      return acc;
+    }, {});
+  return {
+    ...fillNumbers(counters, COUNTER_KEYS),
+    venue: fillBuckets(counters?.venue),
+    course: fillBuckets(counters?.course),
+    frame: fillBuckets(counters?.frame),
+    wind: fillBuckets(counters?.wind),
+    wind_speed: fillBuckets(counters?.wind_speed),
+    wave: fillBuckets(counters?.wave),
+    water: fillBuckets(counters?.water),
+    methods,
+  };
+}
+
 /** 1日分の確定内容ハッシュ。追加・訂正・取消のいずれでも値が変わる。 */
 export function dayContentHash(rows = []) {
   const parts = rows.map((row) => [
@@ -195,54 +241,59 @@ export function mergeDays(days = {}) {
 }
 
 const rateRows = (map, keys, extra = {}) => keys.map((key) => {
-  const row = map?.[key] || bucket();
+  const row = fillNumbers(map?.[key], BUCKET_KEYS);
   return {
     ...extra, key,
     runs: row.runs, wins: row.wins, second: row.second, third: row.third,
-    first_rate: share(row.wins, row.runs),
-    top2_rate: share(row.wins + row.second, row.runs),
-    top3_rate: share(row.wins + row.second + row.third, row.runs),
+    first_rate: rate(row.wins, row.runs),
+    top2_rate: rate(row.wins + row.second, row.runs),
+    top3_rate: rate(row.wins + row.second + row.third, row.runs),
     avg_st: row.st_n ? Math.round((row.st_sum / row.st_n) * 1000) / 1000 : null,
     st_n: row.st_n,
   };
 });
 const conditionRows = (map, labelOf) => Object.entries(map || {})
-  .map(([key, row]) => ({
-    key, label: labelOf(key), runs: row.runs, wins: row.wins,
-    first_rate: share(row.wins, row.runs),
-    top3_rate: share(row.wins + row.second + row.third, row.runs),
-    avg_st: row.st_n ? Math.round((row.st_sum / row.st_n) * 1000) / 1000 : null,
-  }))
+  .map(([key, value]) => {
+    const row = fillNumbers(value, BUCKET_KEYS);
+    return {
+      key, label: labelOf(key), runs: row.runs, wins: row.wins,
+      first_rate: rate(row.wins, row.runs),
+      top3_rate: rate(row.wins + row.second + row.third, row.runs),
+      avg_st: row.st_n ? Math.round((row.st_sum / row.st_n) * 1000) / 1000 : null,
+      st_n: row.st_n,
+    };
+  })
   .sort((a, b) => b.runs - a.runs);
 
 const windLabel = (key) => (key === 'NA' ? '風向コード未取得' : `公式風向コード${key}（向きは未判定）`);
 
 /** Display-ready summary. Every rate keeps its denominator (runs). */
 export function summarize(counters) {
-  const c = counters || emptyCounters();
+  // 保存値は0を落として圧縮されているため、数える前に欠損キーを0で復元する。
+  const c = normalizeCounters(counters);
   const venueKeys = Object.keys(VENUE_NAME).filter((code) => (c.venue?.[code]?.runs || 0) > 0).sort();
   const venues = rateRows(c.venue, venueKeys, {}).map((row) => ({ ...row, venue_code: row.key, venue_name: VENUE_NAME[row.key] }))
     .sort((a, b) => b.runs - a.runs);
   const methodWins = Object.values(c.methods || {}).reduce((sum, value) => sum + (Number(value) || 0), 0);
   const methods = Object.keys(METHOD_LABELS).map((key) => {
     const count = Number(c.methods?.[key]) || 0;
-    return { key, label: METHOD_LABELS[key], count, share: share(count, methodWins) };
+    return { key, label: METHOD_LABELS[key], count, share: rate(count, methodWins) };
   }).filter((row) => row.count > 0).sort((a, b) => b.count - a.count);
   const outside = ['3', '4', '5', '6'].reduce((acc, key) => {
-    const row = c.course?.[key] || bucket();
+    const row = fillNumbers(c.course?.[key], BUCKET_KEYS);
     acc.runs += row.runs; acc.wins += row.wins; acc.top2 += row.wins + row.second; acc.top3 += row.wins + row.second + row.third;
     return acc;
   }, { runs: 0, wins: 0, top2: 0, top3: 0 });
   return {
     overall: {
       runs: c.runs, wins: c.wins, second: c.second, third: c.third,
-      first_rate: share(c.wins, c.runs), top2_rate: share(c.wins + c.second, c.runs), top3_rate: share(c.wins + c.second + c.third, c.runs),
+      first_rate: rate(c.wins, c.runs), top2_rate: rate(c.wins + c.second, c.runs), top3_rate: rate(c.wins + c.second + c.third, c.runs),
       avg_st: c.st_n ? Math.round((c.st_sum / c.st_n) * 1000) / 1000 : null, st_n: c.st_n,
     },
     by_venue: venues,
     by_course: rateRows(c.course, ['1', '2', '3', '4', '5', '6']).map((row) => ({ ...row, course: Number(row.key) })),
     by_frame: rateRows(c.frame, ['1', '2', '3', '4', '5', '6']).map((row) => ({ ...row, boat: Number(row.key) })),
-    outside: { runs: outside.runs, wins: outside.wins, first_rate: share(outside.wins, outside.runs), top3_rate: share(outside.top3, outside.runs) },
+    outside: { runs: outside.runs, wins: outside.wins, first_rate: rate(outside.wins, outside.runs), top3_rate: rate(outside.top3, outside.runs) },
     methods: { wins: methodWins, items: methods },
     conditions: {
       wind: conditionRows(c.wind, windLabel),
@@ -259,8 +310,13 @@ export function summarize(counters) {
   };
 }
 
-const validRow = (row) => Number.isFinite(Number(row?.finish_order)) && Number(row.finish_order) >= 1 && Number(row.finish_order) <= 6
-  && row?.is_absent !== true && row?.is_disqualified !== true;
+/** 返還・欠場・失格・着順未確定は「数える走」から外す(件数は別項目で数える)。 */
+export const isRefundRow = (row) => !!(row?.finish_status && /返還|REFUND/i.test(String(row.finish_status)));
+const validRow = (row) => {
+  const finish = toNumber(row?.finish_order);
+  return finish != null && finish >= 1 && finish <= 6
+    && row?.is_absent !== true && row?.is_disqualified !== true && !isRefundRow(row);
+};
 
 function windowOf(rows, size, label) {
   const target = rows.slice(0, size);
@@ -272,7 +328,7 @@ function windowOf(rows, size, label) {
   return {
     label, size, races: target.length, runs: valid.length,
     wins, second, third,
-    first_rate: share(wins, valid.length), top2_rate: share(wins + second, valid.length), top3_rate: share(wins + second + third, valid.length),
+    first_rate: rate(wins, valid.length), top2_rate: rate(wins + second, valid.length), top3_rate: rate(wins + second + third, valid.length),
     avg_st: stValues.length ? Math.round((stValues.reduce((a, b) => a + b, 0) / stValues.length) * 1000) / 1000 : null,
     st_n: stValues.length,
     excluded: target.length - valid.length,
@@ -313,8 +369,8 @@ export function meetSummary(rows = [], races = []) {
     race_date: latest.row.race_date,
     races: valid.length,
     wins,
-    first_rate: share(wins, valid.length),
-    top3_rate: share(valid.filter((row) => Number(row.finish_order) <= 3).length, valid.length),
+    first_rate: rate(wins, valid.length),
+    top3_rate: rate(valid.filter((row) => Number(row.finish_order) <= 3).length, valid.length),
     avg_st: stValues.length ? Math.round((stValues.reduce((a, b) => a + b, 0) / stValues.length) * 1000) / 1000 : null,
     st_n: stValues.length,
     finishes: rowsOnly.map((row) => ({ race_number: Number(row.race_number), race_date: row.race_date, finish: num(row.finish_order), st: num(row.st), course: num(row.course) })),

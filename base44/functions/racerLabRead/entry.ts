@@ -3,7 +3,8 @@
 import {createClientFromRequest} from 'npm:@base44/sdk@0.8.60';
 import {readV8Rows, jstDate, publicRow} from '../../shared/v8Repository.js';
 import {VENUE_NAME} from '../../shared/venueLab.js';
-import {summarize, recentWindows, meetSummary, buildFindings, RACER_LAB_REVISION} from '../../shared/racerLab.js';
+import {summarize, recentWindows, meetSummary, buildFindings, RACER_LAB_REVISION, toNumber, dedupeHistory} from '../../shared/racerLab.js';
+import {selectProfile, termOrderOf} from '../../shared/racerProfileSelect.js';
 
 const HEADERS = {'Cache-Control': 'public, max-age=60'};
 const RACE_FIELDS = ['id', 'race_key', 'race_date', 'venue_code', 'venue_name', 'race_number', 'deadline', 'status', 'series_name'];
@@ -11,12 +12,18 @@ const ENTRY_FIELDS = ['race_id', 'boat_number', 'registration_number', 'register
 const HIST_FIELDS = ['registration_number', 'race_date', 'venue_code', 'race_number', 'boat_number', 'course',
   'finish_order', 'st', 'winning_method', 'is_absent', 'is_disqualified', 'finish_status'];
 const PROFILE_FIELDS = ['registration_number', 'racer_name', 'player_name', 'player_class', 'grade_class', 'branch_name',
-  'national_win_rate', 'national_2rate', 'national_3rate', 'avg_st', 'f_count', 'l_count', 'age', 'weight', 'updated_at'];
+  'national_win_rate', 'national_2rate', 'national_3rate', 'avg_st', 'f_count', 'l_count', 'age', 'weight', 'updated_at',
+  'term_key', 'term_start_date', 'term_end_date', 'profile_basis', 'observed_at'];
 const TERM_FIELDS = ['registration_number', 'racer_name', 'term_key', 'term_year', 'term_half', 'term_start_date', 'term_end_date',
   'player_class', 'branch_name', 'race_count', 'first_count', 'second_count', 'yusho_count', 'win_rate', 'fukusho_rate', 'avg_st', 'source_file'];
 const MEET_FIELDS = ['registration_number', 'racer_name', 'venue_code', 'venue_name', 'race_date', 'races_observed', 'races_scored',
   'condition_score', 'confidence', 'status', 'as_of', 'revision', 'last_race_number', 'adjusted', 'raw'];
 const RACE_KEY_FIELDS = ['race_key', 'race_date', 'venue_code', 'race_number', 'series_name', 'series_day', 'grade', 'is_final_day'];
+// プロフィールの対象期を決めるためだけに読む期別成績の最小項目。
+const TERM_BASIS_FIELDS = ['registration_number', 'term_key', 'term_start_date', 'term_end_date', 'player_class', 'win_rate', 'age'];
+// 欠損(null/空文字)を0に変換しない。0は「0だった」という値としてのみ扱う。
+const numOrNull = (value: any) => (value == null || value === '' || typeof value === 'boolean'
+  ? null : Number.isFinite(Number(value)) ? Number(value) : null);
 
 const escapeToken = (value: string) => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 const namePattern = (query: string) => query.trim().split(/[\s\u3000]+/).filter(Boolean).map(escapeToken).join('[\\s\\u3000]*');
@@ -47,36 +54,65 @@ export default async function (req: Request): Promise<Response> {
           readV8Rows(sr.RacerLabStat, isNumber ? {registration_number: query} : {racer_name: {$regex: namePattern(query)}},
             {budget, maxPages: 2, sort: '-built_at', fields: ['registration_number', 'racer_name', 'data_status', 'period_from', 'period_to', 'counters']}).catch(() => []),
         ]);
-        const byReg = new Map<string, any>();
+        // 一覧も詳細と同じ採用規則を使う(取込日時ではなく対象期を根拠にする)。
+        const byReg = new Map<string, any[]>();
         for (const row of profiles) {
           const reg = String(row.registration_number || '');
-          if (!reg || byReg.has(reg)) continue;
-          byReg.set(reg, {
+          if (!reg) continue;
+          const list = byReg.get(reg) || [];
+          list.push(row);
+          byReg.set(reg, list);
+        }
+        const regs = [...byReg.keys()];
+        const terms = regs.length
+          ? await readV8Rows(sr.RacerTermStats, {registration_number: {$in: regs.slice(0, 40)}},
+            {budget: Math.min(budget, Date.now() + 8000), maxPages: 2, fields: TERM_BASIS_FIELDS}).catch(() => [])
+          : [];
+        const termsByReg = new Map<string, any[]>();
+        for (const row of terms) {
+          const reg = String(row.registration_number || '');
+          if (!reg) continue;
+          const list = termsByReg.get(reg) || [];
+          list.push(row);
+          termsByReg.set(reg, list);
+        }
+        const results: any[] = [];
+        for (const [reg, list] of byReg) {
+          const picked = selectProfile(list, termsByReg.get(reg) || []);
+          const row: any = picked?.profile;
+          if (!row) continue;
+          results.push({
             registration_number: reg,
             racer_name: row.racer_name || row.player_name || null,
             player_class: row.player_class || row.grade_class || null,
             branch_name: row.branch_name || null,
-            national_win_rate: Number.isFinite(Number(row.national_win_rate)) ? Number(row.national_win_rate) : null,
-            avg_st: Number.isFinite(Number(row.avg_st)) ? Number(row.avg_st) : null,
+            national_win_rate: numOrNull(row.national_win_rate),
+            avg_st: numOrNull(row.avg_st),
+            profile_basis: picked.source,
+            profile_term_key: picked.basis?.term_key || null,
+            profile_period: {from: picked.basis?.period_from || null, to: picked.basis?.period_to || null},
             in_lab: false, lab_runs: null, lab_period: null,
           });
         }
         for (const row of stats) {
           const reg = String(row.registration_number || '');
           if (!reg) continue;
-          const current = byReg.get(reg) || {
-            registration_number: reg, racer_name: row.racer_name || null, player_class: null, branch_name: null,
-            national_win_rate: null, avg_st: null,
-          };
+          let current = results.find((item) => item.registration_number === reg);
+          if (!current) {
+            current = {
+              registration_number: reg, racer_name: row.racer_name || null, player_class: null, branch_name: null,
+              national_win_rate: null, avg_st: null, profile_basis: null, profile_term_key: null, profile_period: null,
+            };
+            results.push(current);
+          }
           current.in_lab = row.data_status === 'READY';
-          current.lab_runs = Number(row.counters?.runs) || 0;
+          current.lab_runs = numOrNull(row.counters?.runs);
           current.lab_period = {from: row.period_from || null, to: row.period_to || null};
-          byReg.set(reg, current);
         }
-        const results = [...byReg.values()]
+        const sorted = results
           .sort((a, b) => (b.lab_runs || 0) - (a.lab_runs || 0) || String(a.registration_number).localeCompare(String(b.registration_number)))
           .slice(0, 20);
-        return Response.json({ok: true, mode, query, results, total: results.length}, {headers: HEADERS});
+        return Response.json({ok: true, mode, query, results: sorted, total: sorted.length}, {headers: HEADERS});
       }
 
       // 当日出走選手: 会場とレース数だけを返す。出走表は会場を開いたときだけ読む(初期表示を軽くする)。
@@ -198,10 +234,16 @@ export default async function (req: Request): Promise<Response> {
         readV8Rows(sr.RacerLabStat, {registration_number: reg}, {budget, maxPages: 1}).catch(() => []),
         readV8Rows(sr.RacerRaceHistory, {registration_number: reg}, {budget, maxPages: 1, sort: '-race_date', fields: HIST_FIELDS}).catch(() => []),
       ]);
-      const profile = [...profiles].sort((a: any, b: any) => String(b.updated_at || '').localeCompare(String(a.updated_at || '')))[0] || null;
-      const term = [...terms].sort((a: any, b: any) => String(b.term_start_date || '').localeCompare(String(a.term_start_date || '')))[0] || null;
+      // プロフィールは取込日時ではなく「どの期の値か」で選ぶ。期が分からない行は現在値として扱わない。
+      const picked = selectProfile(profiles, terms);
+      const profile: any = picked?.profile || null;
+      const basis: any = picked?.basis || null;
+      const term = [...terms].sort((a: any, b: any) => termOrderOf(b.term_key) - termOrderOf(a.term_key)
+        || String(b.imported_at || '').localeCompare(String(a.imported_at || '')))[0] || null;
       const stat = statRows[0] || null;
-      const recent = sortRecent(historyRows).slice(0, 90);
+      // 同一レースの重複行は1回だけ数え、返還は率の分母から外す。
+      const history = dedupeHistory(historyRows);
+      const recent = sortRecent(history.rows).slice(0, 90);
 
       // 同一開催の識別はRaceのseries_nameを使う(推測しない)。
       const latestVenue = recent[0] ? pad(recent[0].venue_code) : null;
@@ -231,6 +273,12 @@ export default async function (req: Request): Promise<Response> {
       const summary = summarize(stat?.counters);
       const officialName = profile?.racer_name || profile?.player_name || null;
       const statName = stat?.racer_name || null;
+      // プロフィールの時点を、数値の出所と混ぜずに説明する。
+      const profileNote = !profile ? null
+        : basis?.kind === 'OFFICIAL_CURRENT' ? '公式の現行プロフィールとして取り込まれた値です。'
+        : basis?.kind !== 'TERM' ? 'このプロフィールの対象期を特定できません。取込日時は新しさの根拠にしないため、現在の値としては扱いません。'
+        : basis.term_key === term?.term_key ? '保存済みの最新期と同じ期の値です。公式の現行値との照合は未実施です。'
+        : `このプロフィールは${basis.term_key}時点の値です。保存済みの最新期は${term?.term_key || '不明'}で、公式の現行プロフィールは未取得です。`;
       return Response.json({
         ok: true, mode, registration_number: reg, revision: RACER_LAB_REVISION, generated_at: new Date().toISOString(),
         identity: {
@@ -240,19 +288,30 @@ export default async function (req: Request): Promise<Response> {
           name_matched: !officialName || !statName ? null : officialName.replace(/[\s\u3000]/g, '') === statName.replace(/[\s\u3000]/g, ''),
         },
         profile: profile ? {
+          registration_number: reg,
           racer_name: officialName,
           player_class: profile.player_class || profile.grade_class || null,
           branch_name: profile.branch_name || null,
-          national_win_rate: Number.isFinite(Number(profile.national_win_rate)) ? Number(profile.national_win_rate) : null,
-          national_2rate: Number.isFinite(Number(profile.national_2rate)) ? Number(profile.national_2rate) : null,
-          national_3rate: Number.isFinite(Number(profile.national_3rate)) ? Number(profile.national_3rate) : null,
-          avg_st: Number.isFinite(Number(profile.avg_st)) ? Number(profile.avg_st) : null,
-          f_count: Number.isFinite(Number(profile.f_count)) ? Number(profile.f_count) : null,
-          l_count: Number.isFinite(Number(profile.l_count)) ? Number(profile.l_count) : null,
-          age: Number.isFinite(Number(profile.age)) ? Number(profile.age) : null,
-          weight: Number.isFinite(Number(profile.weight)) ? Number(profile.weight) : null,
+          national_win_rate: numOrNull(profile.national_win_rate),
+          national_2rate: numOrNull(profile.national_2rate),
+          national_3rate: numOrNull(profile.national_3rate),
+          avg_st: numOrNull(profile.avg_st),
+          f_count: numOrNull(profile.f_count),
+          l_count: numOrNull(profile.l_count),
+          age: numOrNull(profile.age),
+          weight: numOrNull(profile.weight),
           fetched_at: profile.updated_at || null,
-          period_from: null, period_to: null,
+          // 数値の時点。取込日時(fetched_at)とは別項目として返す。
+          basis: basis?.kind || 'UNKNOWN',
+          basis_source: basis?.matched_by || null,
+          term_key: basis?.term_key || null,
+          period_from: basis?.period_from || null,
+          period_to: basis?.period_to || null,
+          observed_at: basis?.observed_at || null,
+          matches_latest_term: !!(basis?.term_key && term?.term_key && basis.term_key === term.term_key),
+          conflict: picked?.conflict === true,
+          candidate_count: picked?.candidate_count ?? null,
+          note: profileNote,
           source: 'RacerProfile(既存プロフィール)',
         } : null,
         term: term ? {
@@ -267,6 +326,9 @@ export default async function (req: Request): Promise<Response> {
           fukusho_rate: Number.isFinite(Number(term.fukusho_rate)) ? Number(term.fukusho_rate) : null,
           avg_st: Number.isFinite(Number(term.avg_st)) ? Number(term.avg_st) : null,
           source: `期別成績取込(${term.source_file || '既存取込'})`,
+          // 保存済みの最新期ではあるが、公式サイトの現行値との照合は行っていない。
+          verified_against_official: false,
+          note: '取り込み済みの最新期です。公式サイトの現行値との照合は未実施です。',
         } : null,
         stat: stat ? {
           data_status: stat.data_status || 'NO_SAMPLE',
@@ -276,18 +338,29 @@ export default async function (req: Request): Promise<Response> {
           revision: stat.revision || null,
           source: stat.source || null,
           ...summary,
+          // 実測は集計済み期間の確定走だけ。全履歴ではないことを母数と一緒に示す。
+          scope: {
+            runs: summary.overall.runs,
+            days: numOrNull(stat.source?.days),
+            period_from: stat.period_from || null,
+            period_to: stat.period_to || null,
+            coverage: 'PARTIAL',
+            note: '集計済み期間の確定走だけを数えた部分集計です（全履歴ではありません）。',
+          },
+          recent_duplicates_removed: history.removed,
         } : null,
         recent: {
           ...recentWindows(recent),
           rows: recent.slice(0, 30).map((row: any) => ({
             race_date: row.race_date, venue_code: pad(row.venue_code),
             venue_name: VENUE_NAME[pad(row.venue_code)] || null,
-            race_number: Number(row.race_number) || null, boat_number: Number(row.boat_number) || null,
-            course: Number.isFinite(Number(row.course)) ? Number(row.course) : null,
-            finish: Number.isFinite(Number(row.finish_order)) ? Number(row.finish_order) : null,
-            st: Number.isFinite(Number(row.st)) ? Number(row.st) : null,
+            race_number: numOrNull(row.race_number), boat_number: numOrNull(row.boat_number),
+            course: numOrNull(row.course),
+            finish: numOrNull(row.finish_order),
+            st: numOrNull(row.st),
             winning_method: row.winning_method || null,
-            excluded: row.is_absent === true ? 'ABSENT' : row.is_disqualified === true ? 'DISQUALIFIED' : null,
+            excluded: row.is_absent === true ? 'ABSENT' : row.is_disqualified === true ? 'DISQUALIFIED'
+              : row.finish_status && /返還|REFUND/i.test(String(row.finish_status)) ? 'REFUND' : null,
           })),
         },
         meet: meet ? { ...meet, condition: meetCondition } : null,

@@ -1,4 +1,5 @@
 import { createClientFromRequest } from 'npm:@base44/sdk@0.8.44';
+import { termOrderOf, profileWriteDecision } from '../../shared/racerProfileSelect.js';
 
 // === ページネーション取得 ===
 async function all(entity, sort = '-updated_date', max = 50000) {
@@ -172,11 +173,29 @@ export default async function(req: Request) {
       const reg = String(rec.registration_number || '').trim();
       if (!reg) continue;
       const prev = latestInBatch.get(reg);
-      if (!prev || String(rec.term_key || '') > String(prev.term_key || '')) latestInBatch.set(reg, rec);
+      if (!prev || termOrderOf(rec.term_key) > termOrderOf(prev.term_key)) latestInBatch.set(reg, rec);
     }
     const profileCreates:any[] = [];
     const profileUpdates:any[] = [];
+    const profileSkipped:any[] = [];
     for (const [reg, latest] of latestInBatch) {
+      const old = profileByReg.get(reg);
+      // 期の記録がない既存プロフィールだけ、保存済みの最新期を下限として確認する。
+      let latestSavedTermKey:any = null;
+      if (old && !old.term_key) {
+        const saved = await sr.RacerTermStats.filter({ registration_number: reg }, '-term_start_date', 8).catch(() => []);
+        latestSavedTermKey = saved.reduce((best:any, row:any) => (termOrderOf(row.term_key) > termOrderOf(best) ? row.term_key : best), null);
+      }
+      // 過去期の取込で最新プロフィールを古くしない。期が読めない取込は根拠にできないので書かない。
+      const decision = profileWriteDecision({
+        incomingTermKey: latest.term_key,
+        storedTermKey: old?.term_key || null,
+        latestSavedTermKey,
+      });
+      if (!decision.write) {
+        profileSkipped.push({ registration_number: reg, term_key: latest.term_key || null, reason: decision.reason });
+        continue;
+      }
       const doc:any = {
         registration_number: reg,
         racer_name: latest.racer_name || '',
@@ -191,9 +210,15 @@ export default async function(req: Request) {
         avg_st: latest.avg_st,
         f_count: latest.f_count,
         l_count: latest.l_count,
+        // 数値の根拠になった期を残す(次回以降の取込で古い期に戻さないため)。
+        term_key: latest.term_key,
+        term_start_date: latest.term_start_date || null,
+        term_end_date: latest.term_end_date || null,
+        profile_basis: 'TERM',
+        observed_at: now,
+        source_file: fileName,
         updated_at: now,
       };
-      const old = profileByReg.get(reg);
       if (old) profileUpdates.push({ id: old.id, ...doc });
       else profileCreates.push(doc);
     }
@@ -242,6 +267,7 @@ export default async function(req: Request) {
         term_keys: termKeys,
         last_offset: totalProcessed,
         batch_errors: errorDetails.slice(0, 50),
+        profile_skipped: profileSkipped.length,
       },
     });
 
@@ -254,6 +280,9 @@ export default async function(req: Request) {
       updated: updatedCount,
       errors: errorDetails.length,
       error_details: errorDetails.slice(0, 20),
+      // 古い期の取込で最新プロフィールを上書きしなかった件数(理由つき)。
+      profile_skipped: profileSkipped.length,
+      profile_skip_details: profileSkipped.slice(0, 20),
       total: processedRecords.length,
       log_id: finalLogId,
       next_offset: isComplete ? null : totalProcessed,

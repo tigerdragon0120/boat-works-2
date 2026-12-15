@@ -1,6 +1,7 @@
 {
   "name": "RacerProfile",
   "type": "object",
+  "description": "\u9078\u624b\u30d7\u30ed\u30d5\u30a3\u30fc\u30eb\u3002\u6570\u5024\u306e\u65b0\u3057\u3055\u306f\u53d6\u8fbc\u65e5\u6642(updated_at)\u3067\u306f\u306a\u304f\u3001\u3069\u306e\u671f\u306e\u5024\u304b(term_key/\u671f\u9593)\u3067\u5224\u5b9a\u3059\u308b\u3002\u671f\u304c\u4e0d\u660e\u306a\u884c\u306f\u73fe\u5728\u5024\u3068\u3057\u3066\u6271\u308f\u306a\u3044\u3002",
   "properties": {
     "registration_number": {
       "type": "string",
@@ -65,6 +66,43 @@
     },
     "l_count": {
       "type": "number"
+    },
+    "term_key": {
+      "type": "string",
+      "description": "\u3053\u306e\u30d7\u30ed\u30d5\u30a3\u30fc\u30eb\u306e\u6570\u5024\u304c\u5bfe\u5fdc\u3059\u308b\u671f(\u4f8b 2026_SECOND)\u3002\u671f\u304c\u4e0d\u660e\u306a\u3089\u672a\u8a2d\u5b9a\u306e\u307e\u307e\u306b\u3059\u308b"
+    },
+    "term_start_date": {
+      "type": "string",
+      "format": "date",
+      "description": "\u5bfe\u8c61\u671f\u306e\u7b97\u51fa\u671f\u9593\u958b\u59cb\u65e5"
+    },
+    "term_end_date": {
+      "type": "string",
+      "format": "date",
+      "description": "\u5bfe\u8c61\u671f\u306e\u7b97\u51fa\u671f\u9593\u7d42\u4e86\u65e5"
+    },
+    "profile_basis": {
+      "type": "string",
+      "enum": [
+        "TERM",
+        "OFFICIAL_CURRENT",
+        "UPLOADED_NO_PERIOD"
+      ],
+      "enumColors": [
+        "green",
+        "blue",
+        "gray"
+      ],
+      "description": "TERM=\u671f\u5225\u6210\u7e3e\u306b\u57fa\u3065\u304f\u5024 / OFFICIAL_CURRENT=\u516c\u5f0f\u306e\u73fe\u884c\u30d7\u30ed\u30d5\u30a3\u30fc\u30eb / UPLOADED_NO_PERIOD=\u671f\u304c\u78ba\u8a8d\u3067\u304d\u306a\u3044\u53d6\u8fbc"
+    },
+    "observed_at": {
+      "type": "string",
+      "format": "date-time",
+      "description": "\u3053\u306e\u5024\u304c\u3044\u3064\u306e\u6642\u70b9\u306e\u3082\u306e\u304b\u3002\u53d6\u8fbc\u65e5\u6642(updated_at)\u3068\u306f\u5225\u9805\u76ee"
+    },
+    "source_file": {
+      "type": "string",
+      "description": "\u53d6\u8fbc\u5143\u30d5\u30a1\u30a4\u30eb\u540d"
     },
     "stats_6m": {
       "type": "object",
