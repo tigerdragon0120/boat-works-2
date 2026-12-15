@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {selectRacerDisplay, displayProfileOf, officialTermCandidate, profileCandidate, birthDateOf} from '../base44/shared/racerDisplayProfile.js';
+import {selectRacerDisplay, displayProfileOf, officialTermCandidate, profileCandidate, birthDateOf, activationDates, matchSnapshotRegs} from '../base44/shared/racerDisplayProfile.js';
 import {termOrderOf} from '../base44/shared/racerProfileSelect.js';
 import {loadLatestRacerDataset, racerDataHash} from '../base44/shared/latestRacerStore.js';
 
@@ -60,7 +60,13 @@ test('4166は最新の公式期別スナップショット(A1/7.55/複勝率55.9
   assert.equal(profile.term_key, '2027_FIRST');
   assert.equal(profile.period_from, '2026-05-01');
   assert.equal(profile.period_to, '2026-10-31');
-  assert.equal(profile.applied_at, '2026-11-23T21:21:17.266Z');
+  // 取込・有効化日時はアプリ側の日時であり、公式の級別適用開始日ではない
+  assert.equal(profile.app_activated_at, '2026-11-23T21:21:17.266Z');
+  assert.deepEqual(profile.app_activated_dates, { utc: '2026-11-23', jst: '2026-11-24', same_day: false });
+  assert.equal(profile.official_applied_at, null);
+  assert.equal(profile.official_applied_known, false);
+  assert.match(profile.note, /アプリへの取込・有効化は2026-11-24（JST）／2026-11-23（UTC）/);
+  assert.match(profile.note, /公式の級別適用開始日は未確認/);
   // 期別の級別を現行級別と断定しない
   assert.equal(profile.class_scope, 'LATEST_TERM');
   assert.equal(profile.period_relation, 'OBSERVED_PAST');
@@ -188,4 +194,52 @@ test('取得済みスナップショットはキャッシュを再利用し、�
   const second = await loadLatestRacerDataset(entities);
   assert.equal(second.records.length, 2);
   assert.equal(counts.RacerStatsPage, pageReads);
+});
+
+test('公式スナップショットにしか行が無い選手も検索候補に入る(空白を除いた氏名の部分一致)', () => {
+  const records = [
+    { registration_number: '4166', racer_name: '吉　田　　拡　郎' },
+    { registration_number: '5100', racer_name: '新　井　　太　郎' },
+  ];
+  // 登録番号は完全一致
+  assert.deepEqual(matchSnapshotRegs(records, '5100'), ['5100']);
+  // 氏名は空白を除いた部分一致(全角スペース入りの保存名でも当たる)
+  assert.deepEqual(matchSnapshotRegs(records, '新井太郎'), ['5100']);
+  assert.deepEqual(matchSnapshotRegs(records, '新井'), ['5100']);
+  assert.deepEqual(matchSnapshotRegs(records, '416'), []);
+  assert.deepEqual(matchSnapshotRegs(records, '存在しない'), []);
+  assert.deepEqual(matchSnapshotRegs(records, '   '), []);
+});
+
+test('取込・有効化日時はJSTとUTCを区別し、公式適用開始日は未確認として返す', () => {
+  assert.deepEqual(activationDates('2026-11-23T21:21:17.266000Z'), { utc: '2026-11-23', jst: '2026-11-24', same_day: false });
+  assert.deepEqual(activationDates('2026-11-23T05:00:00Z'), { utc: '2026-11-23', jst: '2026-11-23', same_day: true });
+  assert.equal(activationDates(null), null);
+  const profile = displayProfileOf(selectRacerDisplay({
+    official: OFFICIAL_4166, officialMeta: META, dataset: { available: true }, today: TODAY,
+  }), '4166');
+  assert.equal(profile.official_applied_at, null);
+  assert.match(profile.note, /公式の級別適用開始日は未確認/);
+  // 期別の「適用日」として activated_at を出さない
+  assert.equal('applied_at' in profile, false);
+});
+
+test('同じ日の出走表で級別が食い違うときは現行級別を未確認として返す', () => {
+  const selection = selectRacerDisplay({
+    official: OFFICIAL_4166, officialMeta: META, dataset: { available: true }, today: TODAY,
+    currentClass: { value: null, conflict: true, basis: '公式出走表 24場12R', date: TODAY, is_today: true },
+  });
+  assert.equal(selection.current_class, null);
+  assert.equal(selection.current_class_conflict, true);
+  assert.equal(selection.class_scope, 'LATEST_TERM');
+  assert.match(selection.note, /同じ日の公式出走表で値が一致しないため未確認/);
+});
+
+test('直近の出走表は当日と区別して注記する', () => {
+  const selection = selectRacerDisplay({
+    official: OFFICIAL_4166, officialMeta: META, dataset: { available: true }, today: TODAY,
+    currentClass: { value: 'A1', basis: '公式出走表 24場12R', date: '2026-12-14', is_today: false },
+  });
+  assert.equal(selection.current_class.is_today, false);
+  assert.match(selection.note, /2026-12-14・当日ではありません/);
 });

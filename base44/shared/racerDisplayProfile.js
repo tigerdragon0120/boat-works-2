@@ -1,6 +1,6 @@
 // 選手研究室の「表示用プロフィール」を選ぶ純粋関数。
 // 守る規則(全選手共通):
-//  - 出典と適用日が確認できる現行公式プロフィールを最優先
+//  - 出典と観測日が確認できる現行公式プロフィールを最優先
 //  - 次に公式の最新期別スナップショット(RacerStatsPage) → 保存済み期別成績(RacerTermStats)
 //    → 対象期を特定できた旧プロフィール。期の記録が無い旧プロフィールは現在値として扱わない
 //  - 期別の級別を「現在の級別」と断定しない。現行の根拠(当日・直近の公式出走表)があるときだけ
@@ -16,6 +16,33 @@ const numOrNull = (value) => {
   const parsed = Number(value);
   return Number.isFinite(parsed) ? parsed : null;
 };
+
+// アプリへの取込・有効化日時は「公式の級別適用開始日」ではない。
+// JSTとUTCで日付が変わるため、両方を返して画面で区別できるようにする。
+export function activationDates(value) {
+  if (!value) return null;
+  const iso = String(value).trim().replace(' ', 'T').replace(/(\.\d{3})\d+/, '$1');
+  const zoned = /[zZ]|[+-]\d{2}:?\d{2}$/.test(iso) ? iso : `${iso}Z`;
+  const ms = Date.parse(zoned);
+  if (!Number.isFinite(ms)) return null;
+  const utc = new Date(ms).toISOString().slice(0, 10);
+  const jst = new Date(ms + 9 * 3600 * 1000).toISOString().slice(0, 10);
+  return { utc, jst, same_day: utc === jst };
+}
+
+/** 取得済みスナップショットから検索一致の登録番号を返す。新しい取得は行わない。 */
+export function matchSnapshotRegs(records, query) {
+  const q = String(query ?? '').trim();
+  if (!q) return [];
+  const compact = (value) => String(value ?? '').replace(/[\s\u3000]/g, '');
+  const isNumber = /^\d{3,5}$/.test(q);
+  const needle = compact(q);
+  return (records || []).filter((record) => {
+    const reg = String(record?.registration_number ?? '');
+    if (!reg) return false;
+    return isNumber ? reg === q : needle.length > 0 && compact(record?.racer_name).includes(needle);
+  }).map((record) => String(record.registration_number));
+}
 
 // 同じ期の候補が複数あるときの採用順(小さいほど優先)。
 const SOURCE_RANK = { OFFICIAL_CURRENT: 0, OFFICIAL_TERM: 1, SAVED_TERM: 2, PROFILE_TERM: 3, PROFILE_UNKNOWN: 4 };
@@ -49,7 +76,10 @@ export function officialTermCandidate(record, meta = null) {
     term_order: termOrderOf(termKey),
     period_from: record.term_start_date || meta?.term_start_date || null,
     period_to: record.term_end_date || meta?.term_end_date || null,
-    applied_at: meta?.activated_at || null,
+    // アプリへの取込・有効化日時。公式の級別適用開始日ではない(未確認)。
+    app_activated_at: meta?.activated_at || null,
+    observed_at: null,
+    applied_at: null,
     source: `公式選手成績（${meta?.source_file || record.source_file || '出典不明'}）`,
     verified: true,
     metric_source: 'official_dataset',
@@ -89,6 +119,8 @@ export function savedTermCandidate(term) {
     term_order: termOrderOf(termKey),
     period_from: term.term_start_date || null,
     period_to: term.term_end_date || null,
+    app_activated_at: null,
+    observed_at: null,
     applied_at: null,
     source: `期別成績取込（${term.source_file || '既存取込'}）`,
     verified: false,
@@ -126,7 +158,9 @@ export function profileCandidate(pick) {
     term_order: basis?.kind === 'TERM' ? basis.order : -1,
     period_from: basis?.period_from || null,
     period_to: basis?.period_to || null,
-    applied_at: basis?.observed_at || null,
+    app_activated_at: null,
+    observed_at: basis?.observed_at || null,
+    applied_at: null,
     source: 'RacerProfile(既存プロフィール)',
     verified: false,
     metric_source: 'legacy_profile',
@@ -167,7 +201,7 @@ const sameTermConflict = (chosen, candidates) => {
 export function selectRacerDisplay({ official = null, officialMeta = null, savedTerm = null, profilePick = null, currentClass = null, dataset = {}, today = null } = {}) {
   const candidates = [officialTermCandidate(official, officialMeta), savedTermCandidate(savedTerm), profileCandidate(profilePick)].filter(Boolean);
   const currentProfiles = candidates.filter((c) => c.kind === 'OFFICIAL_CURRENT')
-    .sort((a, b) => String(b.applied_at || '').localeCompare(String(a.applied_at || '')));
+    .sort((a, b) => String(b.observed_at || '').localeCompare(String(a.observed_at || '')));
   const dated = candidates.filter((c) => c.kind !== 'OFFICIAL_CURRENT' && c.term_order >= 0)
     .sort((a, b) => b.term_order - a.term_order || SOURCE_RANK[a.kind] - SOURCE_RANK[b.kind]);
   const unknown = candidates.filter((c) => c.kind === 'PROFILE_UNKNOWN');
@@ -178,7 +212,11 @@ export function selectRacerDisplay({ official = null, officialMeta = null, saved
     term_key: chosen.term_key,
     period_from: chosen.period_from,
     period_to: chosen.period_to,
-    applied_at: chosen.applied_at || null,
+    // アプリ取込・有効化日時(公式の適用開始日ではない)
+    app_activated_at: chosen.app_activated_at || null,
+    activation: activationDates(chosen.app_activated_at),
+    observed_at: chosen.observed_at || null,
+    official_applied_at: null,
     source: chosen.source,
     kind: chosen.kind,
     verified: chosen.verified === true,
@@ -187,6 +225,7 @@ export function selectRacerDisplay({ official = null, officialMeta = null, saved
     value: currentClass.value,
     basis: currentClass.basis || null,
     date: currentClass.date || null,
+    is_today: currentClass.is_today === true,
   } : null;
   const classConflict = !!(latestTermClass?.value && currentView?.value && latestTermClass.value !== currentView.value);
   const classScope = currentView ? 'CURRENT' : latestTermClass ? 'LATEST_TERM' : 'UNKNOWN';
@@ -200,18 +239,25 @@ export function selectRacerDisplay({ official = null, officialMeta = null, saved
   const available = dataset?.available === true;
   const notes = [];
   if (chosen?.kind === 'OFFICIAL_CURRENT') {
-    notes.push(`公式の現行プロフィール（出典と適用日が確認できる値）を表示しています${chosen.applied_at ? `（適用 ${String(chosen.applied_at).slice(0, 10)}）` : ''}。`);
+    notes.push(`公式の現行プロフィールを表示しています${chosen.observed_at ? `（観測 ${String(chosen.observed_at).slice(0, 10)}）` : ''}。`);
   }
   if (latestTermClass) {
     const observed = latestTermClass.period_from || latestTermClass.period_to
       ? `観測期間 ${latestTermClass.period_from || '不明'}〜${latestTermClass.period_to || '不明'}` : '観測期間 不明';
-    const applied = latestTermClass.applied_at ? `、適用 ${String(latestTermClass.applied_at).slice(0, 10)}` : '';
-    notes.push(`${latestTermClass.term_key}の期別値です（${observed}${applied}）。期別の級別であり、現在の級別とは断定できません。`);
+    notes.push(`${latestTermClass.term_key}の期別値です（${observed}）。期別の級別であり、現在の級別とは断定できません。`);
+    const activation = latestTermClass.activation;
+    notes.push(activation
+      ? `アプリへの取込・有効化は${activation.jst}（JST）／${activation.utc}（UTC）です。公式の級別適用開始日は未確認です。`
+      : '公式の級別適用開始日は未確認です。');
     if (periodRelation === 'OBSERVED_PAST') notes.push('観測期間は終了しています。');
     if (periodRelation === 'FUTURE') notes.push('観測期間はまだ始まっていません。');
   }
   if (currentView) {
-    notes.push(`現行の級別は${currentView.value}です（${currentView.basis || '出典不明'}${currentView.date ? ` ${currentView.date}` : ''}）。`);
+    const day = currentView.date ? ` ${currentView.date}${currentView.is_today ? '・当日' : '・当日ではありません'}` : '';
+    notes.push(`現行の級別は${currentView.value}です（${currentView.basis || '出典不明'}${day}）。`);
+  }
+  if (currentClass?.conflict) {
+    notes.push(`現行の級別は同じ日の公式出走表で値が一致しないため未確認です（${currentClass.basis || '出典不明'}${currentClass.date ? ` ${currentClass.date}` : ''}）。`);
   }
   if (classConflict) {
     notes.push('現行級別と最新期別の級別が異なります。どちらも書き換えず、別項目として表示しています。');
@@ -241,6 +287,7 @@ export function selectRacerDisplay({ official = null, officialMeta = null, saved
     class_scope: classScope,
     latest_term_class: latestTermClass,
     current_class: currentView,
+    current_class_conflict: currentClass?.conflict === true,
     class_conflict: classConflict,
     conflict: sameTermConflict(chosen, candidates),
     period_relation: periodRelation,
@@ -277,13 +324,19 @@ export function displayProfileOf(selection, registrationNumber) {
     metric_source: chosen.metric_source,
     source: chosen.source,
     verified: chosen.verified === true,
-    applied_at: chosen.applied_at || null,
+    // アプリ取込・有効化日時。公式の級別適用開始日は未確認のため推定値は返さない。
+    app_activated_at: chosen.app_activated_at || null,
+    app_activated_dates: activationDates(chosen.app_activated_at),
+    observed_at: chosen.observed_at || null,
+    official_applied_at: null,
+    official_applied_known: false,
     term_key: chosen.term_key || null,
     period_from: chosen.period_from || null,
     period_to: chosen.period_to || null,
     class_scope: selection.class_scope,
     latest_term_class: selection.latest_term_class,
     current_class: selection.current_class,
+    current_class_conflict: selection.current_class_conflict,
     class_conflict: selection.class_conflict,
     conflict: selection.conflict,
     period_relation: selection.period_relation,

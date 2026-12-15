@@ -6,7 +6,7 @@ import {VENUE_NAME} from '../../shared/venueLab.js';
 import {summarize, recentWindows, meetSummary, buildFindings, RACER_LAB_REVISION, toNumber, dedupeHistory} from '../../shared/racerLab.js';
 import {selectProfile, termOrderOf} from '../../shared/racerProfileSelect.js';
 import {loadLatestRacerDataset} from '../../shared/latestRacerStore.js';
-import {selectRacerDisplay, displayProfileOf} from '../../shared/racerDisplayProfile.js';
+import {selectRacerDisplay, displayProfileOf, matchSnapshotRegs} from '../../shared/racerDisplayProfile.js';
 
 const HEADERS = {'Cache-Control': 'public, max-age=60'};
 const RACE_FIELDS = ['id', 'race_key', 'race_date', 'venue_code', 'venue_name', 'race_number', 'deadline', 'status', 'series_name'];
@@ -53,16 +53,26 @@ const loadOfficialSnapshot = async (sr: any, budget: number) => {
   }
 };
 // 現行の級別は当日・直近の公式出走表だけを根拠にする(期別の級別とは別項目で扱う)。
+// 古い出走表を「今日確認済み」と断定せず、日付と当日かどうかを返す。
+// 同じ日の出走表で級別が食い違う場合は、どちらも採らず未確認として返す。
 const pickCurrentClass = (rows: any[], today: string) => {
   const usable = (rows || [])
     .filter((row) => (row.player_class || row.grade_class) && row.race_date && String(row.race_date) <= today)
-    .sort((a, b) => String(b.race_date).localeCompare(String(a.race_date)));
-  const row = usable[0];
-  return row ? {
-    value: row.player_class || row.grade_class,
-    basis: `公式出走表 ${pad(row.venue_code)}場${Number(row.race_number) || ''}R`,
-    date: String(row.race_date),
-  } : null;
+    .map((row) => ({
+      value: String(row.player_class || row.grade_class),
+      date: String(row.race_date),
+      venue_code: row.venue_code,
+      race_number: row.race_number,
+    }));
+  if (!usable.length) return null;
+  const latestDate = usable.map((row) => row.date).sort().at(-1);
+  const sameDay = usable.filter((row) => row.date === latestDate);
+  const values = [...new Set(sameDay.map((row) => row.value))];
+  const basis = `公式出走表 ${pad(sameDay[0].venue_code)}場${Number(sameDay[0].race_number) || ''}R`;
+  const isToday = latestDate === today;
+  return values.length > 1
+    ? {value: null, conflict: true, basis, date: latestDate, is_today: isToday}
+    : {value: values[0], conflict: false, basis, date: latestDate, is_today: isToday};
 };
 
 export default async function (req: Request): Promise<Response> {
@@ -95,10 +105,6 @@ export default async function (req: Request): Promise<Response> {
             return [];
           }
         };
-        const matched = isNumber
-          ? await readV8Rows(sr.RacerProfile, profileQuery, {budget, maxPages: 2, sort: '-updated_date', fields: PROFILE_FIELDS}).catch(() => [])
-          : await readOnePage(sr.RacerProfile, profileQuery, {limit: 200, sort: '-updated_date', fields: PROFILE_FIELDS});
-        const regs = [...new Set(matched.map((row: any) => String(row.registration_number || '')).filter(Boolean))].slice(0, 20);
         // 一覧も詳細と同じ候補集合(同一登録番号の全行)と、同じ採用規則を使う。
         // 取得済みの公式スナップショットを一度だけ読み、一覧の表示元の第一候補にする。
         const snapshot = await loadOfficialSnapshot(sr, budget);
@@ -107,10 +113,19 @@ export default async function (req: Request): Promise<Response> {
           const reg = String(record.registration_number || '');
           if (reg) officialByReg.set(reg, record);
         }
+        // 旧プロフィールが無く、公式スナップショットにしか行が無い選手も検索できるようにする
+        // (スナップショットは既に読み込み済みの行だけを使い、新しい取得は行わない)。
+        const snapshotRegs = matchSnapshotRegs(snapshot.records, query);
+        const matched = isNumber
+          ? await readV8Rows(sr.RacerProfile, profileQuery, {budget, maxPages: 2, sort: '-updated_date', fields: PROFILE_FIELDS}).catch(() => [])
+          : await readOnePage(sr.RacerProfile, profileQuery, {limit: 200, sort: '-updated_date', fields: PROFILE_FIELDS});
+        // 候補は登録番号で統合し、重複を除いたうえで読み取り件数に上限を置く。
+        const profileRegs = matched.map((row: any) => String(row.registration_number || '')).filter(Boolean);
+        const regs = [...new Set([...snapshotRegs, ...profileRegs])].slice(0, 40);
         const [profiles, terms, stats] = await Promise.all([
-          isNumber
-            ? matched
-            : readOnePage(sr.RacerProfile, {registration_number: {$in: regs}}, {limit: 500, sort: '-updated_date', fields: PROFILE_FIELDS}),
+          regs.length
+            ? readOnePage(sr.RacerProfile, {registration_number: {$in: regs}}, {limit: 500, sort: '-updated_date', fields: PROFILE_FIELDS})
+            : [],
           regs.length
             ? readOnePage(sr.RacerTermStats, {registration_number: {$in: regs}}, {limit: 500, sort: '-term_start_date', fields: TERM_BASIS_FIELDS})
             : [],
@@ -134,7 +149,8 @@ export default async function (req: Request): Promise<Response> {
           termsByReg.set(reg, list);
         }
         const results: any[] = [];
-        for (const [reg, list] of byReg) {
+        for (const reg of regs) {
+          const list = byReg.get(reg) || [];
           const picked = selectProfile(list, termsByReg.get(reg) || []);
           const selection = selectRacerDisplay({
             official: officialByReg.get(reg) || null,
@@ -305,17 +321,18 @@ export default async function (req: Request): Promise<Response> {
       const reg = String(body?.registration_number || '').trim();
       if (!/^\d{3,5}$/.test(reg)) return Response.json({ok: false, error: 'INVALID_REGISTRATION_NUMBER'}, {status: 400});
 
-      const [profiles, terms, statRows, historyRows, snapshot, entryClassRows] = await Promise.all([
+      const [profiles, terms, statRows, historyRows, snapshot] = await Promise.all([
         readV8Rows(sr.RacerProfile, {registration_number: reg}, {budget, maxPages: 1, fields: PROFILE_FIELDS}).catch(() => []),
         readV8Rows(sr.RacerTermStats, {registration_number: reg}, {budget, maxPages: 1, sort: '-term_start_date', fields: TERM_FIELDS}).catch(() => []),
         readV8Rows(sr.RacerLabStat, {registration_number: reg}, {budget, maxPages: 1}).catch(() => []),
         readV8Rows(sr.RacerRaceHistory, {registration_number: reg}, {budget, maxPages: 1, sort: '-race_date', fields: HIST_FIELDS}).catch(() => []),
         // 取得済みの公式スナップショットを再利用する(新しい取得は行わない)。
         loadOfficialSnapshot(sr, budget),
-        // 現行の級別の根拠になる当日・直近の公式出走表だけを読む。
-        readV8Rows(sr.RaceEntry, {registration_number: reg}, {budget, maxPages: 1, sort: '-race_date',
-          fields: ['race_date', 'venue_code', 'race_number', 'player_class', 'grade_class']}).catch(() => []),
       ]);
+      // 現行の級別の根拠は出走表1ページだけ。並列読取の取り合いで欠けないよう、単独で読む。
+      const entryClassRows = await readV8Rows(sr.RaceEntry, {registration_number: reg},
+        {budget: Date.now() + 10000, maxPages: 1, sort: '-race_date',
+          fields: ['race_date', 'venue_code', 'race_number', 'player_class', 'grade_class']}).catch(() => []);
       // 旧プロフィールは取込日時ではなく「どの期の値か」で選ぶ。期が分からない行は現在値として扱わない。
       const picked = selectProfile(profiles, terms);
       const legacy: any = picked?.profile || null;

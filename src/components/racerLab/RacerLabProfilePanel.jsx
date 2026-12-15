@@ -63,8 +63,11 @@ export default function RacerLabProfilePanel({ profile, term, legacy }) {
               <div className="text-[15px] font-black text-slate-900">{latest?.value || "—"}</div>
               <div className="mt-0.5 text-[10px] leading-relaxed text-slate-500">
                 {latest
-                  ? `${latest.term_key || "期不明"}・観測 ${dateText(latest.period_from)}〜${dateText(latest.period_to)}${latest.applied_at ? `・適用 ${dateText(latest.applied_at)}` : ""}${profile.prev_class ? `／前期 ${profile.prev_class}` : ""}`
+                  ? `${latest.term_key || "期不明"}・観測 ${dateText(latest.period_from)}〜${dateText(latest.period_to)}${latest.activation ? `・アプリ取込・有効化 ${latest.activation.jst}（JST）／${latest.activation.utc}（UTC）` : ""}${profile.prev_class ? `／前期 ${profile.prev_class}` : ""}`
                   : "期別の級別を確認できません"}
+              </div>
+              <div className="mt-0.5 text-[10px] leading-relaxed text-slate-500">
+                公式の級別適用開始日は未確認です（推定しません）。
               </div>
             </div>
             <div className="rounded-xl border border-slate-200 px-3 py-2">
@@ -72,8 +75,10 @@ export default function RacerLabProfilePanel({ profile, term, legacy }) {
               <div className="text-[15px] font-black text-slate-900">{current?.value || "未確認"}</div>
               <div className="mt-0.5 text-[10px] leading-relaxed text-slate-500">
                 {current
-                  ? `${current.basis || ""}${current.date ? ` ${dateText(current.date)}` : ""}`
-                  : "当日・直近の公式出走表で確認できる級別がありません。期別の級別を現在の級別として断定はしません。"}
+                  ? `${current.basis || ""}${current.date ? ` ${dateText(current.date)}${current.is_today ? "（当日）" : "（直近・当日ではありません）"}` : ""}`
+                  : profile.current_class_conflict
+                    ? "同じ日の公式出走表で級別が一致しないため未確認です。期別の級別を現在の級別として断定はしません。"
+                    : "当日・直近の公式出走表で確認できる級別がありません。期別の級別を現在の級別として断定はしません。"}
               </div>
             </div>
           </div>
@@ -97,7 +102,12 @@ export default function RacerLabProfilePanel({ profile, term, legacy }) {
             <div className="mt-0.5">{profile.note}</div>
             <div className="mt-1 text-slate-500">
               対象期 {profile.term_key || "特定できません"}・観測 {dateText(profile.period_from)}〜{dateText(profile.period_to)}
-              {profile.applied_at ? `・適用 ${dateText(profile.applied_at)}` : ""}
+            </div>
+            <div className="mt-1 text-slate-500">
+              {profile.app_activated_dates
+                ? `アプリへの取込・有効化 ${profile.app_activated_dates.jst}（JST）／${profile.app_activated_dates.utc}（UTC）`
+                : "アプリへの取込・有効化日は未取得"}
+              ・公式の級別適用開始日は未確認（推定しません）
             </div>
             <div className="mt-1 text-slate-500">
               勝率・複勝率・平均STは原表の表記のままです。複勝率を2連対率へは変換していません。
