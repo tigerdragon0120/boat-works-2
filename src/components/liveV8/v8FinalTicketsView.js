@@ -306,7 +306,8 @@ export function finalSelectionDecision(forecast, race, now = Date.now(), {blocke
   if (!view.available || forecast.exhibition_complete !== true || forecast.quality === 'PARTIAL') return state('WAIT', '展示・入力情報待ち', 'amber');
   if (effective === 'WAIT' && forecast.decision?.status === 'BUY') return state('STALE', '再確認待ち', 'amber', '保存したBUY判定の有効時刻・オッズ・買い目を再確認します。');
   const status = effective || forecast.decision?.status || view.plan.status;
-  if (status === 'BUY' && view.plan.revision==='V9_FINAL_SELECTION_1') return state('WATCH', 'V9検証・保留', 'amber');
+  if (status === 'BUY' && view.plan.revision==='V9_FINAL_SELECTION_1' && forecast.decision?.probability_calibrated !== true)
+    return state('WATCH', forecast.decision?.candidate==='BUY_CANDIDATE' ? 'BUY候補（校正の検証待ち）' : 'V9校正の検証待ち', 'amber');
   if (status === 'BUY') {
     const generated = time(forecast.generated_at), created = time(forecast.created_date), expires = time(view.plan.valid_until);
     const decisionExpires = time(forecast.decision?.valid_until), odds = finalSelectionOdds(forecast, race, now);

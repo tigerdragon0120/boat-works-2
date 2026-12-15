@@ -7,7 +7,7 @@ export default function V8DecisionSummary({forecast, savedBuy, view, decision, r
   const activeBuy=decision.key==='BUY', saved=finalSelectionView(savedBuy);
   const hasBuyHistory=!blocked && saved.available && saved.plan.status==='BUY' && savedBuy?.decision?.status==='BUY'
     && savedBuy?.stage==='FINAL' && savedBuy?.record_mode!=='REPLAY' && savedBuy?.race_id===race?.id && savedBuy?.race_key===race?.race_key;
-  const label=activeBuy?'BUY判定':({WATCH:'保留（WATCH）',SKIP:'見送り（SKIP）'})[decision.key] || decision.label;
+  const label=activeBuy?'BUY判定':decision.label;
   return <section aria-label="BUY判定の概要" className={`mb-4 rounded-xl border-2 p-4 ${activeBuy?'border-decision-buy bg-decision-buy/10':'border-border bg-card'}`}>
     <div className="flex flex-wrap items-start justify-between gap-3">
       <div role="status" aria-live="polite" aria-atomic="true" className="min-w-0 flex-1">

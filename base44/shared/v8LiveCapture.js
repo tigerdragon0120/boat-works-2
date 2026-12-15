@@ -5,6 +5,8 @@ import {utcMs} from './v7FeatureObservation.js';
 import {readMeetHistory,buildMeetForm} from './v8MeetForm.js';
 import {buildV9LiveForecast as buildRaceForecast,V9_FORECAST_REVISION as FORECAST_REVISION} from './v9LiveForecast.js';
 import {loadMeetConditionActivation,loadActiveMeetConditionDeltas} from './v9MeetConditionStore.js';
+import {loadV9BuyGate} from './v9BuyCalibrationStore.js';
+import {V9_MODEL_REVISION} from './v9AdaptiveEngine.js';
 import {loadLearningInputs} from './v8Calibration.js';
 import {TRIFECTA_PROBABILITY_REVISION} from './v8TrifectaProbability.js';
 import {jstDate,readV8Rows,groupBy,chronological,canonicalForecasts} from './v8Repository.js';
@@ -274,6 +276,10 @@ export async function runV8LiveCapture(client,options={}){
     // 節間コンディションは検証を通過して有効化された場合だけ参照する(未検証なら追加読取なし)。
     const meetActivation=await loadMeetConditionActivation(sr)
       .catch(()=>({enabled:false,weight:0,version:null}));
+    // V9のBUY判定は、日次で校正・独立検証した基準を1回だけ読む。
+    // 未検証(または読取失敗)のときは空のまま、BUYを出さず研究用候補として保存する。
+    const buyGate=await loadV9BuyGate(sr,{asOf:new Date().toISOString(),stage:'FINAL',modelRevision:V9_MODEL_REVISION})
+      .catch(()=>({record:null,check:{ok:false,reasons:['BUY_GATE_READ_FAILED']},status:'MISSING'}));
     for(const race of work){
       if(summary.created>=MAX_FORECASTS_PER_RUN){summary.partial=true;pendingQueue('BATCH_LIMIT');break;}
       if(expired()){stopForBudget();break;}
@@ -469,6 +475,7 @@ export async function runV8LiveCapture(client,options={}){
             ?await loadActiveMeetConditionDeltas(sr,{raceDate:fresh.race_date,venueCode:fresh.venue_code,asOf:generatedAt})
             :null,
           originalExhibition:stage==='FINAL'?fresh.original_exhibition:null,venueProfile,venueSujiProfile,venueWeatherProfile,
+          buyGate:buyGate.record,
           placementProfile:learning.placementProfile,calibration:learning.calibration,calibrationCheck:learning.calibrationCheck,shadowCandidate:learning.shadowCandidate});
         if(!output.ok){hold(output.reason||'BUILD_HELD');continue;}
         if(stage==='FINAL'&&output.record.exhibition_complete===true){

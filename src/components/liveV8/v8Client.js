@@ -62,13 +62,16 @@ export function displayDecision(forecast, now=Date.now(), race=null) {
     const oddsAt=timeMs(forecast.decision?.odds_captured_at);
     const validity=timeMs(forecast.decision?.valid_until);
     if (deadline==null || validity==null || oddsAt==null || oddsAt>now || now-oddsAt>=300000 || now>=deadline-60000 || now>=validity) return {key:'STALE',label:'再確認待ち',tone:'amber'};
-    return {key:'BUY',label:'研究用BUY',tone:'emerald'};
+    return {key:'BUY',label:forecast.decision?.probability_calibrated===true?'BUY判定':'研究用BUY',tone:'emerald'};
   }
+  const candidate=forecast.decision?.candidate==='BUY_CANDIDATE';
+  const detail=Array.isArray(forecast.decision?.reasons)
+    ?forecast.decision.reasons.filter(row=>typeof row==='string').slice(0,2).join(' / ')||null:null;
   return {
-    WATCH:{key:'WATCH',label:'候補・保留',tone:'amber'},
-    SKIP:{key:'SKIP',label:'見送り',tone:'slate'},
-    WAIT:{key:'WAIT',label:'情報待ち',tone:'slate'},
-  }[status] || {key:'WAIT',label:'判定待ち',tone:'slate'};
+    WATCH:{key:'WATCH',label:candidate?'BUY候補（研究）':'候補・保留',tone:'amber',detail},
+    SKIP:{key:'SKIP',label:'見送り',tone:'slate',detail},
+    WAIT:{key:'WAIT',label:'情報待ち',tone:'slate',detail},
+  }[status] || {key:'WAIT',label:'判定待ち',tone:'slate',detail};
 }
 // V8 display state describes its own saved forecast, independently of legacy
 // decision/BUY fields. READY means saved exhibition tickets, never a BUY signal.
