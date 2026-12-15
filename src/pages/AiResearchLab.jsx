@@ -6,6 +6,7 @@ import AiResearchCategoryTabs from "@/components/aiLab/AiResearchCategoryTabs";
 import AiResearchFindingCard from "@/components/aiLab/AiResearchFindingCard";
 import AiResearchAccumulation from "@/components/aiLab/AiResearchAccumulation";
 import AiResearchMeta from "@/components/aiLab/AiResearchMeta";
+import AiResearchCollectionQuality from "@/components/aiLab/AiResearchCollectionQuality";
 
 export default function AiResearchLab() {
   const { date } = useParams();
@@ -186,6 +187,10 @@ export default function AiResearchLab() {
             )}
           </>
         )}
+
+        <div className="mt-3">
+          <AiResearchCollectionQuality />
+        </div>
 
         <p className="mt-4 text-center text-[10px] leading-relaxed text-slate-500">
           条件比較は探索的な観察です。多重比較・交絡・気象補正の未実施を各カードに明記しています。
