@@ -5,12 +5,16 @@ import { getRaceEntries, readVenueRaceList } from "@/lib/raceScreenRead";
 import { cn } from "@/lib/utils";
 import RaceScreen from "@/components/race/RaceScreen";
 import { fetchOnlineData } from "@/lib/dataManagementService";
-import { getRaceResult } from "@/lib/raceResultService";
+import { getRaceResult, readSavedRaceResult } from "@/lib/raceResultService";
+import { useAuth } from "@/lib/AuthContext";
 
 // 開催場画面。レースの表示は /race/:id と同じ RaceScreen を使う。
 // 予想は保存済みのV9予想だけを読み、この画面から予想生成・保存は行わない。
 export default function Venue() {
   const { code } = useParams();
+  const { user } = useAuth();
+  // 外部補完(保存を伴う取得)は管理者の明示操作だけに限る。
+  const isAdmin = user?.role === "admin";
   const [searchParams] = useSearchParams();
   const todayJst = new Date().toLocaleDateString('sv-SE', {timeZone:'Asia/Tokyo'});
   const requestedDate = searchParams.get('date');
@@ -142,13 +146,13 @@ export default function Venue() {
     }
   };
 
-  // 結果APIは未取得結果を外部から補完するため、出走表の読取とは独立させる。
-  const refreshRaceResult = async (r, scope) => {
+  // 結果は保存値を読む。外部補完は管理者の明示操作(更新)のときだけ行う。
+  const refreshRaceResult = async (r, scope, { complement = false } = {}) => {
     if (!isCurrentScope(scope) || resultInFlight.current.has(r.id)) return;
     const token = {};
     resultInFlight.current.set(r.id, token);
     try {
-      const result = await getRaceResult(r);
+      const result = complement ? await getRaceResult(r) : await readSavedRaceResult(r);
       if (isCurrentScope(scope) && result) setRaceResult(result);
     } catch (error) {
       console.warn('[Venue] result refresh failed:', error?.message || error);
@@ -210,8 +214,8 @@ export default function Venue() {
     if (!r) return;
     const saved = await readSavedDetail({ initialRace: r, refreshList: false, scope });
     if (!saved) return;
+    // 閲覧では外部補完を開始しない(一般・匿名はDB読取だけ)。
     void refreshRaceResult(saved.race, scope);
-    void completeRaceData(saved.race, saved.entries, { initial: true, scope });
   };
   useEffect(() => {
     loadDetail().catch((e) => console.warn("[Venue] detail load failed:", e?.message || e));
@@ -231,7 +235,6 @@ export default function Venue() {
       const saved = await readSavedDetail({ force, scope });
       if (!saved) return;
       void refreshRaceResult(saved.race, saved.scope);
-      void completeRaceData(saved.race, saved.entries, { scope: saved.scope });
     } finally {
       if (savedRefreshInFlight.current === token) savedRefreshInFlight.current = null;
     }
@@ -252,8 +255,16 @@ export default function Venue() {
   }, [selectedId, visibleRace, race?.deadline, nearDeadline, selectedDate, code]);
 
   const refreshAll = async () => {
-    if (selectedId && visibleRace) await refreshPredictions({ force: true });
-    else await loadList({ force: true });
+    if (!(selectedId && visibleRace)) {
+      await loadList({ force: true });
+      return;
+    }
+    await refreshPredictions({ force: true });
+    // 外部補完は管理者の明示操作のみ(閲覧時の自動補完は権限エラーになるため行わない)。
+    if (!isAdmin || !race?.id) return;
+    const scope = captureScope();
+    await completeRaceData(race, entries, { scope });
+    await refreshRaceResult(race, scope, { complement: true });
   };
 
   if (loading && !raceList.length) return <div className="py-24 text-center text-slate-500">{selectedDate} のレースを読み込み中…</div>;

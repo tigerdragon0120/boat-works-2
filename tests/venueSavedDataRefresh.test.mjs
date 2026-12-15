@@ -21,8 +21,9 @@ const entries=(number=4,tag='saved',complete=false)=>Array.from({length:6},(_,in
   ...(complete?{exhibition_time:6.8+index/100,exhibition_st:0.12+index/100,exhibition_course:index+1}:{}),
 }));
 
-function harness(t,{initialEntries=entries(),sectionPresent=false,resultRead=async()=>null,externalRead=null}={}){
-  t.mock.timers.enable({apis:['Date'],now:NOW});
+function harness(t,{initialEntries=entries(),sectionPresent=false,resultRead=async()=>null,externalRead=null,admin=false}={}){
+  // 1つのテストで複数のハーネスを作れるよう、時計は1度だけ有効化して時刻を合わせる。
+  try{t.mock.timers.enable({apis:['Date'],now:NOW});}catch{t.mock.timers.setTime(NOW);}
   let cursor=0,renderQueued=false,disposed=false,output=null,effects=[];
   let parameters=new URLSearchParams({date:DATE,race:'4'});
   const slots=[],intervals=new Map(),events=[],warnings=[],external=deferred(),entryQueue=[];
@@ -35,6 +36,8 @@ function harness(t,{initialEntries=entries(),sectionPresent=false,resultRead=asy
   };
   const dependencies={
     useParams:()=>({code:'07'}),useSearchParams:()=>[parameters],
+    // 閲覧時の外部補完は管理者の明示操作だけに限る。
+    useAuth:()=>({user:admin?{role:'admin'}:null}),
     useState:initial=>{
       const index=cursor++;
       if(!slots[index])slots[index]={value:typeof initial==='function'?initial():initial};
@@ -61,6 +64,8 @@ function harness(t,{initialEntries=entries(),sectionPresent=false,resultRead=asy
       if(entryQueue.length){const queued=entryQueue.shift();return typeof queued==='function'?queued(id,key):queued;}
       return clone(db.entries.get(id)||[]);
     },
+    // 閲覧時の結果表示はDBの保存値だけを読む。
+    readSavedRaceResult:async selected=>{events.push({kind:'saved-result',id:selected.id});return resultRead(selected);},
     getRaceResult:async selected=>{events.push({kind:'result',id:selected.id});return resultRead(selected);},
     fetchOnlineData:(...args)=>{events.push({kind:'external',args});return externalRead?externalRead(...args):external.promise;},
     document:{hidden:false},
@@ -94,28 +99,35 @@ function harness(t,{initialEntries=entries(),sectionPresent=false,resultRead=asy
   };
 }
 
-test('six saved entries render while the optional section acquisition is still unresolved',{timeout:2000},async t=>{
-  const saved=entries(4,'six-saved',true),h=harness(t,{initialEntries:saved});
+test('six saved entries render while the result read is still unresolved',{timeout:2000},async t=>{
+  const saved=entries(4,'six-saved',true),pending=deferred();
+  const h=harness(t,{initialEntries:saved,resultRead:()=>pending.promise});
   await h.settle();
-  assert.ok(h.events.some(event=>event.kind==='external'&&event.args[0]==='section'),'section supplement must remain in flight');
-  assert.deepEqual(h.state.entries,saved,'saved entries must render before the external supplement resolves');
+  assert.ok(h.events.some(event=>event.kind==='saved-result'),'the result read must be in flight');
+  assert.deepEqual(h.state.entries,saved,'saved entries must render before the result resolves');
   assert.equal(h.state.race.id,race(4).id);
 });
 
-test('saved entries and DB polling/manual refresh remain available during slow exhibition acquisition',{timeout:2000},async t=>{
+test('viewing never calls the admin-only supplement; saved entries and polls keep working',{timeout:2000},async t=>{
   const h=harness(t,{sectionPresent:true});await h.settle();
   assert.equal(h.state.entries.length,6);
-  assert.ok(h.events.some(event=>event.kind==='external'&&event.args[0]==='exhibition'));
+  assert.equal(h.events.some(event=>event.kind==='external'),false,'opening a race must not start a supplement');
   const count=()=>h.events.filter(event=>event.kind==='entries').length,initialCount=count();
   h.db.entries.set(race(4).id,entries(4,'poll-saved',true));h.poll();await h.settle();
-  assert.ok(count()>initialCount,'a pending source request must not lock the DB reader');
+  assert.ok(count()>initialCount,'the DB reader must stay active');
   assert.equal(h.state.entries[0].tag,'poll-saved');
-  const beforeManual=count();h.db.entries.set(race(4).id,entries(4,'manual-saved',true));
-  let manualDone=false;const manual=h.output.refreshAll().then(()=>{manualDone=true;});
-  await h.settle();
-  assert.ok(count()>beforeManual);assert.equal(h.state.entries[0].tag,'manual-saved');
-  assert.equal(manualDone,true,'manual DB refresh must finish while external acquisition is unresolved');
-  await manual;
+  h.db.entries.set(race(4).id,entries(4,'manual-saved',true));
+  await h.output.refreshAll();await h.settle();
+  assert.equal(h.state.entries[0].tag,'manual-saved');
+  assert.equal(h.events.some(event=>event.kind==='external'),false,'a general viewer refresh must stay DB-only');
+});
+
+test('the admin explicit refresh is the only path that starts the supplement',{timeout:2000},async t=>{
+  const h=harness(t,{admin:true,externalRead:async()=>({ok:true})});await h.settle();
+  assert.equal(h.events.some(event=>event.kind==='external'),false,'opening a race must not supplement automatically');
+  await h.output.refreshAll();await h.settle();
+  assert.ok(h.events.some(event=>event.kind==='external'),'the admin explicit refresh may supplement');
+  assert.ok(h.events.some(event=>event.kind==='result'),'the admin explicit refresh may complement the result');
 });
 
 test('an older initial detail read cannot replace a newer saved read for the same race',{timeout:2000},async t=>{
@@ -143,42 +155,42 @@ test('late responses from the previous race cannot update the selected race or i
   assert.ok(h.state.entries.every(entry=>entry.race_id===race(5).id));
 });
 
-test('a source 403 keeps saved entries visible and the next DB poll can still refresh them',{timeout:2000},async t=>{
-  const h=harness(t,{sectionPresent:true});await h.settle();
+test('a result read error keeps saved entries visible and the next DB poll can still refresh them',{timeout:2000},async t=>{
+  const h=harness(t,{sectionPresent:true,resultRead:async()=>{throw new Error('RESULT_READ_FAILED');}});
+  await h.settle();
   const displayed=clone(h.state.entries);
   assert.equal(displayed.length,6);
-  assert.ok(h.events.some(event=>event.kind==='external'));
-  h.external.reject(Object.assign(new Error('source HTTP 403'),{status:403}));
-  await h.settle();assert.deepEqual(h.state.entries,displayed);
-  h.db.entries.set(race(4).id,entries(4,'saved-after-source-error',true));
+  assert.deepEqual(h.state.entries,displayed);
+  h.db.entries.set(race(4).id,entries(4,'saved-after-result-error',true));
   const before=h.events.filter(event=>event.kind==='entries').length;
   h.poll();await h.settle();
   assert.ok(h.events.filter(event=>event.kind==='entries').length>before);
-  assert.equal(h.state.entries[0].tag,'saved-after-source-error');
+  assert.equal(h.state.entries[0].tag,'saved-after-result-error');
 });
 
 test('a slow result endpoint cannot delay entries or their subsequent DB refresh',{timeout:2000},async t=>{
   const pendingResult=deferred();
-  const h=harness(t,{sectionPresent:true,resultRead:()=>pendingResult.promise,externalRead:async()=>({ok:true})});
+  const h=harness(t,{sectionPresent:true,resultRead:()=>pendingResult.promise});
   await h.settle();assert.equal(h.state.entries.length,6);
-  assert.ok(h.events.some(event=>event.kind==='result'));
+  assert.ok(h.events.some(event=>event.kind==='saved-result'));
   h.db.entries.set(race(4).id,entries(4,'saved-while-result-waits',true));
   h.poll();await h.settle();
   assert.equal(h.state.entries[0].tag,'saved-while-result-waits');
-  assert.equal(h.events.filter(event=>event.kind==='result').length,1,'the pending result request must be shared');
+  assert.equal(h.events.filter(event=>event.kind==='saved-result').length,1,'the pending result request must be shared');
 });
 
-test('a newly saved cancellation or postponement stops the remaining supplement steps',{timeout:2000},async t=>{
+test('a newly saved cancellation stops the remaining admin supplement steps',{timeout:2000},async t=>{
   for(const change of [{status:'cancelled'}, {schedule_status:'CANCELLED'}, {schedule_status:'POSTPONED'}]){
     await t.test(JSON.stringify(change),async child=>{
-      const h=harness(child);await h.settle();
-      assert.deepEqual(h.events.filter(event=>event.kind==='external').map(event=>event.args[0]),['section']);
+      const h=harness(child,{admin:true});await h.settle();
       Object.assign(h.db.races[0],change);h.poll();await h.settle();
       assert.equal(h.state.entries.length,6);
       for(const [key,value] of Object.entries(change))assert.equal(h.state.race[key],value);
+      const before=h.events.filter(event=>event.kind==='external').length;
+      await h.output.refreshAll();await h.settle();
+      assert.equal(h.events.filter(event=>event.kind==='external').length,before,
+        'do not start supplements after the fresh stored race becomes cancelled/postponed');
       h.external.resolve({ok:true});await h.settle();
-      assert.deepEqual(h.events.filter(event=>event.kind==='external').map(event=>event.args[0]),['section'],
-        'do not start exhibition or odds after the fresh stored race becomes cancelled/postponed');
     });
   }
 });

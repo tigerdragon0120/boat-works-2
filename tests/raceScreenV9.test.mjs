@@ -47,12 +47,13 @@ test('the detail URL keeps R selection, venue link and next-race navigation',asy
 
 test('the detail load is guarded against switching, unmount and errors',async()=>{
   const detail=await read('src/pages/RaceDetail.jsx');
-  assert.ok(detail.includes('requestSeq'),'stale request guard');
+  assert.ok(detail.includes('viewSeq'),'stale request guard');
   assert.ok(detail.includes('alive = false'),'unmount guard');
   assert.ok(detail.includes('setError('),'error state');
   assert.ok(detail.includes('setLoading(false)'),'loading always resolves');
-  // 旧予想の定期ポーリングは撤去し、鮮度はV9 dashboard側の既存pollに任せる。
-  assert.equal(detail.includes('setInterval'),false,'no legacy prediction polling');
+  // 予想の再取得pollは撤去し、保存値(出走表・結果)だけを20秒/90秒で読み直す。
+  assert.ok(detail.includes('nearDeadline ? 20000 : 90000'),'saved-value polling only');
+  assert.equal(detail.includes('useV8Dashboard'),false,'the journey keeps its single forecast read');
   assert.equal(detail.includes('ensureV'),false,'no legacy auto generation');
 });
 

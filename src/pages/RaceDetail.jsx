@@ -3,15 +3,19 @@ import { Link, useNavigate, useParams } from "react-router-dom";
 import { ArrowLeft, RefreshCw, Waves } from "lucide-react";
 import { base44 } from "@/api/base44Client";
 import { getRaceEntries, readVenueRaceList } from "@/lib/raceScreenRead";
-import { getRaceResult } from "@/lib/raceResultService";
+import { getRaceResult, readSavedRaceResult } from "@/lib/raceResultService";
+import { useAuth } from "@/lib/AuthContext";
 import RaceScreen from "@/components/race/RaceScreen";
 import { cn } from "@/lib/utils";
 
 // /race/:id を開催場画面と同じレース画面にする。
-// 表示する予想は保存済みのV9予想だけで、この画面から予想生成・保存は行わない。
+// 予想は保存済みのV9だけを表示し、閲覧では予想生成・保存・外部補完を行わない
+// (外部補完は管理者が「更新」を押した時だけ)。
 export default function RaceDetail() {
   const { id } = useParams();
   const navigate = useNavigate();
+  const { user } = useAuth();
+  const isAdmin = user?.role === "admin";
   const [race, setRace] = useState(null);
   const [entries, setEntries] = useState([]);
   const [raceResult, setRaceResult] = useState(null);
@@ -20,13 +24,70 @@ export default function RaceDetail() {
   const [error, setError] = useState(null);
   const [loading, setLoading] = useState(true);
   const [reloadKey, setReloadKey] = useState(0);
-  // レース切替や再読込が重なっても、最後に要求したレースの内容だけを表示する。
-  const requestSeq = useRef(0);
+  const [refreshing, setRefreshing] = useState(false);
+  // レース切替と読取の競合を防ぐ。最後に要求したレースの内容だけを表示する。
+  const viewSeq = useRef(0);
+  const savedSeq = useRef(0);
+  const resultSeq = useRef(0);
+  const savedInFlight = useRef(null);
+  const resultInFlight = useRef(null);
+  const raceRef = useRef(null);
+
+  // 出走表はDBの保存値だけを読む。失敗しても最後に表示できた内容を保持する。
+  const readEntries = async ({ force = false } = {}) => {
+    const row = raceRef.current;
+    if (!row?.id) return;
+    const view = viewSeq.current, request = ++savedSeq.current;
+    // 同じ表示の読取だけを重ねない。レースを切り替えたら新しい読取を始める。
+    if (!force && savedInFlight.current?.view === view) return;
+    const token = { view, request };
+    savedInFlight.current = token;
+    const current = () => view === viewSeq.current && request === savedSeq.current;
+    try {
+      const fresh = await getRaceEntries(row.id, row.race_key);
+      if (!current()) return;
+      if (Array.isArray(fresh) && fresh.length) setEntries(fresh);
+    } catch (e) {
+      console.warn("[RaceDetail] entries read failed:", e?.message || e);
+    } finally {
+      if (savedInFlight.current === token) savedInFlight.current = null;
+    }
+  };
+
+  // 結果もDBの保存値を読む。外部取得は管理者の明示操作に限る。
+  const readResult = async ({ complement = false } = {}) => {
+    const row = raceRef.current;
+    if (!row?.id || resultInFlight.current === row.id) return;
+    const view = viewSeq.current, request = ++resultSeq.current;
+    resultInFlight.current = row.id;
+    try {
+      const result = complement ? await getRaceResult(row) : await readSavedRaceResult(row);
+      if (view !== viewSeq.current || request !== resultSeq.current) return;
+      if (result) setRaceResult(result);
+    } catch (e) {
+      console.warn("[RaceDetail] result read failed:", e?.message || e);
+    } finally {
+      if (resultInFlight.current === row.id) resultInFlight.current = null;
+    }
+  };
+
+  const readSiblings = async (row) => {
+    const view = viewSeq.current;
+    try {
+      const list = await readVenueRaceList({ venueCode: row.venue_code, raceDate: row.race_date });
+      if (view !== viewSeq.current) return;
+      setSiblings(list);
+    } catch (e) {
+      if (view !== viewSeq.current) return;
+      setNotice("同じ日のレース一覧を確認できませんでした。表示中のレースはそのまま閲覧できます。");
+      console.warn("[RaceDetail] race list read failed:", e?.message || e);
+    }
+  };
 
   useEffect(() => {
-    const request = ++requestSeq.current;
+    const view = ++viewSeq.current;
     let alive = true;
-    const stale = () => !alive || request !== requestSeq.current;
+    const stale = () => !alive || view !== viewSeq.current;
     setLoading(true);
     setError(null);
     setNotice(null);
@@ -34,34 +95,20 @@ export default function RaceDetail() {
     setEntries([]);
     setRaceResult(null);
     setSiblings([]);
+    raceRef.current = null;
     let loaded = false;
     (async () => {
       const row = await base44.entities.Race.get(id);
       if (stale()) return;
       if (!row?.id) throw new Error("レースが見つかりません");
+      raceRef.current = row;
       setRace(row);
       loaded = true;
-      const [freshEntries, result] = await Promise.all([
-        getRaceEntries(row.id, row.race_key),
-        getRaceResult(row).catch((e) => {
-          console.warn("[RaceDetail] result read failed:", e?.message || e);
-          return null;
-        }),
-      ]);
-      if (stale()) return;
-      setEntries(Array.isArray(freshEntries) ? freshEntries : []);
-      setRaceResult(result || null);
       setLoading(false);
-      // R選択用の同じ場・同じ日のレース一覧。取得できなくてもレース画面は表示する。
-      try {
-        const list = await readVenueRaceList({ venueCode: row.venue_code, raceDate: row.race_date });
-        if (stale()) return;
-        setSiblings(list);
-      } catch (e) {
-        if (stale()) return;
-        setNotice("同じ日のレース一覧を確認できませんでした。表示中のレースはそのまま閲覧できます。");
-        console.warn("[RaceDetail] race list read failed:", e?.message || e);
-      }
+      // 出走表・結果・同日一覧は独立に読む。結果が遅くても出走表は待たない。
+      void readEntries();
+      void readResult();
+      void readSiblings(row);
     })().catch((e) => {
       if (stale()) return;
       const message = String(e?.message || e);
@@ -72,6 +119,30 @@ export default function RaceDetail() {
     });
     return () => { alive = false; };
   }, [id, reloadKey]);
+
+  // 開いたままでも保存値の更新を反映する。非表示タブでは問い合わせない。
+  const deadlineMs = Date.parse(race?.deadline || "");
+  const nearDeadline = Number.isFinite(deadlineMs) && Math.abs(Date.now() - deadlineMs) <= 30 * 60 * 1000;
+  useEffect(() => {
+    if (!race?.id) return undefined;
+    const timer = window.setInterval(() => {
+      if (typeof document !== "undefined" && document.hidden) return;
+      void readEntries();
+      void readResult();
+    }, nearDeadline ? 20000 : 90000);
+    return () => window.clearInterval(timer);
+  }, [race?.id, nearDeadline]);
+
+  // 手動更新。管理者の明示操作のときだけ外部補完を許す。
+  const refreshAll = async () => {
+    if (refreshing) return;
+    setRefreshing(true);
+    try {
+      await Promise.all([readEntries({ force: true }), readResult({ complement: isAdmin })]);
+    } finally {
+      setRefreshing(false);
+    }
+  };
 
   const nextOpenRace = useMemo(() => {
     const now = Date.now();
@@ -118,9 +189,9 @@ export default function RaceDetail() {
             className="flex h-9 items-center rounded-lg border border-slate-300 bg-white px-3 text-xs font-semibold text-slate-700 hover:bg-slate-100">
             場のレース一覧
           </Link>
-          <button type="button" onClick={() => setReloadKey((k) => k + 1)}
-            className="flex h-9 min-w-9 items-center justify-center gap-2 rounded-lg border border-slate-300 bg-white px-3 text-xs font-semibold text-slate-700 hover:bg-slate-100">
-            <RefreshCw className="h-4 w-4" /><span className="hidden sm:inline">更新</span>
+          <button type="button" onClick={() => void refreshAll()} disabled={refreshing}
+            className="flex h-9 min-w-9 items-center justify-center gap-2 rounded-lg border border-slate-300 bg-white px-3 text-xs font-semibold text-slate-700 hover:bg-slate-100 disabled:opacity-50">
+            <RefreshCw className={cn("h-4 w-4", refreshing && "animate-spin")} /><span className="hidden sm:inline">{refreshing ? "更新中" : "更新"}</span>
           </button>
         </div>
       </div>

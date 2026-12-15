@@ -4,12 +4,21 @@ import { fetchOnlineData } from "@/lib/dataManagementService";
 const attempts = new Map();
 const pending = new Map();
 
+const readSaved = async (race) => {
+  const rows = await base44.entities.RaceResult.filter({ race_id: race.id }, "-finished_at", 10);
+  return rows.find(r => r.result_trifecta && (r.is_finished || r.result_status === "RESULT_FINAL")) || rows[0] || null;
+};
+
+// 閲覧時の結果表示はDBの保存値だけを読む。外部取得は保存を伴うため、
+// 管理者が明示的に更新した時(getRaceResult)だけ行う。
+export async function readSavedRaceResult(race) {
+  if (!race?.id) return null;
+  return await readSaved(race);
+}
+
 export async function getRaceResult(race) {
   if (!race?.id) return null;
-  const read = async () => {
-    const rows = await base44.entities.RaceResult.filter({ race_id: race.id }, "-finished_at", 10);
-    return rows.find(r => r.result_trifecta && (r.is_finished || r.result_status === "RESULT_FINAL")) || rows[0] || null;
-  };
+  const read = () => readSaved(race);
   let result = await read();
   const deadline = new Date(race.deadline).getTime();
   const ended = race.status === "finished" || (Number.isFinite(deadline) && Date.now() >= deadline + 5 * 60000);

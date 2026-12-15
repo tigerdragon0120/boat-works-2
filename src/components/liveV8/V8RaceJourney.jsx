@@ -7,19 +7,16 @@ import V8SumPanel, {SumTheoryModelDetails} from './V8SumPanel';
 import V8RacerEvidencePanel from './V8RacerEvidencePanel';
 import V8RecentLaneEvidencePanel from './V8RecentLaneEvidencePanel';
 import V8VenueEvidencePanel from './V8VenueEvidencePanel';
-import V8FinalTicketPanel from './V8FinalTicketPanel';
-import V8OutcomeTicketPanel from './V8OutcomeTicketPanel';
 import V9LivePlanPanel from './V9LivePlanPanel';
 import V8EntryEvidencePanel from '../liveV7/V8EntryEvidencePanel';
 import V8ScenarioEvidencePanel from './V8ScenarioEvidencePanel';
 import V8DecisionSummary from '@/components/liveV8/V8DecisionSummary';
 import {finalSelectionView, finalSelectionDecision, finalSelectionResultView} from './v8FinalTicketsView';
-import {selectJourneyBaseline} from './v8RacerEvidenceView';
 import {originalTimingSummary, savedSumView, SUM_LABELS, sumModelStatus, sumTimeText} from './v8SumView';
-import {isReplay, latestStudyStage, studyStageLabel, studySettlementIndex} from './v8StudyView';
+import {isReplay, studyStageLabel, studySettlementIndex} from './v8StudyView';
 import {scenarioViews, scenarioChoiceGroups, scenarioSelectionContext, selectedScenarioView} from './v8ScenarioView';
-import {exhibitionForecastEmptyState} from './v8ExhibitionEmptyState';
-import {BUTTON_CLASS, formatTime, latestStage, timeMs, useClock, useV8Dashboard} from './v8Client';
+import {isV9LiveRow, isV9Revision, selectV9LiveJourney, v9EmptyState} from './v8LiveV9View';
+import {BUTTON_CLASS, formatTime, timeMs, useClock, useV8Dashboard} from './v8Client';
 
 const COMPARE={SUPPORTED:'事前の読みを支持',CHANGED:'展示で展開を修正',NO_BASE:'比較元の保存待ち',PARTIAL:'情報が揃うまで保留'};
 const THEORIES={UICHI_MAIN:'ういち基本型',UICHI_URA:'裏ういち型',UICHI_NEW_MAIN:'新ういち型',UICHI_NEW_URA:'新裏ういち型',EXHIBITION_RELATIVE:'展示・スタート相対評価（従来式）',SUM_BASIC:'基本SUM',SUM_AMAGASAKI:'尼崎・3項SUM',V8_ALL_FACTOR:'V8多因子評価'};
@@ -81,7 +78,8 @@ function ForecastCard({forecast,verification,selectionMode='',title,subtitle,ste
   return <article aria-label={title} className="min-w-0 rounded-2xl border border-slate-200 bg-white p-3 sm:p-4">
     <header className="mb-3 flex items-start gap-3"><span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-sky-100 text-sm font-black text-sky-700">{step}</span><div className="min-w-0"><h4 className="font-bold text-slate-900">{title}</h4><p className="mt-0.5 text-[11px] leading-5 text-slate-500">{forecast?`${studyStageLabel(forecast)} · ${formatTime(forecast.generated_at,true)} 保存`:subtitle}</p>{forecast&&<span className={`mt-1 inline-flex rounded-full px-2 py-0.5 text-[10px] font-semibold ${isReplay(forecast)?'bg-violet-50 text-violet-700':'bg-sky-50 text-sky-700'}`}>{isReplay(forecast)?'事後検証・補完した予想':'締切前に保存'}</span>}</div></header>
     {!forecast?<div className="flex min-h-64 flex-col items-center justify-center rounded-xl border border-dashed border-slate-200 bg-slate-50 px-5 text-center"><span className="mb-3 flex h-10 w-10 items-center justify-center rounded-full bg-white text-xl text-slate-400">○</span><p className="text-sm font-semibold text-slate-600">{empty}</p><p className="mt-2 max-w-xs text-xs leading-6 text-slate-500">{emptyDetail}</p></div>:<>
-      {forecast.revision?.startsWith('V9_')?<V9LivePlanPanel forecast={forecast} savedDisplayOdds={savedDisplayOdds} displayOdds={displayOdds} race={race} now={now} blocked={oddsBlocked}/>:<V8OutcomeTicketPanel forecast={forecast} race={race} now={now} blocked={oddsBlocked}/>}
+      {/* 旧V8の買い目・判定パネルへは切り替えない。V9保存値だけを表示する。 */}
+      {isV9Revision(forecast)&&<V9LivePlanPanel forecast={forecast} savedDisplayOdds={savedDisplayOdds} displayOdds={displayOdds} race={race} now={now} blocked={oddsBlocked}/>}
       <details key={selectionContext} className="mt-4 rounded-xl border border-slate-200 p-3 sm:p-4">
       <summary className="cursor-pointer text-xs font-bold text-sky-800">勝ち方・選手・場の根拠を詳しく見る</summary>
       <div className="mt-3">
@@ -148,11 +146,10 @@ export default function V8RaceJourney({race,onForecastSnapshots}) {
     finalTicketsRef.current.focus({preventScroll:true});
     setShowTickets(false);
   },[showTickets,tab]);
-  const liveRecords=data?.forecasts || [], replayRecords=data?.replay_forecasts || [], records=[...liveRecords,...replayRecords];
-  const dayBefore=latestStage(liveRecords,'DAY_BEFORE'), pre=latestStage(liveRecords,'PRE') || latestStage(replayRecords,'PRE'), final=latestStudyStage(liveRecords,'FINAL') || latestStudyStage(replayRecords,'FINAL');
-  const referenceId=final?.comparison?.baseline_id || final?.baseline_id;
-  const linked=records.find(row=>row.id===referenceId) || null;
-  const baseline=selectJourneyBaseline({mode:baseMode,linked,pre,dayBefore});
+  // 主画面の段階・判定・買い目・展開は、同一レースのV9保存LIVEだけから選ぶ。
+  // 旧V8や締切後REPLAYでは欠けた段階を埋めない(研究記録として別枠に分離)。
+  const journey=useMemo(()=>selectV9LiveJourney({forecasts:data?.forecasts,replayForecasts:data?.replay_forecasts,baseMode,raceId:race?.id}),[data?.forecasts,data?.replay_forecasts,baseMode,race?.id]);
+  const {dayBefore,pre,final,linked,baseline,legacy:legacyRecords}=journey;
   // Share the already-loaded saved records with the entry table; no second V8 read.
   useEffect(()=>{onForecastSnapshots?.({race_id:race?.id,baseline,final});},[onForecastSnapshots,race?.id,baseline,final]);
   const currentRace=(data?.races || []).find(row=>row.id===race?.id || (row.race_key && row.race_key===race?.race_key)) || race;
@@ -161,11 +158,13 @@ export default function V8RaceJourney({race,onForecastSnapshots}) {
   // 予想そのものを読み取れない時だけ「確認待ち」として保留する。
   const readFailed=!!error&&!data;
   const oddsBlocked=!data||ambiguous;
-  const finalEmpty=exhibitionForecastEmptyState({race:currentRace,now,unavailable:!data});
+  const finalEmpty=v9EmptyState({race:currentRace,now,unavailable:!data,stage:'FINAL'});
+  const preEmpty=v9EmptyState({race:currentRace,now,unavailable:!data,stage:'PRE'});
   const settlementMap=useMemo(()=>studySettlementIndex([...(data?.verifications || []),...(data?.replay_verifications || [])]),[data?.verifications,data?.replay_verifications]);
   const finalSettlement=settlementMap.get(final?.id), baselineSettlement=settlementMap.get(baseline?.id);
   const finalPlan=finalSelectionView(final), finalDecision=finalSelectionDecision(final,currentRace,now,{blocked:oddsBlocked});
-  const savedBuy=(data?.buy_forecasts || []).find(row=>row.race_id===currentRace?.id && row.race_key===currentRace?.race_key) || null;
+  // 初回BUYも同じレースのV9 LIVEに限る(旧版のBUY履歴を混ぜない)。
+  const savedBuy=(data?.buy_forecasts || []).find(row=>isV9LiveRow(row) && row.race_id===currentRace?.id && row.race_key===currentRace?.race_key) || null;
   const finalResult=finalSelectionResultView(final,finalSettlement);
   const settles=finalSettlement?[finalSettlement]:[];
   const comparison=final?.comparison, priorChoiceCount=Number(!!dayBefore)+Number(!!pre);
@@ -184,15 +183,12 @@ export default function V8RaceJourney({race,onForecastSnapshots}) {
         {(isReplay(baseline)||isReplay(final))&&<div className="rounded-xl border border-violet-200 bg-violet-50 px-4 py-3 text-xs leading-6 text-violet-800"><strong>事後検証の記録を含みます。</strong> 締切後に取得・再計算した分も、予想と結果の比較に使います。保存時刻を残し、締切前に出した予想の成績と分けて集計します。</div>}
         {priorChoiceCount>1&&<div className="flex flex-wrap items-center gap-2"><span className="text-xs text-slate-500">表示する事前記録</span>{[['AUTO',linked?'照合に使った記録':'最新の事前記録'],['DAY_BEFORE','前日'],['PRE','当日・展示前']].map(([key,label])=><button type="button" key={key} onClick={()=>setBaseMode(key)} className={`rounded-full border px-3 py-1 text-[11px] font-semibold ${baseMode===key?'border-sky-300 bg-sky-50 text-sky-800':'border-slate-200 text-slate-500'}`}>{label}</button>)}</div>}
         <div className="grid items-start gap-3 lg:grid-cols-2">
-          <ForecastCard savedDisplayOdds={data?.saved_display_odds} forecast={baseline} verification={baselineSettlement} selectionMode={baseMode} displayOdds={data?.display_odds} race={currentRace} now={now} oddsBlocked={oddsBlocked} title="事前の出目予想" subtitle="展示情報を使わずに出目を選抜" step="1" empty="事前情報からの予想を補完します"/>
+          <ForecastCard savedDisplayOdds={data?.saved_display_odds} forecast={baseline} verification={baselineSettlement} selectionMode={baseMode} displayOdds={data?.display_odds} race={currentRace} now={now} oddsBlocked={oddsBlocked} title="事前の出目予想" subtitle="展示情報を使わずに出目を選抜" step="1" empty={preEmpty.title} emptyDetail={preEmpty.detail}/>
           <div ref={finalTicketsRef} tabIndex={-1} className="min-w-0 scroll-mt-32 rounded-2xl focus:outline-none" aria-label="展示後の選抜出目">
           <ForecastCard savedDisplayOdds={data?.saved_display_odds} forecast={final} verification={finalSettlement} displayOdds={data?.display_odds} race={currentRace} now={now} oddsBlocked={oddsBlocked} title="展示後の出目予想" subtitle="進入・ST・タイムを加えて照合" step="2" empty={finalEmpty.title} emptyDetail={finalEmpty.detail}/>
           </div>
         </div>
         {final&&<div className="rounded-xl border border-slate-200 bg-slate-50 p-4"><div className="flex flex-wrap items-center justify-between gap-2"><h4 className="text-sm font-bold text-slate-900">展示で何が変わったか</h4><span className={`rounded-full px-2.5 py-1 text-[11px] font-semibold ${comparison?.status==='SUPPORTED'?'bg-emerald-100 text-emerald-800':comparison?.status==='CHANGED'?'bg-amber-100 text-amber-900':'bg-white text-slate-500'}`}>{COMPARE[comparison?.status] || '照合記録を確認中'}</span></div>{linked?<p className="mt-2 text-[11px] text-slate-500">比較元：{studyStageLabel(linked)}{isReplay(linked)?'（事後検証）':''} {formatTime(linked.generated_at,true)} 保存{baseline?.id!==linked.id?'（現在左側に表示中の版とは異なります）':''}</p>:<p className="mt-2 text-xs leading-5 text-amber-800">この展示後予想に紐づく事前記録を確認中です。補完が済むと、展示を加える前後で結果を比較できます。</p>}<ul className="mt-2 space-y-1 text-xs leading-6 text-slate-700">{(comparison?.changes || []).map((text,index)=><li key={index}>・{text}</li>)}</ul></div>}
-        <div aria-label="BUY判定・最終選抜の検証">
-          {!(final||baseline)?.revision?.startsWith('V9_')&&<V8FinalTicketPanel forecast={final || baseline} baseline={linked || baseline} verification={finalSettlement} race={currentRace} now={now} blocked={oddsBlocked} showTicketList={false}/>}
-        </div>
         <details className="rounded-xl border border-slate-200 bg-white p-4">
           <summary className="cursor-pointer text-sm font-bold text-slate-700">保存した研究候補・事前／展示後の結果検証</summary>
           <div className="flex flex-wrap items-center justify-between gap-2"><h4 className="text-sm font-bold text-slate-900">総合研究買い目の結果検証</h4>{(finalSettlement||baselineSettlement)&&<span className="text-xs text-slate-600">確定 <strong className="font-mono text-base text-slate-900">{(finalSettlement||baselineSettlement).result_trifecta || '返還等を確認'}</strong></span>}</div>
@@ -201,6 +197,19 @@ export default function V8RaceJourney({race,onForecastSnapshots}) {
           {!!settles.length&&<p className="mt-2 text-[10px] text-slate-400">照合 {formatTime(settles[0].settled_at,true)}</p>}
         </details>
         <ConditionsPanel forecast={final || baseline}/>
+        {!!legacyRecords.length&&<details className="rounded-xl border border-slate-300 bg-slate-50 p-4">
+          <summary className="cursor-pointer text-sm font-bold text-slate-700">過去の研究記録（参考・判定には使いません）</summary>
+          <p className="mt-2 text-[11px] leading-5 text-slate-600">旧V8の保存や締切後に再計算した記録です。上のV9判定・買い目・成績とは分けて保管しており、混ぜて表示しません。</p>
+          <ul className="mt-2 space-y-1 text-[11px] leading-5 text-slate-600">
+            {legacyRecords.slice(0,20).map(row=><li key={row.id} className="flex flex-wrap gap-x-2 rounded-lg bg-white px-2 py-1">
+              <span className="font-semibold text-slate-800">{studyStageLabel(row)}</span>
+              <span>{isReplay(row)?'締切後REPLAY':'旧版LIVE'}</span>
+              <span>モデル版 {row.revision || '—'}</span>
+              <span>保存 {formatTime(row.generated_at,true)}</span>
+              <span>研究候補 {row.research_tickets?.length || 0}点</span>
+            </li>)}
+          </ul>
+        </details>}
       </>}
     </div>
   </section>;

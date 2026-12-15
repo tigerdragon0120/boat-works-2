@@ -6,6 +6,7 @@ import StartTimingPanel from "@/components/race/StartTimingPanel";
 import LanePast10Table from "@/components/race/LanePast10Table";
 import { formatRacerDisplayName } from "@/lib/racerIdentity";
 import { base44 } from "@/api/base44Client";
+import { useAuth } from "@/lib/AuthContext";
 
 // 出走表・直前情報の実データだけを表示する。買い目・3連単・6艇評価・オッズは
 // V9保存予想のパネル(V8RaceJourney)に一本化したため、ここでは扱わない。
@@ -33,32 +34,30 @@ const filterTabs = ["選手成績", "得点率早見", "枠番過去10走", "節
 // 選手名の表示整形は @/lib/racerIdentity に集約
 
 export default function EntryTable({ race, entries, v8Forecasts = null }) {
+  const { user } = useAuth();
+  const isAdmin = user?.role === "admin";
   const [subTab, setSubTab] = useState("出走表");
   const [filter, setFilter] = useState("選手成績");
   const [tokutenEntries, setTokutenEntries] = useState(entries);
   const [tokutenLoading, setTokutenLoading] = useState(false);
   useEffect(() => { setTokutenEntries(entries); }, [entries]);
-  useEffect(() => {
-    if (subTab !== "出走表" || filter !== "得点率早見" || !race?.race_date || !race?.venue_code) return;
-    let alive = true;
-    (async () => {
-      setTokutenLoading(true);
-      try {
-        // 匿名閲覧では外部取得(保存を伴う)を呼ばない
-        if (!(await base44.auth.isAuthenticated())) { setTokutenLoading(false); return; }
-        await base44.functions.invoke("fetchBoatcastTokutenHayami", {
-          race_date: race.race_date,
-          venue_code: String(race.venue_code),
-          race_number: Number(race.race_number || 1),
-        });
-        const fresh = await base44.entities.RaceEntry.filter({ race_id: race.id });
-        if (alive && Array.isArray(fresh) && fresh.length) setTokutenEntries(fresh);
-      } catch (e) {
-        console.error("得点率早見取得失敗", e);
-      } finally { if (alive) setTokutenLoading(false); }
-    })();
-    return () => { alive = false; };
-  }, [subTab, filter, race?.id, race?.race_date, race?.venue_code, race?.race_number]);
+  // 得点率早見の取得は保存を伴うため、閲覧では自動実行しない。
+  // 保存済みの値を表示し、取得は管理者が明示的に押した時だけ行う。
+  const fetchTokuten = async () => {
+    if (!isAdmin || tokutenLoading || !race?.id || !race?.race_date || !race?.venue_code) return;
+    setTokutenLoading(true);
+    try {
+      await base44.functions.invoke("fetchBoatcastTokutenHayami", {
+        race_date: race.race_date,
+        venue_code: String(race.venue_code),
+        race_number: Number(race.race_number || 1),
+      });
+      const fresh = await base44.entities.RaceEntry.filter({ race_id: race.id });
+      if (Array.isArray(fresh) && fresh.length) setTokutenEntries(fresh);
+    } catch (e) {
+      console.error("得点率早見取得失敗", e);
+    } finally { setTokutenLoading(false); }
+  };
 
   return (
     <div className="bg-white rounded-xl border border-slate-200 overflow-hidden flex flex-col h-full">
@@ -97,7 +96,18 @@ export default function EntryTable({ race, entries, v8Forecasts = null }) {
 
       {/* メインコンテンツ */}
       <div className="flex-1 overflow-auto">
-        {subTab === "出走表" && <><EntryGrid entries={filter === "得点率早見" ? tokutenEntries : entries} filter={filter} race={race} v8Forecasts={v8Forecasts}/>{filter === "得点率早見" && tokutenLoading && <div className="px-3 py-2 text-[11px] text-amber-600 font-bold">BOATCAST 得点率早見を取得中…</div>}</>}
+        {subTab === "出走表" && <>
+          {filter === "得点率早見" && isAdmin && (
+            <div className="flex items-center justify-between gap-2 border-b border-slate-200 px-3 py-1.5">
+              <span className="text-[10px] leading-4 text-slate-500">保存済みの値を表示しています。</span>
+              <button type="button" onClick={() => void fetchTokuten()} disabled={tokutenLoading}
+                className="h-8 shrink-0 rounded-md border border-slate-300 bg-white px-2 text-[11px] font-semibold text-slate-700 disabled:opacity-50">
+                {tokutenLoading ? "取得中…" : "得点率を取得"}
+              </button>
+            </div>
+          )}
+          <EntryGrid entries={filter === "得点率早見" ? tokutenEntries : entries} filter={filter} race={race} v8Forecasts={v8Forecasts}/>
+        </>}
         {subTab === "直前情報" && <ExhibitionInfo entries={entries} race={race} />}
       </div>
     </div>
