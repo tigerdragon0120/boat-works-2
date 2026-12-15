@@ -4,7 +4,7 @@ export const CATEGORY_ORDER = ["VENUE", "RACER", "MOTOR", "MEET", "ENVIRONMENT",
 export const CATEGORY_LABELS = {
   VENUE: "場", RACER: "選手", MOTOR: "モーター", MEET: "節間", ENVIRONMENT: "環境", ACCUMULATION: "データ蓄積",
 };
-export const CATEGORY_STATUS = { OK: "観察あり", REFERENCE: "参考", INSUFFICIENT: "母数不足", NO_DATA: "未取得" };
+export const CATEGORY_STATUS = { OK: "観察あり", REFERENCE: "参考", INSUFFICIENT: "母数不足", NO_DATA: "未取得", UNAVAILABLE: "未取得" };
 export const LEVEL_LABEL = { OK: "母数あり", REFERENCE: "参考値", OBSERVATION: "観測事実" };
 export const FINDING_STATUS = { NEW: "初出", SUPPORTED: "支持", WEAKENED: "弱まった", UNCONFIRMED: "未確認" };
 export const REPORT_STATUS = { COMPLETE: "完全版", PARTIAL: "部分版" };

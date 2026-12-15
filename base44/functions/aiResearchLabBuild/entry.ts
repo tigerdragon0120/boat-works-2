@@ -11,7 +11,7 @@ import {acquireLock, releaseLock} from '../../shared/concurrencyLock.js';
 import {
   AI_LAB_DEFINITION_VERSION, venueCourseFindings, environmentFindings, racerFindings,
   motorObservations, meetFindings, accumulationLines, reportStatus, advanceFinding,
-  categoryBlocks, venueName,
+  categoryBlocks, venueName, asOfGate, revisionPlan, stableHash,
 } from '../../shared/aiResearchLab.js';
 
 const num = (value: any) => (value === null || value === undefined || value === '' ? null : (Number.isFinite(Number(value)) ? Number(value) : null));
@@ -53,13 +53,22 @@ export default async function (req: Request): Promise<Response> {
     const existing = await readV8Rows(sr.AiResearchReport,
       {report_date: reportDate, definition_version: AI_LAB_DEFINITION_VERSION},
       {budget: Math.min(budget, Date.now() + 8000), maxPages: 1, sort: '-revision',
-        fields: ['report_key', 'report_date', 'revision', 'status', 'generated_at', 'history']}).catch(() => []);
+        fields: ['id', 'report_key', 'report_date', 'revision', 'status', 'generated_at', 'history', 'invalid',
+          'corrects', 'change_reason', 'correction_state']}).catch(() => []);
     const latest: any = existing[0] || null;
-    if (latest?.status === 'COMPLETE' && !force) {
-      return Response.json({ok: true, skipped: 'ALREADY_GENERATED', report_key: latest.report_key, report_date: reportDate});
+    // 保存の段取り: 確定版は作り直さない。訂正は別revisionにし、旧版は誤りとして残す。
+    const plan = revisionPlan(latest, {force, reason: changeReason, reportDate});
+    if (plan.action === 'SKIP') {
+      return Response.json({ok: true, skipped: 'ALREADY_GENERATED', report_key: plan.report_key, report_date: reportDate});
     }
-    if (latest?.status === 'COMPLETE' && force && !changeReason) {
+    if (plan.action === 'REASON_REQUIRED') {
       return Response.json({ok: false, error: 'REASON_REQUIRED', message: '確定済みレポートの訂正には変更理由が必要です。'}, {status: 400});
+    }
+    // 訂正のときだけ旧版の発見キーを読み、台帳に訂正根拠を残す。
+    let supersededKeys: string[] = [];
+    if (plan.action === 'CORRECT' && latest?.id) {
+      const oldDoc: any = await sr.AiResearchReport.get(latest.id).catch(() => null);
+      supersededKeys = (oldDoc?.findings || []).map((finding: any) => String(finding.finding_key)).filter(Boolean).slice(0, 80);
     }
 
     lock = await acquireLock(client, `AI_RESEARCH_LAB_${reportDate}`, 'aiResearchLabBuild', 180000);
@@ -86,7 +95,7 @@ export default async function (req: Request): Promise<Response> {
         fields: ['meet_row_key', 'venue_code', 'venue_name', 'meet_key', 'meet_start', 'race_dates', 'period_key', 'identity_level', 'status', 'motor_count', 'slot_count', 'race_count', 'meet_avg_finish', 'built_at', 'revision']}));
     const conditionRows = await softRead('MEET_CONDITION', () => readV8Rows(sr.V9MeetCondition, {race_date: reportDate},
       {budget: Math.min(budget, Date.now() + 14000), maxPages: 6,
-        fields: ['condition_key', 'registration_number', 'racer_name', 'venue_code', 'condition_score', 'confidence', 'status', 'races_observed', 'raw', 'adjusted', 'revision']}));
+        fields: ['condition_key', 'registration_number', 'racer_name', 'venue_code', 'race_date', 'condition_score', 'confidence', 'status', 'races_observed', 'raw', 'adjusted', 'revision']}));
 
     // 対象日に開催された節だけを対象にする(開催をまたがない)。
     const activeMeets = (meetRows || []).filter((meet: any) => Array.isArray(meet.race_dates) && meet.race_dates.includes(reportDate)).slice(0, 6);
@@ -123,12 +132,52 @@ export default async function (req: Request): Promise<Response> {
     const buildCategory = (key: string, run: () => any[]) => {
       try { return run() || []; } catch { missing.push(`${key}: 集計できませんでした（未取得。0件ではありません）`); return []; }
     };
+    // 参照元の同一性: 内容ハッシュ・期間・最大実測日を残し、対象日より後の実測は使わない。
+    const maxOf = (values: any[]) => values.filter(Boolean).map((value) => String(value)).sort().at(-1) || null;
+    const minOf = (values: any[]) => values.filter(Boolean).map((value) => String(value)).sort()[0] || null;
+    const venueMaxDate = maxOf((venueRows || []).map((row: any) => row?.samples?.last_date));
+    const venueFirstDate = minOf((venueRows || []).map((row: any) => row?.samples?.first_date));
+    const venueHash = stableHash((venueRows || []).map((row: any) => [
+      row?.venue_code, row?.samples?.last_date,
+      ...(row?.course || []).map((item: any) => `${item?.course}:${item?.runs}:${item?.first}`),
+      `${row?.weather?.baseline?.sample_size}:${row?.weather?.baseline?.head1_rate}`,
+      ...(row?.weather?.groups || []).map((group: any) => `${group?.key}:${group?.sample_size}:${group?.head1_rate}`),
+    ].join(',')).sort().join(';'));
+    const racerMaxDate = maxOf(racerStatRows.map((row: any) => row?.period_to));
+    const racerFirstDate = minOf(racerStatRows.map((row: any) => row?.period_from));
+    const racerHash = stableHash(racerStatRows.map((row: any) => [
+      row?.registration_number, row?.period_to, row?.counters?.runs, row?.counters?.wins,
+    ].join(',')).sort().join(';'));
+    const motorMaxDate = maxOf(activeMeets.flatMap((meet: any) => (Array.isArray(meet?.race_dates) ? meet.race_dates : [])));
+    const motorHash = stableHash(motorRows.map((row: any) => [
+      row?.motor_key, row?.stats?.runs, row?.stats?.avg_finish, row?.relative?.diff,
+    ].join(',')).sort().join(';'));
+    const meetMaxDate = maxOf((conditionRows || []).map((row: any) => row?.race_date));
+    const meetHash = stableHash((conditionRows || []).map((row: any) => [
+      row?.condition_key, row?.condition_score, row?.races_observed, row?.raw?.wins,
+    ].join(',')).sort().join(';'));
+
+    // 対象日時点のスナップショットが無いカテゴリは比較しない(後日の値で代用しない)。
+    const venueGate = asOfGate({maxMeasuredDate: venueMaxDate, reportDate});
+    const racerGate = asOfGate({maxMeasuredDate: racerMaxDate, reportDate});
+    const motorGate = asOfGate({maxMeasuredDate: motorMaxDate, reportDate});
+    const meetGate = asOfGate({maxMeasuredDate: meetMaxDate, reportDate});
+    const unavailable: any = {};
+    if (!venueGate.ok) {
+      unavailable.VENUE = `${venueGate.reason}。対象日時点の集計は未取得で、履歴検証の対象外です。`;
+      unavailable.ENVIRONMENT = unavailable.VENUE;
+    }
+    if (!racerGate.ok) unavailable.RACER = `${racerGate.reason}。対象日時点の累積は未取得で、履歴検証の対象外です。`;
+    if (!motorGate.ok) unavailable.MOTOR = `${motorGate.reason}。対象日時点の開催内集計は未取得で、履歴検証の対象外です。`;
+    if (!meetGate.ok) unavailable.MEET = `${meetGate.reason}。対象日時点の節間評価は未取得です。`;
+    for (const [key, reason] of Object.entries(unavailable)) missing.push(`${key}: ${reason}`);
+
     const findings: any[] = [
-      ...buildCategory('VENUE', () => venueCourseFindings(venueRows || [], venuePeriod)),
-      ...buildCategory('ENVIRONMENT', () => environmentFindings(venueRows || [], venuePeriod)),
-      ...buildCategory('RACER', () => racerFindings(racerStatRows, datePeriod)),
-      ...buildCategory('MOTOR', () => motorObservations(activeMeets, motorRows, datePeriod)),
-      ...buildCategory('MEET', () => meetFindings(conditionRows || [], datePeriod)),
+      ...(venueGate.ok ? buildCategory('VENUE', () => venueCourseFindings(venueRows || [], venuePeriod)) : []),
+      ...(venueGate.ok ? buildCategory('ENVIRONMENT', () => environmentFindings(venueRows || [], venuePeriod)) : []),
+      ...(racerGate.ok ? buildCategory('RACER', () => racerFindings(racerStatRows, datePeriod)) : []),
+      ...(motorGate.ok ? buildCategory('MOTOR', () => motorObservations(activeMeets, motorRows, datePeriod)) : []),
+      ...(meetGate.ok ? buildCategory('MEET', () => meetFindings(conditionRows || [], datePeriod)) : []),
     ];
 
     // 蓄積件数は実測。読めなかった項目は null(0件ではない)として残す。
@@ -176,62 +225,100 @@ export default async function (req: Request): Promise<Response> {
         racer_day_applied_at: racerDay?.applied_at || null,
       },
     };
-    // 蓄積の穴は隠さない(レース数に対して選手履歴が少ない等)。
-    accumulation.coverage_note = raceRows && racerDay && num(racerDay.unique_rows) != null && raceKeys.size
-      ? (Number(racerDay.unique_rows) < raceKeys.size * 2
-        ? `前日の選手履歴(${racerDay.unique_rows}行)がレース数(${raceKeys.size}R)に対して少ないため、選手別の比較は母数不足です。`
-        : null)
+    // 確定レース数から期待出走艇数を出し、実績(選手履歴)との差を隠さない。
+    const expectedSlots = raceRows ? raceKeys.size * 6 : null;
+    const historyUnique = racerDay ? num(racerDay.unique_rows) : null;
+    accumulation.expected_slots = expectedSlots;
+    accumulation.racer_history_missing_slots = expectedSlots != null && historyUnique != null
+      ? Math.max(0, expectedSlots - historyUnique) : null;
+    accumulation.racer_history_coverage_pct = expectedSlots && historyUnique != null
+      ? Math.round((historyUnique / expectedSlots) * 1000) / 10 : null;
+    accumulation.coverage_note = accumulation.racer_history_coverage_pct != null && accumulation.racer_history_coverage_pct < 90
+      ? `確定${raceKeys.size}Rの期待出走${expectedSlots}艇に対して選手履歴は${historyUnique}行（${accumulation.racer_history_coverage_pct}%）で、原履歴の取りこぼしがあります。選手別の比較は母数不足です。`
       : null;
     if (accumulation.coverage_note) missing.push(`RACER: ${accumulation.coverage_note}`);
     accumulation.lines = accumulationLines(accumulation);
 
     const prerequisites: any = {
-      racer_lab: {ready: !!racerBuild && String(racerBuild.last_date || '') >= reportDate, last_date: racerBuild?.last_date || null, built_at: racerBuild?.built_at || null, status: racerBuild?.status || null},
-      motor_lab: {
-        // 開催×モーターの実測が対象日に存在することを前提とする(日次カーソルの有無では判定しない)。
-        ready: activeMeets.length > 0 && motorRows.length > 0,
-        last_date: motorBuild?.last_date || null, built_at: motorBuild?.built_at || null, status: motorBuild?.status || null,
-        meets: activeMeets.length, motors: motorRows.length,
+      racer_lab: {
+        ready: !!racerBuild && String(racerBuild.last_date || '') >= reportDate && racerGate.ok,
+        last_date: racerBuild?.last_date || null, built_at: racerBuild?.built_at || null,
+        status: racerBuild?.status || null, as_of_ok: racerGate.ok, max_measured_date: racerMaxDate,
       },
-      venue_lab: {ready: (venueRows || []).some((row: any) => row?.data_status === 'READY'), built_at: venueBuiltAt, rows: (venueRows || []).length},
+      motor_lab: {
+        // 開催×モーターの実測が対象日に存在し、かつ対象日時点の開催内集計であることを前提とする。
+        ready: activeMeets.length > 0 && motorRows.length > 0 && motorGate.ok,
+        last_date: motorBuild?.last_date || null, built_at: motorBuild?.built_at || null, status: motorBuild?.status || null,
+        meets: activeMeets.length, motors: motorRows.length, as_of_ok: motorGate.ok, max_measured_date: motorMaxDate,
+      },
+      venue_lab: {
+        ready: venueGate.ok && (venueRows || []).some((row: any) => row?.data_status === 'READY'),
+        built_at: venueBuiltAt, rows: (venueRows || []).length, as_of_ok: venueGate.ok, max_measured_date: venueMaxDate,
+      },
       racer_day: {ready: racerDay?.status === 'APPLIED', status: racerDay?.status || null, applied_at: racerDay?.applied_at || null},
     };
     const gate = reportStatus(prerequisites);
     const reasons = [...gate.reasons];
     if (!prerequisites.racer_day.ready) reasons.push(`前日(${reportDate})の選手研究室の日別集計が未完了です（${racerDay?.status || '未作成'}）`);
+    if (Object.keys(unavailable).length) {
+      reasons.push(`対象日時点のスナップショットが無いカテゴリがあります（${Object.keys(unavailable).join('・')}）`);
+    }
+    if (accumulation.coverage_note) {
+      reasons.push(`選手履歴の蓄積が不足しています（カバー率${accumulation.racer_history_coverage_pct ?? '未取得'}%）。次段階の収集補完が必要です`);
+    }
     const status = reasons.length ? 'PARTIAL' : 'COMPLETE';
 
-    // レポートキー: 初版は日付+定義版。訂正は別revisionとして新規保存する。
-    const baseKey = `${reportDate}|${AI_LAB_DEFINITION_VERSION}`;
-    const revision = latest ? (latest.status === 'PARTIAL' ? Number(latest.revision) || 1 : (Number(latest.revision) || 1) + 1) : 1;
-    const reportKey = revision > 1 ? `${baseKey}|r${revision}` : baseKey;
+    // レポートキー: 初版は日付+定義版。訂正は別revisionとして新規保存する(revisionPlan)。
+    const revision = plan.revision;
+    const reportKey = plan.report_key;
 
     // 発見台帳: 安定IDで初出日・最終確認日・状態推移を進める(過去レポートは触らない)。
+    const ledgerKeys = [...new Set([...findings.map((finding) => String(finding.finding_key)), ...supersededKeys])];
     const previousRows: any[] = [];
-    for (let i = 0; i < findings.length; i += 100) {
-      const chunk = findings.slice(i, i + 100).map((finding) => finding.finding_key);
+    for (let i = 0; i < ledgerKeys.length; i += 100) {
+      const chunk = ledgerKeys.slice(i, i + 100);
       const rows = await softRead('FINDINGS', () => readV8Rows(sr.AiResearchFinding, {finding_key: {$in: chunk}},
         {budget: Math.min(budget, Date.now() + 10000), maxPages: 2,
-          fields: ['id', 'finding_key', 'first_seen_date', 'last_confirmed_date', 'status', 'occurrences', 'transitions', 'metric']}));
+          fields: ['id', 'finding_key', 'first_seen_date', 'last_confirmed_date', 'status', 'occurrences', 'transitions', 'metric', 'corrections', 'evidence_repeats', 'last_evidence_key']}));
       if (rows) previousRows.push(...rows);
     }
     const previousByKey = new Map(previousRows.map((row: any) => [String(row.finding_key), row]));
     const ledgerUpdates: any[] = [];
     const ledgerCreates: any[] = [];
+    const correctionOption = plan.action === 'CORRECT'
+      ? {reason: changeReason, byReportKey: reportKey, sourceReportKey: latest?.report_key || null} : null;
     const reportFindings = findings.map((finding) => {
       const previous: any = previousByKey.get(finding.finding_key) || null;
-      const advanced = advanceFinding(previous, finding, reportDate, reportKey);
+      const advanced = advanceFinding(previous, finding, reportDate, reportKey,
+        correctionOption ? {correction: correctionOption} : {});
       if (previous?.id) ledgerUpdates.push({id: previous.id, ...advanced});
       else ledgerCreates.push(advanced);
       return {
         ...finding,
+        evidence_key: advanced.last_evidence_key,
+        evidence: advanced.evidence,
         status: advanced.status,
         first_seen_date: advanced.first_seen_date,
         last_confirmed_date: advanced.last_confirmed_date,
         occurrences: advanced.occurrences,
+        evidence_repeats: advanced.evidence_repeats,
         transitions: advanced.transitions.slice(-6),
       };
     });
+    // 訂正で消えた発見は、台帳でも「訂正済み・未確認」として残す(行は消さない)。
+    const currentKeys = new Set(findings.map((finding) => String(finding.finding_key)));
+    const orphanUpdates = supersededKeys.filter((key) => !currentKeys.has(key))
+      .map((key) => previousByKey.get(key)).filter(Boolean)
+      .map((row: any) => ({
+        id: row.id,
+        status: 'UNCONFIRMED',
+        correction_reason: changeReason,
+        corrections: [...(Array.isArray(row.corrections) ? row.corrections : []),
+          {date: reportDate, reason: changeReason, corrected_by_report_key: reportKey, source_report_key: latest?.report_key || null}].slice(-10),
+        transitions: [...(Array.isArray(row.transitions) ? row.transitions : []),
+          {date: reportDate, status: 'CORRECTED', diff_pt: null, report_key: reportKey}].slice(-30),
+      }));
+    ledgerUpdates.push(...orphanUpdates);
     let ledgerSaved = true;
     try {
       if (ledgerCreates.length) await sr.AiResearchFinding.bulkCreate(ledgerCreates);
@@ -253,7 +340,7 @@ export default async function (req: Request): Promise<Response> {
     }));
     if (sweepUpdates.length) await sr.AiResearchFinding.bulkUpdate(sweepUpdates).catch(() => {});
 
-    const categories = categoryBlocks({findings: reportFindings, accumulation, missing});
+    const categories = categoryBlocks({findings: reportFindings, accumulation, missing, unavailable});
     const comparisons = reportFindings.filter((finding) => finding.kind === 'COMPARISON').length;
     const summaryLines = [
       `${reportDate}の確定データから${reportFindings.length}件を観察しました（条件比較${comparisons}件・観測事実${reportFindings.length - comparisons}件）。`,
@@ -280,6 +367,16 @@ export default async function (req: Request): Promise<Response> {
       status,
       generated_at: new Date().toISOString(),
       as_of: new Date().toISOString(),
+      corrects: plan.corrects || latest?.corrects || null,
+      correction_state: 'CURRENT',
+      // 参照元の同一性。同じ根拠を繰り返し掲載しても台帳の確認回数は増やさない。
+      snapshots: {
+        venue_lab: {source: 'VenueLabStat', content_hash: venueHash, period_from: venueFirstDate, period_to: venueMaxDate, max_measured_date: venueMaxDate, built_at: venueBuiltAt, as_of_ok: venueGate.ok, note: venueGate.reason},
+        racer_lab: {source: 'RacerLabStat', content_hash: racerHash, period_from: racerFirstDate, period_to: racerMaxDate, max_measured_date: racerMaxDate, built_at: racerBuild?.built_at || null, as_of_ok: racerGate.ok, note: racerGate.reason},
+        motor_lab: {source: 'MotorLabStat', content_hash: motorHash, period_from: reportDate, period_to: motorMaxDate, max_measured_date: motorMaxDate, built_at: motorMeetBuiltAt, as_of_ok: motorGate.ok, note: motorGate.reason},
+        meet_condition: {source: 'V9MeetCondition', content_hash: meetHash, period_from: reportDate, period_to: meetMaxDate, max_measured_date: meetMaxDate, as_of_ok: meetGate.ok, note: meetGate.reason},
+        accumulation: {source: 'Race/V7WeatherObservation/RacerLabDay', content_hash: null, period_from: reportDate, period_to: reportDate, max_measured_date: reportDate, as_of_ok: true, note: null},
+      },
       period: {...datePeriod, venue_snapshot: venuePeriod, as_of_rows: {
         venue_lab: venueBuiltAt, racer_lab: racerBuild?.built_at || null,
         motor_lab: motorBuild?.built_at || null, motor_meet: motorMeetBuiltAt, racer_day: racerDay?.applied_at || null,
@@ -291,7 +388,7 @@ export default async function (req: Request): Promise<Response> {
       summary_lines: summaryLines,
       missing: [...missing, ...reasons.map((reason) => `PREREQ: ${reason}`)],
       sources,
-      change_reason: changeReason,
+      change_reason: changeReason || latest?.change_reason || null,
       history: [...(Array.isArray(latest?.history) ? latest.history : []),
         {at: new Date().toISOString(), revision, status, reason: changeReason || (latest?.status === 'PARTIAL' ? 'PARTIAL_RETRY' : 'INITIAL'), findings: reportFindings.length}],
       stats: {
@@ -302,18 +399,34 @@ export default async function (req: Request): Promise<Response> {
     };
 
     // 部分版は同じ行を更新し、確定版は更新しない(訂正は別revisionで作成)。
-    if (latest?.status === 'PARTIAL' && latest?.report_key === reportKey) {
+    if (plan.action === 'UPDATE_PARTIAL' && latest?.id) {
       await sr.AiResearchReport.update(latest.id, doc);
     } else {
       await sr.AiResearchReport.create(doc);
+      // 訂正版を保存したら、旧版は削除せず「誤り」として明示する。
+      if (plan.action === 'CORRECT' && latest?.id) {
+        await sr.AiResearchReport.update(latest.id, {
+          correction_state: 'SUPERSEDED',
+          invalid: true,
+          invalid_reason: changeReason,
+          superseded_by: reportKey,
+          superseded_at: new Date().toISOString(),
+        });
+      }
     }
 
     return Response.json({
       ok: true, report_date: reportDate, report_key: reportKey, revision, status,
       findings: reportFindings.length, comparisons,
       categories: categories.map((block: any) => ({key: block.key, status: block.status, findings: block.findings})),
-      accumulation: {races_unique_keys: accumulation.races_unique_keys, racer_history_unique_rows: accumulation.racer_history_unique_rows,
+      accumulation: {races_unique_keys: accumulation.races_unique_keys, races_finished: accumulation.races_finished,
+        expected_slots: accumulation.expected_slots, racer_history_unique_rows: accumulation.racer_history_unique_rows,
+        racer_history_coverage_pct: accumulation.racer_history_coverage_pct,
         weather_unique_races: accumulation.weather_unique_races, motor_rows: accumulation.motor_rows},
+      unavailable: Object.keys(unavailable),
+      snapshots: Object.fromEntries(Object.entries(doc.snapshots).map(([key, value]: any) => [key, {
+        max_measured_date: value.max_measured_date, as_of_ok: value.as_of_ok, content_hash: value.content_hash,
+      }])),
       prerequisites, missing: doc.missing, elapsed_ms: doc.stats.elapsed_ms,
     });
   } catch (error: any) {

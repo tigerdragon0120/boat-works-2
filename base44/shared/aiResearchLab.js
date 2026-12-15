@@ -119,6 +119,21 @@ export function makeFinding(input) {
   };
 }
 
+/**
+ * 同じ根拠かどうかの識別子。数値と期間が同じなら「同じスナップショットの再掲」とみなす。
+ * 日付ではなく数値そのものを見るため、根拠が変わらない限り確認回数を増やさない。
+ */
+export function evidenceKeyOf(finding) {
+  const metric = finding?.metric || {};
+  const digest = [
+    metric.condition_n, metric.condition_hits, metric.baseline_n, metric.baseline_hits,
+    metric.diff_pt, metric.ci_low_pt, metric.ci_high_pt, metric.condition_rate, metric.baseline_rate,
+    metric.average_finish, metric.diff_finish,
+  ].map((value) => (value == null ? '' : String(value))).join(',');
+  const date = finding?.period?.to || finding?.period?.from || '';
+  return stableHash([finding?.finding_key, digest, date].join('|'));
+}
+
 const REFERENCE_NOTE = '双方の母数が30件未満のため参考値です。';
 const BASE_CAVEATS = [
   '条件群と比較群は独立に集計していますが、同じ日に同じ条件で揃えられない場合は集計期間の差が残ります。',
@@ -415,7 +430,9 @@ export function meetFindings(rows = [], period = {}) {
         comparison: {label: '節間評価60未満'},
         metric,
         period,
-        caveats: [...BASE_CAVEATS, '節間評価は実走からの参考値で、気象補正は行っていません。会場・相手層・艇番の違いが残ります。'],
+        caveats: [...BASE_CAVEATS,
+          '節間評価は同じ実走から算出しているため、同じ時点の実績との比較は循環的で、記述統計にとどまります。予測能力の証拠ではありません。',
+          '節間評価は実走からの参考値で、気象補正は行っていません。会場・相手層・艇番の違いが残ります。'],
         note: level === 'REFERENCE' ? REFERENCE_NOTE : null,
       }));
     }
@@ -475,7 +492,10 @@ export function accumulationLines(accumulation) {
   push('確定レース', a.races_unique_keys, 'R', a.races_scope);
   push('レースキー重複', a.races_duplicate_keys, '件', a.races_scope);
   push('結果確定', a.races_finished, 'R', a.races_scope);
+  push('期待出走艇数', a.expected_slots, '艇', a.races_scope);
   push('選手履歴(ユニーク)', a.racer_history_unique_rows, '行', a.racer_history_scope);
+  push('選手履歴(未取得艇)', a.racer_history_missing_slots, '艇', a.racer_history_scope);
+  push('選手履歴カバー率', a.racer_history_coverage_pct, '%', a.racer_history_scope);
   push('選手履歴(生)', a.racer_history_rows, '行', a.racer_history_scope);
   push('RESULT_ACTUAL気象(ユニーク)', a.weather_unique_races, 'R', a.weather_scope);
   push('節間評価の保存', a.meet_condition_rows, '行', a.meet_condition_scope);
@@ -483,16 +503,55 @@ export function accumulationLines(accumulation) {
   return lines;
 }
 
-/** 前提の充足状況からレポートの状態を決める。 */
+// 前回の更新が終わっていない状態。前提として「完了」とは扱わない。
+const BLOCKING_STATUS = ['running', 'error', 'partial'];
+
+/** 前提の充足状況からレポートの状態を決める。前提が未完了なら部分版にする。 */
 export function reportStatus(prerequisites = {}) {
   const reasons = [];
   const racer = prerequisites.racer_lab || {};
   const motor = prerequisites.motor_lab || {};
   const venue = prerequisites.venue_lab || {};
   if (!racer.ready) reasons.push(`選手研究室が対象日まで更新されていません（最終${racer.last_date || '未取得'}）`);
+  else if (BLOCKING_STATUS.includes(String(racer.status || ''))) reasons.push(`選手研究室の前回更新が未完了です（状態: ${racer.status}）`);
   if (!motor.ready) reasons.push(`モーター研究室が対象日まで更新されていません（最終${motor.last_date || '未取得'}）`);
+  else if (BLOCKING_STATUS.includes(String(motor.status || ''))) reasons.push(`モーター研究室の前回更新が未完了です（状態: ${motor.status}）`);
   if (!venue.ready) reasons.push('24場研究室の参照表に実測がありません');
   return {status: reasons.length ? 'PARTIAL' : 'COMPLETE', reasons};
+}
+
+/**
+ * 対象日時点のスナップショットかどうか。参照元が対象日より後の実測を含む場合は使わない
+ * (過去日のレポートに後日のデータを混ぜない)。
+ */
+export function asOfGate({maxMeasuredDate = null, reportDate = null} = {}) {
+  if (!reportDate) return {ok: false, reason: '対象日が不正です'};
+  if (!maxMeasuredDate) return {ok: false, reason: '参照元の最大実測日が未取得です'};
+  if (String(maxMeasuredDate) > String(reportDate)) {
+    return {ok: false, reason: `参照元が対象日より後の実測（${maxMeasuredDate}）を含みます`};
+  }
+  return {ok: true, reason: null};
+}
+
+/** 保存の段取り。部分版は同じ行を更新し、確定版の訂正は別revisionにして旧版を誤りとして残す。 */
+export function revisionPlan(latest, options = {}) {
+  const reportDate = String(options?.reportDate || latest?.report_date || '');
+  const baseKey = `${reportDate}|${AI_LAB_DEFINITION_VERSION}`;
+  const force = options?.force === true;
+  const reason = String(options?.reason || '').trim() || null;
+  if (!latest) return {action: 'CREATE', revision: 1, report_key: baseKey, corrects: null};
+  const current = Number(latest.revision) || 1;
+  if (latest.status === 'PARTIAL') {
+    return {action: 'UPDATE_PARTIAL', revision: current, report_key: latest.report_key || baseKey, corrects: null};
+  }
+  if (!force) return {action: 'SKIP', revision: current, report_key: latest.report_key || baseKey, corrects: null};
+  if (!reason) return {action: 'REASON_REQUIRED', revision: current, report_key: latest.report_key || baseKey, corrects: null};
+  return {
+    action: 'CORRECT',
+    revision: current + 1,
+    report_key: `${baseKey}|r${current + 1}`,
+    corrects: latest.report_key || baseKey,
+  };
 }
 
 /** 発見の状態遷移。過去レポートは書き換えず、台帳の状態だけを進める。 */
@@ -507,12 +566,20 @@ export function nextFindingStatus(previous, metric) {
   return 'SUPPORTED';
 }
 
-/** 台帳の1行を、今回の観測で進める。 */
-export function advanceFinding(previous, finding, date, reportKey) {
-  const status = nextFindingStatus(previous, finding.metric);
+/**
+ * 台帳の1行を、今回の観測で進める。
+ * 数値も期間も同じなら「同じスナップショットの再掲」として扱い、新規支持・確認回数を増やさない。
+ */
+export function advanceFinding(previous, finding, date, reportKey, options = {}) {
+  const evidenceKey = finding?.evidence_key || evidenceKeyOf(finding);
+  const sameEvidence = !!(previous && previous.last_evidence_key && evidenceKey
+    && previous.last_evidence_key === evidenceKey);
+  const correction = options?.correction || null;
+  const status = sameEvidence ? (previous?.status || 'NEW') : nextFindingStatus(previous, finding.metric);
   const transition = {
     date,
     status,
+    same_evidence: sameEvidence,
     diff_pt: num(finding.metric?.diff_pt),
     ci_low_pt: num(finding.metric?.ci_low_pt),
     ci_high_pt: num(finding.metric?.ci_high_pt),
@@ -521,6 +588,15 @@ export function advanceFinding(previous, finding, date, reportKey) {
     report_key: reportKey,
   };
   const transitions = [...(Array.isArray(previous?.transitions) ? previous.transitions : []), transition].slice(-30);
+  const corrections = [...(Array.isArray(previous?.corrections) ? previous.corrections : [])];
+  if (correction?.reason) {
+    corrections.push({
+      date,
+      reason: correction.reason,
+      corrected_by_report_key: correction.byReportKey || reportKey,
+      source_report_key: correction.sourceReportKey || null,
+    });
+  }
   return {
     finding_key: finding.finding_key,
     category: finding.category,
@@ -538,23 +614,32 @@ export function advanceFinding(previous, finding, date, reportKey) {
     note: finding.note,
     definition_version: AI_LAB_DEFINITION_VERSION,
     first_seen_date: previous?.first_seen_date || date,
-    last_confirmed_date: date,
+    last_confirmed_date: sameEvidence ? (previous?.last_confirmed_date || date) : date,
     status,
-    occurrences: (num(previous?.occurrences) || 0) + 1,
+    occurrences: sameEvidence ? (num(previous?.occurrences) || 1) : (num(previous?.occurrences) || 0) + 1,
+    evidence_repeats: sameEvidence ? (num(previous?.evidence_repeats) || 0) + 1 : (num(previous?.evidence_repeats) || 0),
+    last_evidence_key: evidenceKey || previous?.last_evidence_key || null,
+    evidence: finding.evidence || previous?.evidence || null,
+    correction_reason: corrections.length ? corrections[corrections.length - 1].reason : (previous?.correction_reason || null),
+    corrections: corrections.slice(-10),
     transitions,
     last_report_key: reportKey,
   };
 }
 
 /** カテゴリ別の状態と説明。母数不足でも「データ蓄積」の事実は必ず出す。 */
-export function categoryBlocks({findings = [], accumulation = null, missing = []} = {}) {
+export function categoryBlocks({findings = [], accumulation = null, missing = [], unavailable = null} = {}) {
   return CATEGORY_ORDER.map((key) => {
     const items = findings.filter((finding) => finding.category === key);
     const observations = items.filter((finding) => finding.kind === 'OBSERVATION').length;
     const comparisons = items.length - observations;
     let status = 'OK';
     let note = null;
-    if (key === 'ACCUMULATION') {
+    if (unavailable && unavailable[key]) {
+      // 対象日時点のスナップショットが無いカテゴリは、別時点の値で代用しない。
+      status = 'UNAVAILABLE';
+      note = unavailable[key];
+    } else if (key === 'ACCUMULATION') {
       const measured = accumulation?.races_unique_keys;
       status = measured == null ? 'NO_DATA' : measured > 0 ? 'OK' : 'NO_DATA';
       note = measured == null ? '対象日の蓄積件数を取得できませんでした（0件ではありません）。' : null;

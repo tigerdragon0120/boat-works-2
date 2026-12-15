@@ -170,9 +170,11 @@ export default function AiResearchLab() {
                       <p className="mt-1 text-[12px] leading-relaxed text-slate-600">
                         {activeBlock?.note || "この観点で比較できる母数が揃っていません。"}
                       </p>
-                      <p className="mt-1 text-[11px] text-slate-500">
-                        母数（双方10件以上）が揃うまでは、データ蓄積の件数と実測の節間成績だけを表示します。
-                      </p>
+                      {activeBlock?.status === "INSUFFICIENT" ? (
+                        <p className="mt-1 text-[11px] text-slate-500">
+                          母数（双方10件以上）が揃うまでは、データ蓄積の件数と実測の節間成績だけを表示します。
+                        </p>
+                      ) : null}
                     </div>
                   )}
                 </div>

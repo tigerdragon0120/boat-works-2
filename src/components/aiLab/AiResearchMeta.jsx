@@ -35,11 +35,14 @@ export default function AiResearchMeta({ report }) {
         <div className="rounded-lg bg-slate-50 px-2.5 py-2">
           <div className="text-[10px] font-bold text-slate-500">前提の更新状況</div>
           <div className="mt-1 space-y-0.5">
-            <Line label="選手研究室" value={prerequisites.racer_lab?.ready ? `対象日まで更新済み` : `未完了（${prerequisites.racer_lab?.last_date || "未取得"}）`}
+            <Line label="選手研究室" value={prerequisites.racer_lab?.ready ? "対象日まで更新済み"
+              : prerequisites.racer_lab?.as_of_ok === false ? `対象日時点の累積なし（最大実測 ${prerequisites.racer_lab?.max_measured_date || "未取得"}）`
+                : `未完了（${prerequisites.racer_lab?.last_date || "未取得"}）`}
               tone={prerequisites.racer_lab?.ready ? "text-emerald-700" : "text-amber-700"} />
             <Line label="モーター研究室" value={prerequisites.motor_lab?.ready ? `${prerequisites.motor_lab?.meets || 0}開催/${prerequisites.motor_lab?.motors || 0}行` : "対象日の実測なし"}
               tone={prerequisites.motor_lab?.ready ? "text-emerald-700" : "text-amber-700"} />
-            <Line label="24場研究室" value={prerequisites.venue_lab?.ready ? `${prerequisites.venue_lab?.rows || 0}場` : "実測なし"}
+            <Line label="24場研究室" value={prerequisites.venue_lab?.ready ? `${prerequisites.venue_lab?.rows || 0}場（最大実測 ${prerequisites.venue_lab?.max_measured_date || "未取得"}）`
+              : prerequisites.venue_lab?.as_of_ok === false ? `対象日時点のスナップショットなし（最大実測 ${prerequisites.venue_lab?.max_measured_date || "未取得"}）` : "実測なし"}
               tone={prerequisites.venue_lab?.ready ? "text-emerald-700" : "text-amber-700"} />
             <Line label="日別集計" value={prerequisites.racer_day?.status || "未作成"}
               tone={prerequisites.racer_day?.ready ? "text-emerald-700" : "text-amber-700"} />
@@ -64,6 +67,21 @@ export default function AiResearchMeta({ report }) {
           </Link>
         ))}
       </div>
+
+      {Array.isArray(report.revisions) && report.revisions.length > 1 ? (
+        <div className="mt-2 rounded-lg border border-rose-200 bg-rose-50 px-2.5 py-2 text-[11px] leading-relaxed text-rose-900">
+          <div className="text-[10px] font-bold">この日付の版（{report.revisions.length}）</div>
+          <ul className="mt-1 space-y-0.5 pl-3">
+            {report.revisions.map((item) => (
+              <li key={item.report_key} className="list-disc">
+                {item.revision > 1 ? `訂正${item.revision}` : "初版"}（{timeText(item.generated_at)}）
+                {item.invalid ? ` — 誤り: ${item.invalid_reason || "訂正版あり"}` : " — 現行"}
+                {!item.invalid && item.change_reason ? ` — 変更理由: ${item.change_reason}` : ""}
+              </li>
+            ))}
+          </ul>
+        </div>
+      ) : null}
 
       {history.length ? (
         <div className="mt-2 border-t border-slate-100 pt-2 text-[10px] text-slate-500">

@@ -5,8 +5,18 @@ import {readV8Rows} from '../../shared/v8Repository.js';
 import {AI_LAB_DEFINITION_VERSION, CATEGORY_LABELS} from '../../shared/aiResearchLab.js';
 
 const HEADERS = {'Cache-Control': 'public, max-age=120'};
-const LIST_FIELDS = ['report_key', 'report_date', 'definition_version', 'revision', 'status', 'generated_at', 'summary_lines', 'categories', 'stats'];
-const CARD_FIELDS = ['report_key', 'report_date', 'revision', 'status', 'generated_at', 'summary_lines', 'categories', 'missing', 'stats'];
+const LIST_FIELDS = ['report_key', 'report_date', 'definition_version', 'revision', 'status', 'generated_at', 'summary_lines', 'categories', 'stats',
+  'invalid', 'invalid_reason', 'superseded_by', 'correction_state', 'corrects', 'change_reason'];
+const CARD_FIELDS = ['report_key', 'report_date', 'revision', 'status', 'generated_at', 'summary_lines', 'categories', 'missing', 'stats', 'invalid'];
+
+// 同じ日付に訂正版がある場合は、無効化されていない最新revisionだけを現行として扱う。
+const pickCurrent = (rows: any[] = []) => {
+  const list = rows || [];
+  const live = list.filter((row) => row?.invalid !== true);
+  const pool = live.length ? live : list;
+  return [...pool].sort((a, b) => String(b.report_date).localeCompare(String(a.report_date))
+    || (Number(b.revision) || 1) - (Number(a.revision) || 1))[0] || null;
+};
 
 export default async function (req: Request): Promise<Response> {
   const base44 = createClientFromRequest(req);
@@ -21,7 +31,7 @@ export default async function (req: Request): Promise<Response> {
       // トップ画面用: 直近レポート1件だけを軽く読む。
       const rows = await readV8Rows(sr.AiResearchReport, {definition_version: AI_LAB_DEFINITION_VERSION},
         {budget, maxPages: 1, sort: '-report_date', fields: CARD_FIELDS});
-      const latest: any = rows[0] || null;
+      const latest: any = pickCurrent(rows);
       return Response.json({ok: true, mode, available: !!latest, report: latest ? {
         report_key: latest.report_key, report_date: latest.report_date, revision: latest.revision,
         status: latest.status, generated_at: latest.generated_at, summary_lines: latest.summary_lines || [],
@@ -37,11 +47,26 @@ export default async function (req: Request): Promise<Response> {
         readV8Rows(sr.AiResearchReport, {definition_version: AI_LAB_DEFINITION_VERSION},
           {budget, maxPages: 1, sort: '-report_date', fields: ['report_date', 'report_key', 'revision', 'status', 'generated_at', 'stats']}),
       ]);
-      const latest: any = latestRows[0] || null;
-      const dates = (dateRows || []).map((row: any) => ({
-        report_date: row.report_date, report_key: row.report_key, revision: row.revision || 1,
-        status: row.status, generated_at: row.generated_at, findings: row.stats?.findings ?? null,
-      })).sort((a: any, b: any) => String(b.report_date).localeCompare(String(a.report_date)));
+      const latest: any = pickCurrent(latestRows);
+      const byDate = new Map();
+      for (const row of dateRows || []) {
+        const date = String(row.report_date || '');
+        if (!date) continue;
+        const current: any = byDate.get(date);
+        const revision = Number(row.revision) || 1;
+        const currentRevision = current ? (Number(current.revision) || 1) : 0;
+        // 同じ日付は最新revisionだけを履歴に並べる(旧版はレポート画面で誤りとして示す)。
+        const better = !current || revision > currentRevision
+          || (revision === currentRevision && row.invalid !== true && current.invalid === true);
+        if (better) {
+          byDate.set(date, {
+            report_date: date, report_key: row.report_key, revision,
+            status: row.status, generated_at: row.generated_at, findings: row.stats?.findings ?? null,
+            corrected: revision > 1, invalid: row.invalid === true,
+          });
+        }
+      }
+      const dates = [...byDate.values()].sort((a: any, b: any) => String(b.report_date).localeCompare(String(a.report_date)));
       return Response.json({ok: true, mode, available: !!latest, dates, latest: latest ? {
         report_key: latest.report_key, report_date: latest.report_date, revision: latest.revision,
         status: latest.status, generated_at: latest.generated_at, summary_lines: latest.summary_lines || [],
@@ -56,8 +81,17 @@ export default async function (req: Request): Promise<Response> {
       const rows = await readV8Rows(sr.AiResearchReport, filter, {budget, maxPages: 1, sort: '-report_date', fields: LIST_FIELDS.concat([
         'as_of', 'period', 'accumulation', 'prerequisites', 'findings', 'missing', 'sources', 'change_reason', 'history',
       ])});
-      const report: any = rows[0] || null;
+      const report: any = pickCurrent(rows);
       if (!report) return Response.json({ok: true, mode, report: null}, {headers: HEADERS});
+      // 同じ日付の版(訂正前を含む)を並べ、旧版は誤りとして明示する。
+      const revisions = (rows || []).filter((row: any) => row.report_date === report.report_date)
+        .map((row: any) => ({
+          report_key: row.report_key, revision: row.revision || 1, status: row.status,
+          generated_at: row.generated_at, invalid: row.invalid === true,
+          invalid_reason: row.invalid_reason || null, superseded_by: row.superseded_by || null,
+          change_reason: row.change_reason || null, findings: (row.findings || []).length,
+        }))
+        .sort((a: any, b: any) => (Number(b.revision) || 1) - (Number(a.revision) || 1));
 
       // 発見の状態推移は台帳から読む(レポート本文は固定保存のまま)。
       const keys = (report.findings || []).map((finding: any) => String(finding.finding_key)).filter(Boolean);
@@ -65,7 +99,8 @@ export default async function (req: Request): Promise<Response> {
       if (keys.length) {
         const rows2 = await readV8Rows(sr.AiResearchFinding, {finding_key: {$in: keys.slice(0, 100)}},
           {budget: Math.min(budget, Date.now() + 8000), maxPages: 2,
-            fields: ['finding_key', 'status', 'first_seen_date', 'last_confirmed_date', 'occurrences', 'transitions']}).catch(() => []);
+            fields: ['finding_key', 'status', 'first_seen_date', 'last_confirmed_date', 'occurrences', 'transitions',
+              'evidence_repeats', 'corrections', 'correction_reason']}).catch(() => []);
         ledgerRows.push(...(rows2 || []));
       }
       const ledger = new Map(ledgerRows.map((row: any) => [String(row.finding_key), row]));
@@ -73,7 +108,7 @@ export default async function (req: Request): Promise<Response> {
         ...finding,
         ledger: ledger.get(String(finding.finding_key)) || null,
       }));
-      return Response.json({ok: true, mode, report: {...report, findings}}, {headers: HEADERS});
+      return Response.json({ok: true, mode, report: {...report, findings, revisions}}, {headers: HEADERS});
     }
 
     return Response.json({ok: false, error: 'INVALID_MODE'}, {status: 400});

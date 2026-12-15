@@ -50,6 +50,8 @@ export default function AiResearchFindingCard({ finding }) {
         {ledger?.first_seen_date ? <span>初出 {ledger.first_seen_date}</span> : null}
         {ledger?.last_confirmed_date ? <span>最終確認 {ledger.last_confirmed_date}</span> : null}
         {ledger?.occurrences ? <span>確認{ledger.occurrences}回</span> : null}
+        {ledger?.evidence_repeats ? <span className="text-slate-400">同一根拠の再掲{ledger.evidence_repeats}回</span> : null}
+        {ledger?.correction_reason ? <span className="text-rose-700">訂正: {ledger.correction_reason}</span> : null}
         {link ? (
           <Link to={link} className="inline-flex items-center gap-0.5 font-semibold text-sky-700 hover:underline">
             元の研究室<ArrowUpRight className="h-3 w-3" />

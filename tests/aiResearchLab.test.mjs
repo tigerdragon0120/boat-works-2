@@ -8,6 +8,7 @@ import {
   stableHash, findingKey, comparisonMetric, findingLevel, makeFinding,
   venueCourseFindings, environmentFindings, racerFindings, motorObservations, meetFindings,
   accumulationLines, reportStatus, nextFindingStatus, advanceFinding, categoryBlocks,
+  evidenceKeyOf, asOfGate, revisionPlan,
 } from '../base44/shared/aiResearchLab.js';
 
 const courseRow = (course, runs, first) => ({course, runs, first, second: 0, third: 0});
@@ -150,9 +151,13 @@ test('節間は評価60以上と60未満を独立に比較し、観測事実も�
   const comparison = findings.find((finding) => finding.kind === 'COMPARISON');
   assert.ok(comparison);
   assert.equal(comparison.metric.condition_n, 60);
-  assert.equal(comparison.metric.baseline_n, 60);
+  // 比較群は評価60未満のすべて: 20走×3名(6勝) + 評価55の5走1勝 = 65走/7勝。
+  assert.equal(comparison.metric.baseline_n, 65);
   assert.equal(comparison.metric.condition_hits, 30);
-  assert.equal(comparison.metric.baseline_hits, 6);
+  assert.equal(comparison.metric.baseline_hits, 7);
+  // 節間評価は同じ実走から作るため、同時点の比較は循環的な記述統計であることを明示する。
+  assert.ok(comparison.caveats.some((text) => text.includes('循環的')));
+  assert.ok(comparison.caveats.some((text) => text.includes('予測能力の証拠ではありません')));
   const observation = findings.find((finding) => finding.kind === 'OBSERVATION');
   assert.ok(observation);
   assert.equal(observation.scope.registration_number, '3001');
@@ -171,8 +176,10 @@ test('発見IDは日付を含めず、比較条件が変われば別IDになる'
 
 test('時系列の漏洩を避ける: 同じ条件の発見は日付が変わっても同じIDで推移する', () => {
   const rows = [venueStat('01', [courseRow(1, 100, 60)]), venueStat('02', [courseRow(1, 100, 40)])];
+  // 2日目は根拠(数値)が進んだ状態。IDは日付を含まないので同じIDのまま推移する。
+  const rows2 = [venueStat('01', [courseRow(1, 100, 62)]), venueStat('02', [courseRow(1, 100, 40)])];
   const day1 = venueCourseFindings(rows, {from: '2026-12-13', to: '2026-12-13', kind: 'DATE'});
-  const day2 = venueCourseFindings(rows, {from: '2026-12-14', to: '2026-12-14', kind: 'DATE'});
+  const day2 = venueCourseFindings(rows2, {from: '2026-12-14', to: '2026-12-14', kind: 'DATE'});
   const key = day1.find((finding) => finding.scope.venue_code === '01').finding_key;
   assert.equal(day2.find((finding) => finding.scope.venue_code === '01').finding_key, key);
   const first = advanceFinding(null, day1.find((finding) => finding.scope.venue_code === '01'), '2026-12-13', '2026-12-13|AI_LAB_1');
@@ -186,14 +193,31 @@ test('時系列の漏洩を避ける: 同じ条件の発見は日付が変わっ
   assert.equal(second.transitions.length, 2);
 });
 
-test('再実行しても発見台帳の初出日は変わらず、確認回数だけ増える', () => {
+test('再実行しても同じ根拠なら新規支持・確認回数を増やさない', () => {
   const rows = [venueStat('01', [courseRow(1, 100, 60)]), venueStat('02', [courseRow(1, 100, 40)])];
   const finding = venueCourseFindings(rows, period).find((item) => item.scope.venue_code === '01');
   let row = advanceFinding(null, finding, '2026-12-14', '2026-12-14|AI_LAB_1');
+  assert.equal(row.occurrences, 1);
   row = advanceFinding(row, finding, '2026-12-14', '2026-12-14|AI_LAB_1');
   assert.equal(row.first_seen_date, '2026-12-14');
-  assert.equal(row.occurrences, 2);
+  assert.equal(row.last_confirmed_date, '2026-12-14');
+  assert.equal(row.occurrences, 1);
+  assert.equal(row.evidence_repeats, 1);
   assert.equal(row.transitions.length, 2);
+  assert.equal(row.transitions[1].same_evidence, true);
+});
+
+test('同じスナップショットを別の日付のレポートで使い回しても確認回数を増やさない', () => {
+  // 24場研究室のスナップショット期間(to=2026-12-14)が同じなら、レポート日が違っても同じ根拠。
+  const rows = [venueStat('01', [courseRow(1, 100, 60)]), venueStat('02', [courseRow(1, 100, 40)])];
+  const snapshot = {from: '2026-12-01', to: '2026-12-14', kind: 'SNAPSHOT'};
+  const finding = venueCourseFindings(rows, snapshot).find((item) => item.scope.venue_code === '01');
+  let row = advanceFinding(null, finding, '2026-12-14', '2026-12-14|AI_LAB_1');
+  row = advanceFinding(row, finding, '2026-12-15', '2026-12-15|AI_LAB_1');
+  assert.equal(row.occurrences, 1);
+  assert.equal(row.evidence_repeats, 1);
+  assert.equal(row.last_confirmed_date, '2026-12-14');
+  assert.equal(row.status, 'NEW');
 });
 
 test('訂正・弱まり・未確認の状態を区別する', () => {
@@ -252,6 +276,75 @@ test('発見は比較条件と参照元の情報を保持する', () => {
   assert.equal(finding.scope.venue_code, '01');
   assert.equal(finding.period.from, '2026-12-14');
   assert.ok(finding.statement.includes('95%区間'));
+});
+
+test('根拠キーは数値と期間が同じなら一致し、数値が変われば別になる', () => {
+  const rows = [venueStat('01', [courseRow(1, 100, 60)]), venueStat('02', [courseRow(1, 100, 40)])];
+  const base = venueCourseFindings(rows, period).find((item) => item.scope.venue_code === '01');
+  const same = venueCourseFindings(rows, period).find((item) => item.scope.venue_code === '01');
+  assert.equal(evidenceKeyOf(base), evidenceKeyOf(same));
+  const changed = venueCourseFindings([venueStat('01', [courseRow(1, 100, 61)]), venueStat('02', [courseRow(1, 100, 40)])], period)
+    .find((item) => item.scope.venue_code === '01');
+  assert.notEqual(evidenceKeyOf(base), evidenceKeyOf(changed));
+});
+
+test('前提の前回更新が未完了なら完全版にしない', () => {
+  const partial = reportStatus({racer_lab: {ready: true, status: 'partial'}, motor_lab: {ready: true}, venue_lab: {ready: true}});
+  assert.equal(partial.status, 'PARTIAL');
+  assert.ok(partial.reasons.some((text) => text.includes('partial')));
+  const running = reportStatus({racer_lab: {ready: true, status: 'running'}, motor_lab: {ready: true}, venue_lab: {ready: true}});
+  assert.equal(running.status, 'PARTIAL');
+});
+
+test('対象日より後の実測を含むスナップショットは使わない', () => {
+  assert.equal(asOfGate({maxMeasuredDate: '2026-12-14', reportDate: '2026-12-14'}).ok, true);
+  const leak = asOfGate({maxMeasuredDate: '2026-12-14', reportDate: '2026-12-13'});
+  assert.equal(leak.ok, false);
+  assert.ok(leak.reason.includes('2026-12-14'));
+  assert.equal(asOfGate({maxMeasuredDate: null, reportDate: '2026-12-13'}).ok, false);
+});
+
+test('確定版の訂正は別revisionにし、旧版を誤りとして残す', () => {
+  const latest = {report_key: '2026-12-14|AI_LAB_1', report_date: '2026-12-14', revision: 1, status: 'COMPLETE'};
+  assert.equal(revisionPlan(latest, {reportDate: '2026-12-14'}).action, 'SKIP');
+  assert.equal(revisionPlan(latest, {reportDate: '2026-12-14', force: true}).action, 'REASON_REQUIRED');
+  const plan = revisionPlan(latest, {reportDate: '2026-12-14', force: true, reason: '参照元の取り違え'});
+  assert.equal(plan.action, 'CORRECT');
+  assert.equal(plan.revision, 2);
+  assert.equal(plan.report_key, '2026-12-14|AI_LAB_1|r2');
+  assert.equal(plan.corrects, '2026-12-14|AI_LAB_1');
+  // 部分版は同じ行を更新する(新しいrevisionを作らない)。
+  const partial = revisionPlan({report_key: '2026-12-14|AI_LAB_1', report_date: '2026-12-14', revision: 1, status: 'PARTIAL'}, {reportDate: '2026-12-14'});
+  assert.equal(partial.action, 'UPDATE_PARTIAL');
+  assert.equal(partial.revision, 1);
+});
+
+test('訂正は台帳に訂正根拠を残す', () => {
+  const rows = [venueStat('01', [courseRow(1, 100, 60)]), venueStat('02', [courseRow(1, 100, 40)])];
+  const finding = venueCourseFindings(rows, period).find((item) => item.scope.venue_code === '01');
+  const row = advanceFinding(null, finding, '2026-12-14', '2026-12-14|AI_LAB_1|r2',
+    {correction: {reason: '参照元の取り違え', byReportKey: '2026-12-14|AI_LAB_1|r2', sourceReportKey: '2026-12-14|AI_LAB_1'}});
+  assert.equal(row.correction_reason, '参照元の取り違え');
+  assert.equal(row.corrections.length, 1);
+  assert.equal(row.corrections[0].source_report_key, '2026-12-14|AI_LAB_1');
+});
+
+test('対象日時点のスナップショットが無いカテゴリは未取得として示す', () => {
+  const blocks = categoryBlocks({findings: [], accumulation: {races_unique_keys: 10},
+    unavailable: {VENUE: '参照元が対象日より後の実測（2026-12-14）を含みます'}});
+  const venue = blocks.find((block) => block.key === 'VENUE');
+  assert.equal(venue.status, 'UNAVAILABLE');
+  assert.ok(venue.note.includes('2026-12-14'));
+});
+
+test('蓄積件数は確定レース数と期待出走艇数・実績を区別する', () => {
+  const lines = accumulationLines({
+    races_unique_keys: 168, races_finished: 168, expected_slots: 1008,
+    racer_history_unique_rows: 12, racer_history_missing_slots: 996, racer_history_coverage_pct: 1.2,
+  });
+  assert.equal(lines.find((line) => line.label === '期待出走艇数').value, 1008);
+  assert.equal(lines.find((line) => line.label === '選手履歴(未取得艇)').value, 996);
+  assert.ok(lines.find((line) => line.label === '選手履歴カバー率').text.includes('1.2%'));
 });
 
 test('研究ロジックはLLM・外部API・予想ストアに触れない', () => {
