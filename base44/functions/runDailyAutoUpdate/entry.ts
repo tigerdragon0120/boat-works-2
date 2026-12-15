@@ -28,6 +28,7 @@ import { createRunReadCache } from '../../shared/runReadCache.js';
 import { parseOfficialMeetMetadata } from '../../shared/officialMeetMetadata.js';
 import { meetMetadataPatch } from '../../shared/meetMetadataPatch.js';
 import { runDailyAutoTick } from '../../shared/dailyAutoTick.js';
+import { confirmFinalSaves } from '../../shared/finalRetryEvidence.js';
 import { confirmedFetchKey, refetchDecision } from '../../shared/exhibitionRefetchGate.js';
 
 const num = (v: any) => {
@@ -1000,7 +1001,14 @@ async function updateAutoUpdateStatus(base44: any, today: string, tomorrow: stri
         odds_requests:result.http_requests ?? null,
         odds_attempts:result.request_attempts ?? null,
         odds_snapshot_writes:result.snapshot_writes ?? null,
-        next_retry:['auto','odds_capture'].includes(step) && status!=='success' ? 'NEXT_SCHEDULED_RUN' : null},
+        // 統合tick(step=auto_tick)のときだけ入る。他のstepは従来どおりnull。
+        elapsed_ms:result.elapsed_ms ?? null,
+        lanes:Array.isArray(result.lanes) ? result.lanes.slice(0, 12) : null,
+        pending_finals:result.pending_finals ?? null,
+        unresolved_finals:result.unresolved_finals ?? null,
+        deadlines_settled:result.deadlines_settled ?? null,
+        deferred:result.deferred === true || result.auto_deferred === true,
+        next_retry:['auto','odds_capture','auto_tick'].includes(step) && status!=='success' ? 'NEXT_SCHEDULED_RUN' : null},
     };
     // Manual completeness already computed these counts; other workers leave
     // existing count fields untouched. Dashboard readers calculate fresh counts.
@@ -1146,6 +1154,8 @@ async function autoUpdate(base44: any, today: string, tomorrow: string, timeBudg
   const jstHour = parseInt(nowJSTTime().split(':')[0], 10), steps: string[] = [];
   const phases: any[] = [];
   let collectionQuality: any = null;
+  // この実行で取得したオッズの数値(統合tickが先に取得した場合はその値)。
+  let oddsSummary: any = null;
   const runPhase = async (phase: string, work: () => Promise<any>, fallback: any) => {
     if (remaining() <= 0) return {...fallback, deferred:true};
     const before = errors.length + warnings.length;
@@ -1186,18 +1196,25 @@ async function autoUpdate(base44: any, today: string, tomorrow: string, timeBudg
         runCache.clear?.('entry|' + today);
       }
     }
+    // 統合tick(step=auto_tick)が締切前オッズを先に取得済みなら、同じ取得を繰り返さない。
+    // 取得できなかった場合だけ、従来どおりこの中で枠を確保して取得する。
+    const preOdds = options.skipOdds === true && options.oddsSummary ? options.oddsSummary : null;
     // オッズ取得枠を先に確保し、展示が長引いても締切前オッズを落とさない。
-    const exhibitionBudget = Math.min(45000, Math.max(0, remaining() - oddsReserveMs));
+    const exhibitionBudget = Math.min(45000, Math.max(0, remaining() - (preOdds ? 0 : oddsReserveMs)));
     const exhibition = await runPhase('exhibition', () => fetchAndSaveExhibition(base44, today, exhibitionBudget, logs, errors,
       {liveOnly:true,deferForecasts:true,cache:runCache,horizonMinutes:20,fetched:options.fetched,
         finalSaved:options.finalSaved,pendingFinal:options.pendingFinal}, warnings), {fetched:0,ready_keys:[]});
     steps.push(`exhibition: ${exhibition.failed ? '保留' : exhibition.fetched + 'R'}${exhibition.misses?.length ? ` / 締切前未保存${exhibition.misses.length}R` : ''}`);
-    const odds = remaining() > 3000
+    const odds = preOdds || (remaining() > 3000
       ? await runPhase('live_odds', () => fetchLiveOdds(base44, today, Math.min(18000, remaining()), logs, errors, warnings), {saved:0,ready_keys:[]})
-      : {saved:0,ready_keys:[]};
-    steps.push(`live_odds: ${odds.failed ? '保留' : odds.saved + 'R'}`);
+      : {saved:0,ready_keys:[]});
+    steps.push(preOdds ? `live_odds: 統合tickで取得済み ${Number(preOdds.saved||0)}R`
+      : `live_odds: ${odds.failed ? '保留' : odds.saved + 'R'}`);
     collectionQuality = odds.collection_quality || null;
-    const keys = [...new Set([...exhibition.ready_keys, ...odds.ready_keys])];
+    oddsSummary = {saved:Number(odds.saved||0), reused:Number(odds.reused||0), incomplete:Number(odds.incomplete||0),
+      http_requests:Number(odds.http_requests||0), request_attempts:Number(odds.request_attempts||0),
+      snapshot_writes:Number(odds.snapshot_writes||0), deferred:odds.deferred===true, collection_quality:odds.collection_quality||null};
+    const keys = [...new Set([...exhibition.ready_keys, ...(odds.ready_keys || [])])];
     steps.push(`forecast_inputs_ready: ${keys.length}R`);
     // The independent five-minute V8 workflow owns forecast generation.
     // This collector saves inputs only; independent generation also covers PRE and DAY_BEFORE.
@@ -1219,7 +1236,7 @@ async function autoUpdate(base44: any, today: string, tomorrow: string, timeBudg
   return {ok:errors.length===0 && warnings.length===0,
     partial:errors.length>0 || warnings.length>0 || remaining()<=0 || phases.some(row=>row.status==='PARTIAL'),
     critical:errors.length>0,failed:phases.length>0 && phases.every(row=>row.status==='FAILED'),
-    phases,steps,logs,errors,warnings,collection_quality:collectionQuality};
+    phases,steps,logs,errors,warnings,collection_quality:collectionQuality,odds_summary:oddsSummary};
 }
 
 // =====================================================
@@ -1292,8 +1309,9 @@ export default async function(req: Request) {
       }
       case 'auto_tick': {
         // 統合候補(明示モード)。既定の 'auto' / 'exhibition_watch' はこの分岐を通らない。
-        // 締切確認 → 展示(即時FINAL) → 20秒後の未取得再試行 → 未保存FINALの再試行 → 通常収集 を
+        // 締切確認 → 展示(即時FINAL) → 締切前オッズ → 20秒後の未取得再試行 → 未保存FINALの再試行 → 通常収集 を
         // 1回の関数呼出で、既存実装をそのまま呼んで実行する。
+        const sr = base44.asServiceRole.entities;
         const tick = await runDailyAutoTick({
           planOnly: body?.plan_only === true,
           jstHour: parseInt(nowJSTTime().split(':')[0], 10),
@@ -1308,15 +1326,25 @@ export default async function(req: Request) {
             }
             return result;
           },
+          // 締切前オッズは20秒待機の前に独立して取得する(旧2レーンと同じ取得期限)。
+          odds: ({budgetMs}: any) => fetchLiveOdds(base44, today, budgetMs, logs, errors, warnings),
           // 入力は保存済みでFINALだけ未保存のレースを作り直す(取得は繰り返さない)。
           retryFinals: async ({race_keys, budgetMs}: any) => {
             const out = await runV8LiveGeneration(base44, {generation_origin: 'DAILY_AUTO_UPDATE',
               race_keys, deadlineMs: Date.now() + budgetMs});
             const pending = Array.isArray(out?.v8?.pending) ? out.v8.pending : [];
             const pendingKeys = new Set(pending.map((row: any) => String(row?.race_key || '')).filter(Boolean));
-            const saved = Number(out?.v8?.final || 0);
-            return {ok: out?.ok !== false, saved, result_status: out?.result_status || null,
-              race_keys: saved > 0 ? race_keys.filter((key: string) => !pendingKeys.has(key)) : []};
+            // 保存件数ではなく、そのレースのFINAL行を読み直して保存を確認する。
+            // 読めない・行が無い・pendingに載っているレースは未解決として残す(成功に見せない)。
+            let finalRows: any[] = [];
+            try {
+              finalRows = await readV8Rows(sr.V8RaceForecast, {race_key: {$in: race_keys}, stage: 'FINAL'},
+                {budget: Date.now() + 6000, maxPages: 1, fields: ['id', 'race_key', 'stage']});
+            } catch { finalRows = []; }
+            const evidence = confirmFinalSaves({race_keys, finalRows, pendingKeys});
+            return {ok: out?.ok !== false, saved: Number(out?.v8?.final || 0), result_status: out?.result_status || null,
+              race_keys: evidence.resolved, unresolved_keys: evidence.unresolved,
+              confirmed: evidence.resolved_count, unresolved: evidence.unresolved_count};
           },
           autoUpdate: ({timeBudgetMs, options}: any) => autoUpdate(base44, today, tomorrow, timeBudgetMs, logs, errors, warnings, options),
           sleep,

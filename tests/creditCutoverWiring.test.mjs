@@ -29,14 +29,18 @@ test('B: a deadline change clears the shared read cache instead of hiding it',as
 
 test('B: the odds window is reserved before exhibition, and the deadline phase comes first',async()=>{
   const entry=await read('base44/functions/runDailyAutoUpdate/entry.ts');
-  assert.ok(entry.includes('const exhibitionBudget = Math.min(45000, Math.max(0, remaining() - oddsReserveMs));'));
+  assert.ok(entry.includes('const exhibitionBudget = Math.min(45000, Math.max(0, remaining() - (preOdds ? 0 : oddsReserveMs)));'));
   const tick=await read('base44/shared/dailyAutoTick.js');
-  assert.ok(tick.includes('oddsReserveMs: cfg.oddsReserveMs'));
+  assert.ok(tick.includes('oddsReserveMs: oddsSettled ? 0 : cfg.oddsReserveMs'));
   assert.ok(tick.includes('skipDeadlines: deadlinesSettled'));
   // 統合tickでは締切確認が展示より前(レーンの並び)。
   const deadlinesAt=tick.indexOf("runLane('deadlines'");
   const exhibitionAt=tick.indexOf("runLane('exhibition_immediate'");
   assert.ok(deadlinesAt>0&&exhibitionAt>deadlinesAt);
+  // オッズは20秒待機より前に取得する(締切直前のレースを待機で落とさない)。
+  const oddsAt=tick.indexOf("runLane('odds'");
+  const sleepAt=tick.indexOf('await sleep(cfg.retryDelayMs)');
+  assert.ok(oddsAt>exhibitionAt&&sleepAt>oddsAt);
 });
 
 test('B: unsaved FINALs are retried through the existing generation path',async()=>{
@@ -44,8 +48,9 @@ test('B: unsaved FINALs are retried through the existing generation path',async(
   assert.ok(entry.includes('retryFinals: async ({race_keys, budgetMs}: any) => {'));
   assert.ok(entry.includes("generation_origin: 'DAILY_AUTO_UPDATE',"));
   assert.ok(entry.includes('race_keys, deadlineMs: Date.now() + budgetMs'));
-  // 保存できたレースだけを解決済みとして返す(未保存を成功として数えない)。
-  assert.ok(entry.includes('race_keys: saved > 0 ? race_keys.filter((key: string) => !pendingKeys.has(key)) : []'));
+  // 保存できたレースだけを解決済みとして返す。件数からは推定せず、FINAL行で確認する。
+  assert.ok(entry.includes('const evidence = confirmFinalSaves({race_keys, finalRows, pendingKeys});'));
+  assert.ok(entry.includes('race_keys: evidence.resolved'));
   const tick=await read('base44/shared/dailyAutoTick.js');
   assert.ok(tick.includes("const resolved = Array.isArray(finalRetry?.race_keys) ? finalRetry.race_keys : [];"));
 });
