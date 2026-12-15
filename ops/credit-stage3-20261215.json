@@ -1,0 +1,130 @@
+{
+  "revision": "CREDIT_STAGE3_20261215",
+  "applied_at": "2026-12-15",
+  "scope": "候補A(時間予算・障害互換)の改修、B/Cの隔離実装と模擬テスト、依存調査。稼働中17ワークフロー・公開版・既存データ・予想/BUYは無変更。新規の定期処理なし。",
+  "platform_limits": {
+    "function_runtime_max_seconds": 300,
+    "over_limit_result": "504 Timeout",
+    "source": "公式ドキュメント(Backend Functions Overview: Run time 5 minutes)",
+    "workflow_step_timeout": "不明。ワークフローのステップ単位の上限は公式に明示が見つからないため、関数上限300秒を唯一の確定値として扱う",
+    "budget_consequence": "A単体の最悪 45+100+25=170秒。300秒に対し130秒の余裕があり、切替可能と判断。総予算は175秒に固定。"
+  },
+  "observed_durations": {
+    "source": "AutoUpdateStatus(name=v8_live_generation).job_summary の started_at/completed_at",
+    "available_rows": 1,
+    "latest": { "started_at": "2026-12-15T05:18:29.443Z", "completed_at": "2026-12-15T05:18:56.870Z", "duration_seconds": 27.4, "result_status": "COMPLETE" },
+    "p95": null,
+    "max": null,
+    "distribution": null,
+    "why_unavailable": "durable status は常に1行を上書きするため履歴分布を保持しない。実行時間の分布はダッシュボードの Logs でしか読めず、このセッションからは取得できない。V8GenerationTrace は現行スキーマに存在しない。",
+    "next_step": "分布が必要なら V8ForecastMiss 等に duration を残す追加計測が要る(今回は未実施・書込なし)。"
+  },
+  "candidate_a_two_stage": {
+    "status": "implemented_unwired_ready_to_switch",
+    "files": ["base44/shared/v8TwoStageTick.js", "base44/functions/v8TwoStageTick/entry.ts", "base44/shared/v8ForecastOperations.js", "tests/v8TwoStageTick.test.mjs"],
+    "budget": {
+      "total_ms": 175000, "prepare_ms": 45000, "capture_max_ms": 100000, "save_reserve_ms": 25000, "min_capture_ms": 15000,
+      "prepare_receives": "deadline=min(total, start+45s) と残り budgetMs。prepareForecastReferences の既定は現行と同じ45秒",
+      "capture_receives": "timeBudgetMs=min(100s, 総deadline-現在-25s)、deadlineMs=開始+その予算",
+      "save_and_lock_release": "25秒の予約。runV8LiveGeneration 自身も内部で4秒の状態保存余裕を引く",
+      "time_budget_handling": "残予算が0でも capture は呼ぶ。PARTIAL/skipped=time_budget の判定と状態保存は runV8LiveGeneration の一箇所に任せ、新しい分類を作らない。capture_degraded で可視化"
+    },
+    "classification_parity": [
+      { "case": "prepare が例外", "current": "未捕捉で HTTP 500(実行履歴に失敗)", "candidate": "HTTP 500 + error=PREPARE_THREW", "verdict": "同一(200に丸めない)" },
+      { "case": "prepare が ok:false(ロック/DEFERRED/不整合)", "current": "200 で switch が end、capture なし", "candidate": "200 + ok:false + capture_skipped", "verdict": "同一" },
+      { "case": "capture 正常/PARTIAL", "current": "liveResponseStatus → 200", "candidate": "同じ戻り値をそのまま返す", "verdict": "同一" },
+      { "case": "capture SKIPPED/locked", "current": "200 だが body.ok=false", "candidate": "200 だが body.ok=false", "verdict": "同一(ok を status から作らない)" },
+      { "case": "capture 失敗/状態保存失敗", "current": "503", "candidate": "503", "verdict": "同一" },
+      { "case": "capture が例外", "current": "未捕捉 500", "candidate": "503 + NEXT_SCHEDULED_RUN", "verdict": "現行は500。候補は再試行を明示する503(既存 v8GenerateLiveForecasts の capture 例外は500のため、ここだけ差が出る。切替時に要判断)" }
+    ],
+    "preserved": [
+      "origin= SCHEDULED_HTTP(provenance 不変)。v8CaptureForecasts の CAPTURE_HTTP は使わない",
+      "管理権限(role=admin)と403",
+      "参照表の検証・修復・ロック(V8_FORECAST_CAPTURE)は既存実装のまま",
+      "締切前PRE/FINALの保存窓、冪等、V8_LIVE_GENERATION ロック、状態保存の障害分離",
+      "日付・時刻・対象レースの決定は既存実装に委譲(候補側で再実装していないことをテストで検証)"
+    ],
+    "race_and_rollover_notes": [
+      "検証→capture の間隔は現行(別呼出)より短くなる。V8_FORECAST_CAPTURE は capture 前に解放されるためデッドロックなし",
+      "日付跨ぎ: prepare は実行時点の jstDate()/jstDate(1)、capture は runV8LiveGeneration 内の jstDate()。現行も各ステップで独立に解決するため意味は同一",
+      "競合: 別の capture が V8_LIVE_GENERATION を保持していれば SKIPPED/locked 200 で現行同様"
+    ],
+    "comment_fix": "「runV8LiveCapture + persistLiveStatus を呼ぶ」という誤記を、runV8LiveGeneration(SCHEDULED_HTTP) へ修正",
+    "tests": { "file": "tests/v8TwoStageTick.test.mjs", "cases": 11, "result": "11/11 pass(依存注入・実データ書込なし)" },
+    "switchable": true
+  },
+  "candidate_b_single_tick": {
+    "status": "planner_implemented_unwired_execution_not_ready",
+    "files": ["base44/shared/v8TickPriority.js", "base44/functions/v8TickPriority/entry.ts", "tests/v8TickPriority.test.mjs"],
+    "findings": [
+      "Daily Auto Update(*/5 6-23, 216回/日)と V8 Exhibition Watch(*/5 8-22, 180回/日)は同一関数 runDailyAutoUpdate の別step",
+      "8-22時の180ティックで毎回2回起動。展示取得そのもののキー別ロックはなく、同一レースの展示を同じティックで二重取得し得る",
+      "runDailyAutoUpdate は1325行の単一ハンドラ。step ごとの処理本体が関数内に閉じており、外から1つの予算で順序制御できない"
+    ],
+    "planner_rules": [
+      "作業キー = race_key|source|stage|window で同一窓の再取得を1回に畳む",
+      "FINAL保存(展示確定・窓内・未保存) > 締切10分前の展示 > 締切10分前のオッズ > 締切40分前 > 結果 > 番組 > 翌日番組 > 気象",
+      "締切前(CRITICAL/NEAR)が総予算、通常収集は締切前の使用分と翌日予約を引いた残りだけを使う",
+      "21時以降は翌日番組の予約を確保し、通常収集に食われない",
+      "中止は除外、429/503 は retry_after 付きブロックとして記録し欠損に数えない",
+      "予算不足は TIME_BUDGET で次回へ。queue の持ち越しは捨てない"
+    ],
+    "why_not_executing": "単一tickで実行するには runDailyAutoUpdate の step 本体の切り出し(取得・保存処理の抽出)が必要。稼働中の1325行関数を開催中に改変しないため未実施。実行配線は残作業。",
+    "feasibility": {
+      "current_single_step_duration": "不明(分布が取れない)。auto と exhibition_watch の合計が300秒に収まる保証がない",
+      "decision_rule": "計測できるまで統合しない。統合する場合も締切前レーンだけで1ティックを構成し、通常収集は別枠に残す"
+    },
+    "tests": { "file": "tests/v8TickPriority.test.mjs", "cases": 11, "result": "11/11 pass" }
+  },
+  "candidate_c_result_followup": {
+    "status": "planner_implemented_unwired_execution_not_ready",
+    "files": ["base44/shared/v8ResultFollowUp.js", "base44/functions/v8ResultFollowUp/entry.ts", "tests/v8ResultFollowUp.test.mjs"],
+    "findings": [
+      "V8 All Race Research(*/6, 144回/日)は V8ResearchDay のカーソルで当日/過去日の入力を補完し、REPLAY予想と検証、研究行を作る",
+      "V8 Forecast Verification(*/10, 144回/日)は当日BUYの結果補完と検証。結果確定後の処理だけで完結する",
+      "研究用REPLAYは record_mode=REPLAY で分離済み。当日の LIVE 検証とは別枠(sources_kind=REPLAY)"
+    ],
+    "candidate_rules": [
+      "締切後のレースで結果が確定しているものだけを対象(締切前の入力・時点観測・FINAL保存に触れない)",
+      "LIVE FINAL 未検証 → 当日レーン(10分目標を維持し、within_target で達成状況を報告するだけ)",
+      "BUY 未精算 → 当日レーン、研究行の欠落 → 夜間レーン、REPLAY 未検証 → 夜間レーン(当日レーンへ入れない)",
+      "予算不足は deferred で次回へ。既存検証・研究行があれば再作成しない(冪等キー)"
+    ],
+    "target_decision": {
+      "keep_10min": "当日検証の表示遅延は現行10分のまま。候補は当日レーンを先に配分するだけで目標を広げない",
+      "nightly_alternative": "検証・研究行の夜間まとめは、当日10分目標を守る範囲で残件のみ夜間へ回す形が安全。全面夜間化は当日表示を遅らせるため非推奨"
+    },
+    "tests": { "file": "tests/v8ResultFollowUp.test.mjs", "cases": 8, "result": "8/8 pass" }
+  },
+  "theoretical_counts": {
+    "note": "クレジット単価は未確認。以下の単価は『1呼出ステップ=0.1、1関数実行=0.01』という仮定の試算であり実請求ではない",
+    "A_two_stage_merge": { "runs_per_day": "216(変更なし)", "paid_steps": "432 → 216", "function_calls": "432 → 216", "credits_per_day_estimate": "約47.5 → 約23.8" },
+    "B_single_tick": { "runs_per_day": "396(216+180) → 216", "paid_steps": "396 → 216", "function_calls": "396 → 216", "credits_per_day_estimate": "約39.6 → 約21.6(未実装・実行配線待ち)" },
+    "C_followup": { "runs_per_day": "288(144+144) → 72(当日10分周期を維持し夜間1回+残件)", "paid_steps": "288 → 72", "function_calls": "288 → 72", "credits_per_day_estimate": "約28.8 → 約7.2(未実装・実行配線待ち)" },
+    "total_projection": { "current": "約191/日", "after_A": "約167/日", "after_A_B": "約149/日", "after_A_B_C": "約121/日", "target_100": "未達。100/日には研究系の日中間隔調整が別途必要" },
+    "actual_billing": "取得不可。ワークフロー別のクレジット帰属を読むAPI/ログはなく、Workspace settings > Credit usage の画面でしか確認できない"
+  },
+  "switch_checklist_non_race_hours": [
+    "対象ワークフローの最終実行が完了し、V8_LIVE_GENERATION / V8_FORECAST_CAPTURE のロックが残っていないことを確認",
+    "管理実行で v8TwoStageTick を1回だけ手動実行し、body.phases が prepare→capture、result_status と status_persisted が現行と一致することを確認",
+    "同じ時刻に現行経路と並走させない(ロックで片方が SKIPPED になり比較にならない)。時刻をずらして比較する",
+    "切替は V8 Two Stage Forecasts の do を tick 1タスクへ置換する1点のみ",
+    "切替後24時間、V8ForecastMiss の締切前FINAL件数と AutoUpdateStatus の PARTIAL 率が切替前と同等か確認",
+    "問題時は保存済み定義(prepare_references / check_references / capture)へ戻す。データ移行はない",
+    "シャドー比較は書込なしで可能: v8TickPriority / v8ResultFollowUp の plan_only 出力と、現行の対象件数を突き合わせる"
+  ],
+  "no_changes_today": [
+    "稼働中17ワークフローの定義・状態・cronは無変更。新規ワークフローなし",
+    "既存データ・予想・BUY・展示・結果・研究・履歴の書込なし",
+    "v8TickPriority / v8ResultFollowUp / v8TwoStageTick はどのワークフローからも参照されていない",
+    "公開していない"
+  ],
+  "remaining_work": [
+    "A: capture 例外時の HTTP を現行500に合わせるか503にするかの判断(現在は503+再試行)",
+    "A: 実行時間の分布計測(現状1サンプル27.4秒のみ)",
+    "B: runDailyAutoUpdate の step 本体切り出しと、auto/exhibition_watch 合計の実測",
+    "C: runV8VerificationService / buildResearchRows の呼出し配線と、当日10分達成率の実測",
+    "共通: クレジット単価の確定(Credit usage 画面)と、切替前後の実測比較"
+  ],
+  "regression_note": "tests/v8LiveGeneration.test.mjs は既存の失敗(21/47)を含む。今回の変更(runV8LiveGeneration が呼ばない prepareForecastReferences の既定引数追加)とは無関係。対象3テストのみ合格を確認。"
+}

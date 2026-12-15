@@ -6,13 +6,17 @@ import {operationalReadClient} from './v8OperationalReadClient.js';
 import {FORECAST_CAPTURE_CUTOFF_MS,FORECAST_ELIGIBILITY_MS,forecastCaptureOpen} from './v8CaptureWindow.js';
 
 // Explicit administrator recovery, never called by public reads or the engine.
-export async function prepareForecastReferences(client){
+// Optional budget: the two-stage candidate passes its own remaining budget. The
+// defaults keep the scheduled call identical (45s read budget, no outer deadline).
+export async function prepareForecastReferences(client,options={}){
   client=operationalReadClient(client);
+  const budgetMs=Number.isFinite(options?.budgetMs)?Math.max(1000,options.budgetMs):45000;
+  const outerDeadlineMs=Number.isFinite(options?.deadlineMs)?options.deadlineMs:Infinity;
   const lock=await acquireLock(client,'V8_FORECAST_CAPTURE','v8ForecastReferences',60000);
   if(!lock)return {ok:false,error:'CAPTURE_LOCKED'};
   try{
     const days=[jstDate(),jstDate(1)];
-    const rows=await readForecastReferences(client.asServiceRole.entities,days,{budget:Date.now()+45000,repair:true});
+    const rows=await readForecastReferences(client.asServiceRole.entities,days,{budget:Math.min(Date.now()+budgetMs,outerDeadlineMs),repair:true});
     return {ok:true,mode:'prepare_read_model',dates:days,reference_rows:rows.length,forecasts_modified:0};
   }catch(error){
     if(error?.retryable_read===true||error?.http_status===429||error?.response?.status===429||error?.message==='FORECAST_SOURCE_COUNT_MISMATCH')
