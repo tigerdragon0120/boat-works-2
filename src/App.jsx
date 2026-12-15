@@ -23,6 +23,8 @@ import RacerDetail from '@/pages/RacerDetail';
 import BuyAlerts from '@/pages/BuyAlerts';
 import VenueLab from '@/pages/VenueLab';
 import VenueLabDetail from '@/pages/VenueLabDetail';
+import RacerLab from '@/pages/RacerLab';
+import RacerLabDetail from '@/pages/RacerLabDetail';
 import { setPredictionReadOnly } from '@/lib/predictionService';
 
 const AuthenticatedApp = () => {
@@ -68,6 +70,9 @@ const AuthenticatedApp = () => {
         {/* 24場研究室: 予想とは独立した観戦用の実データ百科事典(匿名閲覧可) */}
         <Route path="/lab" element={<VenueLab />} />
         <Route path="/lab/:code" element={<VenueLabDetail />} />
+        {/* 選手研究室: 確定情報だけを扱う観戦用の百科事典(匿名閲覧可) */}
+        <Route path="/racer-lab" element={<RacerLab />} />
+        <Route path="/racer-lab/:reg" element={<RacerLabDetail />} />
       </Route>
       <Route element={<ProtectedRoute unauthenticatedElement={<Navigate to="/login" replace />} />}>
         <Route element={<Layout />}>

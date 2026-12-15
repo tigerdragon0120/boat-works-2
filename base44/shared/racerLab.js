@@ -1,0 +1,299 @@
+// 選手研究室: 確定着順から数える実測集計(純粋関数)。
+// 守る規則:
+//  - 1レース1選手は (登録番号, 日付, 場, R) で1回だけ数える
+//  - 着順率の分母は「着順が確定した出走」。欠場・失格・返還は分母から外し、件数を別に残す
+//  - 枠番と実進入コースは別項目。片方が無い行を他方へ読み替えない
+//  - 気象は同一レースの RESULT_ACTUAL のみ結合。無い行は欠損として数え、推定で埋めない
+//  - 分母0は 0% ではなく null(未算出)。母数は必ず一緒に返す
+//  - 公式値(勝率・得点率)は算出しない。ここは実測カウントだけを持つ
+import { VENUE_NAME, share } from './venueLab.js';
+
+export const RACER_LAB_REVISION = 'RACER_LAB_1';
+export const MIN_SAMPLE = 30;
+export const MIN_REFERENCE = 10;
+
+export const METHOD_LABELS = {
+  ESCAPE: '逃げ', SASHI: '差し', MAKURI: 'まくり', MAKURISASHI: 'まくり差し',
+  NUKI: '抜き', MEGUMARE: '恵まれ', UNKNOWN: '不明',
+};
+const METHOD_KEYS = { 逃げ: 'ESCAPE', 差し: 'SASHI', まくり: 'MAKURI', まくり差し: 'MAKURISASHI', 抜き: 'NUKI', 恵まれ: 'MEGUMARE' };
+export const WIND_SPEED_BANDS = [[0, 2, '0〜2m'], [3, 4, '3〜4m'], [5, 99, '5m以上']];
+export const WAVE_BANDS = [[0, 2, '0〜2cm'], [3, 4, '3〜4cm'], [5, 9, '5〜9cm'], [10, 999, '10cm以上']];
+export const WATER_BANDS = [[-50, 14.999, '15℃未満'], [15, 19.999, '15〜19℃'], [20, 24.999, '20〜24℃'], [25, 99, '25℃以上']];
+
+const band = (value, bands) => {
+  const found = bands.find(([low, high]) => value >= low && value <= high);
+  return found ? found[2] : null;
+};
+const num = (value) => {
+  const parsed = Number(value);
+  return Number.isFinite(parsed) ? parsed : null;
+};
+
+export const emptyCounters = () => ({
+  runs: 0, wins: 0, second: 0, third: 0, st_sum: 0, st_n: 0,
+  absent: 0, disqualified: 0, no_finish: 0, returned: 0,
+  weather_joined: 0, weather_missing: 0,
+  venue: {}, course: {}, frame: {}, methods: {}, wind: {}, wind_speed: {}, wave: {}, water: {},
+});
+
+const bucket = () => ({ runs: 0, wins: 0, second: 0, third: 0, st_sum: 0, st_n: 0 });
+const bump = (row, finish, st) => {
+  row.runs += 1;
+  if (finish === 1) row.wins += 1;
+  else if (finish === 2) row.second += 1;
+  else if (finish === 3) row.third += 1;
+  if (st != null) { row.st_sum += st; row.st_n += 1; }
+};
+const slot = (map, key) => map[key] || (map[key] = bucket());
+
+/** One row per racer-race. A duplicated key keeps the row that actually has a finish. */
+export function dedupeHistory(rows = []) {
+  const kept = new Map();
+  let removed = 0;
+  for (const row of rows) {
+    const reg = String(row?.registration_number ?? '').trim();
+    const date = String(row?.race_date ?? '');
+    if (!reg || !/^\d{4}-\d{2}-\d{2}$/.test(date)) continue;
+    const key = `${reg}|${date}|${String(row.venue_code ?? '').padStart(2, '0')}|${Number(row.race_number) || 0}`;
+    const current = kept.get(key);
+    if (!current) { kept.set(key, row); continue; }
+    removed += 1;
+    const score = (r) => (Number.isFinite(Number(r.finish_order)) ? 4 : 0) + (Number.isFinite(Number(r.st)) ? 2 : 0)
+      + (r.is_absent === true ? 1 : 0) + (r.is_disqualified === true ? 1 : 0);
+    const a = score(row), b = score(current);
+    if (a > b || (a === b && String(row.updated_date || row.created_date || '') > String(current.updated_date || current.created_date || ''))) {
+      kept.set(key, row);
+    }
+  }
+  return { rows: [...kept.values()], removed };
+}
+
+/** Merge one settled racer-race into counters. `weather` = same-race RESULT_ACTUAL row. */
+export function applyHistoryRow(counters, row, weather = null) {
+  const finish = num(row?.finish_order);
+  if (row?.is_absent === true) { counters.absent += 1; return counters; }
+  if (row?.is_disqualified === true) { counters.disqualified += 1; return counters; }
+  if (row?.finish_status && /返還|REFUND/i.test(String(row.finish_status))) { counters.returned += 1; return counters; }
+  if (finish == null || finish < 1 || finish > 6) { counters.no_finish += 1; return counters; }
+
+  const st = num(row?.st);
+  counters.runs += 1;
+  if (finish === 1) counters.wins += 1;
+  else if (finish === 2) counters.second += 1;
+  else if (finish === 3) counters.third += 1;
+  if (st != null) { counters.st_sum += st; counters.st_n += 1; }
+
+  const venue = String(row?.venue_code ?? '').padStart(2, '0');
+  if (VENUE_NAME[venue]) bump(slot(counters.venue, venue), finish, st);
+  const course = num(row?.course);
+  if (course != null && course >= 1 && course <= 6) bump(slot(counters.course, String(course)), finish, st);
+  const boat = num(row?.boat_number);
+  if (boat != null && boat >= 1 && boat <= 6) bump(slot(counters.frame, String(boat)), finish, st);
+  if (finish === 1) {
+    const key = METHOD_KEYS[String(row?.winning_method || '').trim()] || 'UNKNOWN';
+    counters.methods[key] = (counters.methods[key] || 0) + 1;
+  }
+
+  const windSpeed = num(weather?.wind_speed);
+  const wave = num(weather?.wave_height);
+  const water = num(weather?.water_temp);
+  const iconCode = num(weather?.wind_icon_code);
+  if (windSpeed == null && wave == null && water == null) { counters.weather_missing += 1; return counters; }
+  counters.weather_joined += 1;
+  const codeKey = iconCode == null ? 'NA' : String(iconCode);
+  bump(slot(counters.wind, codeKey), finish, st);
+  const speedBand = windSpeed == null ? null : band(windSpeed, WIND_SPEED_BANDS);
+  if (speedBand) bump(slot(counters.wind_speed, speedBand), finish, st);
+  const waveBand = wave == null ? null : band(wave, WAVE_BANDS);
+  if (waveBand) bump(slot(counters.wave, waveBand), finish, st);
+  const waterBand = water == null ? null : band(water, WATER_BANDS);
+  if (waterBand) bump(slot(counters.water, waterBand), finish, st);
+  return counters;
+}
+
+const addNumbers = (a = {}, b = {}) => {
+  const out = { ...a };
+  for (const [key, value] of Object.entries(b || {})) {
+    if (value && typeof value === 'object' && !Array.isArray(value)) out[key] = addNumbers(a?.[key] || {}, value);
+    else if (typeof value === 'number') out[key] = (Number(a?.[key]) || 0) + value;
+    else if (value != null) out[key] = value;
+  }
+  return out;
+};
+
+/** Additive merge so the daily job can append a delta without re-reading all history. */
+export function mergeCounters(existing, delta) {
+  const base = existing && typeof existing === 'object' ? existing : emptyCounters();
+  return addNumbers(base, delta);
+}
+
+const rateRows = (map, keys, extra = {}) => keys.map((key) => {
+  const row = map?.[key] || bucket();
+  return {
+    ...extra, key,
+    runs: row.runs, wins: row.wins, second: row.second, third: row.third,
+    first_rate: share(row.wins, row.runs),
+    top2_rate: share(row.wins + row.second, row.runs),
+    top3_rate: share(row.wins + row.second + row.third, row.runs),
+    avg_st: row.st_n ? Math.round((row.st_sum / row.st_n) * 1000) / 1000 : null,
+    st_n: row.st_n,
+  };
+});
+const conditionRows = (map, labelOf) => Object.entries(map || {})
+  .map(([key, row]) => ({
+    key, label: labelOf(key), runs: row.runs, wins: row.wins,
+    first_rate: share(row.wins, row.runs),
+    top3_rate: share(row.wins + row.second + row.third, row.runs),
+    avg_st: row.st_n ? Math.round((row.st_sum / row.st_n) * 1000) / 1000 : null,
+  }))
+  .sort((a, b) => b.runs - a.runs);
+
+const windLabel = (key) => (key === 'NA' ? '風向コード未取得' : `公式風向コード${key}（向きは未判定）`);
+
+/** Display-ready summary. Every rate keeps its denominator (runs). */
+export function summarize(counters) {
+  const c = counters || emptyCounters();
+  const venueKeys = Object.keys(VENUE_NAME).filter((code) => (c.venue?.[code]?.runs || 0) > 0).sort();
+  const venues = rateRows(c.venue, venueKeys, {}).map((row) => ({ ...row, venue_code: row.key, venue_name: VENUE_NAME[row.key] }))
+    .sort((a, b) => b.runs - a.runs);
+  const methodWins = Object.values(c.methods || {}).reduce((sum, value) => sum + (Number(value) || 0), 0);
+  const methods = Object.keys(METHOD_LABELS).map((key) => {
+    const count = Number(c.methods?.[key]) || 0;
+    return { key, label: METHOD_LABELS[key], count, share: share(count, methodWins) };
+  }).filter((row) => row.count > 0).sort((a, b) => b.count - a.count);
+  const outside = ['3', '4', '5', '6'].reduce((acc, key) => {
+    const row = c.course?.[key] || bucket();
+    acc.runs += row.runs; acc.wins += row.wins; acc.top2 += row.wins + row.second; acc.top3 += row.wins + row.second + row.third;
+    return acc;
+  }, { runs: 0, wins: 0, top2: 0, top3: 0 });
+  return {
+    overall: {
+      runs: c.runs, wins: c.wins, second: c.second, third: c.third,
+      first_rate: share(c.wins, c.runs), top2_rate: share(c.wins + c.second, c.runs), top3_rate: share(c.wins + c.second + c.third, c.runs),
+      avg_st: c.st_n ? Math.round((c.st_sum / c.st_n) * 1000) / 1000 : null, st_n: c.st_n,
+    },
+    by_venue: venues,
+    by_course: rateRows(c.course, ['1', '2', '3', '4', '5', '6']).map((row) => ({ ...row, course: Number(row.key) })),
+    by_frame: rateRows(c.frame, ['1', '2', '3', '4', '5', '6']).map((row) => ({ ...row, boat: Number(row.key) })),
+    outside: { runs: outside.runs, wins: outside.wins, first_rate: share(outside.wins, outside.runs), top3_rate: share(outside.top3, outside.runs) },
+    methods: { wins: methodWins, items: methods },
+    conditions: {
+      wind: conditionRows(c.wind, windLabel),
+      wind_speed: conditionRows(c.wind_speed, (key) => `風速${key}`),
+      wave: conditionRows(c.wave, (key) => `波高${key}`),
+      water: conditionRows(c.water, (key) => `水温${key}`),
+      joined: c.weather_joined || 0,
+      missing: c.weather_missing || 0,
+    },
+    excluded: {
+      absent: c.absent || 0, disqualified: c.disqualified || 0,
+      no_finish: c.no_finish || 0, returned: c.returned || 0,
+    },
+  };
+}
+
+const validRow = (row) => Number.isFinite(Number(row?.finish_order)) && Number(row.finish_order) >= 1 && Number(row.finish_order) <= 6
+  && row?.is_absent !== true && row?.is_disqualified !== true;
+
+function windowOf(rows, size, label) {
+  const target = rows.slice(0, size);
+  const valid = target.filter(validRow);
+  const wins = valid.filter((row) => Number(row.finish_order) === 1).length;
+  const second = valid.filter((row) => Number(row.finish_order) === 2).length;
+  const third = valid.filter((row) => Number(row.finish_order) === 3).length;
+  const stValues = valid.map((row) => num(row.st)).filter((value) => value != null);
+  return {
+    label, size, races: target.length, runs: valid.length,
+    wins, second, third,
+    first_rate: share(wins, valid.length), top2_rate: share(wins + second, valid.length), top3_rate: share(wins + second + third, valid.length),
+    avg_st: stValues.length ? Math.round((stValues.reduce((a, b) => a + b, 0) / stValues.length) * 1000) / 1000 : null,
+    st_n: stValues.length,
+    excluded: target.length - valid.length,
+    period_from: target.length ? target.map((row) => row.race_date).filter(Boolean).sort()[0] : null,
+    period_to: target.length ? target.map((row) => row.race_date).filter(Boolean).sort().at(-1) : null,
+  };
+}
+
+/** 直近N走は保存済みの着順行から数える(新しい順に渡す)。 */
+export function recentWindows(rows = []) {
+  return {
+    d10: windowOf(rows, 10, '直近10走'),
+    d30: windowOf(rows, 30, '直近30走'),
+    d90: windowOf(rows, 90, '直近90走'),
+  };
+}
+
+/** 同一開催(場×シリーズ)の節間成績。開催の識別はRaceのseries_nameを使う。 */
+export function meetSummary(rows = [], races = []) {
+  const byKey = new Map((races || []).map((race) => [String(race.race_key), race]));
+  const withSeries = rows
+    .map((row) => ({ row, race: byKey.get(`${row.race_date}_${String(row.venue_code).padStart(2, '0')}_${String(Number(row.race_number)).padStart(2, '0')}`) }))
+    .filter((item) => item.race?.series_name);
+  if (!withSeries.length) return null;
+  const latest = withSeries.slice().sort((a, b) => String(b.row.race_date).localeCompare(String(a.row.race_date)))[0];
+  const series = String(latest.race.series_name);
+  const venue = String(latest.row.venue_code).padStart(2, '0');
+  const members = withSeries.filter((item) => String(item.race.series_name) === series && String(item.row.venue_code).padStart(2, '0') === venue)
+    .sort((a, b) => String(a.row.race_date).localeCompare(String(b.row.race_date)) || Number(a.row.race_number) - Number(b.row.race_number));
+  const rowsOnly = members.map((item) => item.row);
+  const valid = rowsOnly.filter(validRow);
+  const wins = valid.filter((row) => Number(row.finish_order) === 1).length;
+  const stValues = valid.map((row) => num(row.st)).filter((value) => value != null);
+  return {
+    series_name: series,
+    venue_code: venue,
+    venue_name: VENUE_NAME[venue] || venue,
+    race_date: latest.row.race_date,
+    races: valid.length,
+    wins,
+    first_rate: share(wins, valid.length),
+    top3_rate: share(valid.filter((row) => Number(row.finish_order) <= 3).length, valid.length),
+    avg_st: stValues.length ? Math.round((stValues.reduce((a, b) => a + b, 0) / stValues.length) * 1000) / 1000 : null,
+    st_n: stValues.length,
+    finishes: rowsOnly.map((row) => ({ race_number: Number(row.race_number), race_date: row.race_date, finish: num(row.finish_order), st: num(row.st), course: num(row.course) })),
+  };
+}
+
+/** 実績から言えること。母数10件未満は出さない(小標本は参考表示)。因果・予測とは書かない。 */
+export function buildFindings(summary) {
+  const findings = [];
+  const push = (key, text, sample, confound) => findings.push({ key, text, sample, level: sample >= MIN_SAMPLE ? 'OK' : 'REFERENCE', confound });
+  const overall = summary?.overall || {};
+  const c1 = (summary?.by_course || []).find((row) => row.course === 1);
+  if (c1?.runs >= MIN_REFERENCE && c1.first_rate != null) {
+    const diff = overall.first_rate != null ? Math.round((c1.first_rate - overall.first_rate) * 10) / 10 : null;
+    push('COURSE1', `1コース進入時の1着率は${c1.first_rate}%（n=${c1.runs}${diff != null ? `、全コース通算${overall.first_rate}%との差${diff > 0 ? '+' : ''}${diff}pt` : ''}）`, c1.runs,
+      '進入コースは番組編成と枠順で決まるため、コース別の差は選手の能力差だけではありません。');
+  }
+  const outside = summary?.outside;
+  if (outside?.runs >= MIN_REFERENCE && outside.first_rate != null) {
+    push('OUTSIDE', `3コース以降の進入では1着率${outside.first_rate}%・3連対率${outside.top3_rate}%（n=${outside.runs}）`, outside.runs,
+      '外コースは進入機会そのものが少なく、相手関係や枠順の影響を強く受けます。');
+  }
+  const methods = summary?.methods;
+  if (methods?.wins >= MIN_REFERENCE) {
+    const top = methods.items[0];
+    if (top) push('METHOD', `勝利${methods.wins}件のうち最多は「${top.label}」で${top.count}件（${top.share}%）`, methods.wins,
+      '決まり手はそのレースの進入・展示・相手関係で変わります。選手固有の型として断定はできません。');
+  }
+  const venues = summary?.by_venue || [];
+  const main = venues[0];
+  if (main?.runs >= MIN_REFERENCE && overall.first_rate != null) {
+    const diff = Math.round((main.first_rate - overall.first_rate) * 10) / 10;
+    push('VENUE', `最も出走が多い${main.venue_name}（n=${main.runs}）では1着率${main.first_rate}%（通算${overall.first_rate}%との差${diff > 0 ? '+' : ''}${diff}pt）`, main.runs,
+      '場ごとの出走数・相手層・期間が異なるため、場別の差は当地適性だけを示すものではありません。');
+  }
+  const tempGroups = (summary?.conditions?.water || []).filter((row) => row.runs >= MIN_REFERENCE && row.first_rate != null);
+  if (tempGroups.length >= 2) {
+    const best = tempGroups.slice().sort((a, b) => b.first_rate - a.first_rate)[0];
+    const worst = tempGroups.slice().sort((a, b) => a.first_rate - b.first_rate)[0];
+    push('CONDITION', `${best.label}で1着率${best.first_rate}%（n=${best.runs}）、${worst.label}で${worst.first_rate}%（n=${worst.runs}）`, Math.min(best.runs, worst.runs),
+      '水温帯は季節と場に強く結びつくため、条件そのものの効果とは切り分けられません。');
+  }
+  if (overall.st_n >= MIN_REFERENCE && overall.avg_st != null) {
+    push('ST', `平均STは${overall.avg_st.toFixed(3)}（ST記録のある${overall.st_n}走）`, overall.st_n,
+      'STは艇・進入・展示で変動し、レース全体の平均STも時期で動きます。');
+  }
+  return findings;
+}

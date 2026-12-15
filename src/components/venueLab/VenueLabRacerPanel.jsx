@@ -28,7 +28,12 @@ export default function VenueLabRacerPanel({ stat, meet, venueCode }) {
             <tbody>
               {racers.map((racer, index) => (
                 <tr key={`${racer.registration_number || racer.racer_name}-${index}`} className="border-t border-slate-100">
-                  <td className="px-3 py-2 text-slate-800">{racer.racer_name || "—"}</td>
+                  <td className="px-3 py-2 text-slate-800">
+                    {racer.registration_number ? (
+                      <Link to={`/racer-lab/${racer.registration_number}?from=/lab/${venueCode}`}
+                        className="font-semibold hover:text-sky-700 hover:underline">{racer.racer_name || "—"}</Link>
+                    ) : (racer.racer_name || "—")}
+                  </td>
                   <td className="px-3 py-2 text-right text-slate-600">{count(racer.races_observed)}R</td>
                   <td className="px-3 py-2 text-right text-[12px] text-slate-600">{racer.status === "READY" ? "評価済み" : "参考"}</td>
                   <td className="px-3 py-2 text-right text-[11px] whitespace-nowrap text-slate-500">{timeText(racer.as_of)}</td>

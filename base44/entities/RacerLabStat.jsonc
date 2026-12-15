@@ -1,0 +1,81 @@
+{
+  "name": "RacerLabStat",
+  "type": "object",
+  "description": "\u9078\u624b\u7814\u7a76\u5ba4\u306e\u516c\u958b\u7528\u30fb\u9078\u624b\u5225\u53c2\u7167\u8868\u3002\u78ba\u5b9a\u3057\u305f\u7740\u9806(RacerRaceHistory)\u304b\u3089\u6570\u3048\u305f\u5b9f\u6e2c\u30ab\u30a6\u30f3\u30c8\u3060\u3051\u3092\u4fdd\u6301\u3057\u30011\u9078\u624b1\u884c\u3002\u4e88\u60f3\u30fbBUY\u5224\u5b9a\u30fb\u65e2\u5b58\u5c65\u6b74\u306b\u306f\u4f7f\u7528\u3057\u306a\u3044\u3002\u5272\u5408\u306f\u5206\u6bcd(runs)\u3068\u4e00\u7dd2\u306b\u8fd4\u3057\u3001\u5206\u6bcd0\u306fnull(\u672a\u7b97\u51fa)\u3002applied_dates\u3067\u540c\u4e00\u65e5\u306e\u4e8c\u91cd\u52a0\u7b97\u3092\u9632\u3050\u3002",
+  "properties": {
+    "registration_number": {
+      "type": "string",
+      "description": "\u9078\u624b\u767b\u9332\u756a\u53f7(1\u9078\u624b1\u884c\u306e\u30ad\u30fc)"
+    },
+    "racer_name": {
+      "type": "string",
+      "description": "\u53c2\u7167\u6642\u70b9\u306e\u6c0f\u540d\u3002\u516c\u5f0f\u6c0f\u540d\u3068\u306e\u7167\u5408\u306f\u8868\u793a\u5074\u3067\u884c\u3046"
+    },
+    "revision": {
+      "type": "string"
+    },
+    "built_at": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "data_status": {
+      "type": "string",
+      "enum": [
+        "READY",
+        "NO_SAMPLE"
+      ],
+      "enumColors": [
+        "green",
+        "gray"
+      ]
+    },
+    "period_from": {
+      "type": "string",
+      "format": "date",
+      "description": "\u96c6\u8a08\u306b\u542b\u3081\u305f\u6700\u521d\u306e\u30ec\u30fc\u30b9\u65e5"
+    },
+    "period_to": {
+      "type": "string",
+      "format": "date",
+      "description": "\u96c6\u8a08\u306b\u542b\u3081\u305f\u6700\u5f8c\u306e\u30ec\u30fc\u30b9\u65e5"
+    },
+    "applied_dates": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "description": "\u3053\u306e\u9078\u624b\u306e\u30ab\u30a6\u30f3\u30c8\u306b\u53cd\u6620\u6e08\u307f\u306e\u30ec\u30fc\u30b9\u65e5(\u76f4\u8fd1\u5206)\u3002\u540c\u3058\u65e5\u3092\u4e8c\u91cd\u306b\u52a0\u7b97\u3057\u306a\u3044"
+    },
+    "counters": {
+      "type": "object",
+      "description": "\u52a0\u7b97\u306e\u307f\u306e\u5b9f\u6e2c\u30ab\u30a6\u30f3\u30c8(\u7740\u9806\u78ba\u5b9a\u306e\u51fa\u8d70\u6570\u30fb1\u7740/2\u7740/3\u7740\u30fbST\u5408\u8a08\u3068\u4ef6\u6570\u30fb\u5834\u5225/\u9032\u5165\u30b3\u30fc\u30b9\u5225/\u67a0\u756a\u5225\u30fb\u6c7a\u307e\u308a\u624b\u30fb\u6c17\u8c61\u6761\u4ef6\u5225\u30fb\u9664\u5916\u4ef6\u6570)\u3002\u65e5\u6b21\u3067\u5dee\u5206\u52a0\u7b97\u3059\u308b"
+    },
+    "source": {
+      "type": "object",
+      "description": "\u8aad\u53d6\u5143\u3068\u4ef6\u6570(RacerRaceHistory\u884c\u6570\u30fb\u91cd\u8907\u9664\u53bb\u6570\u30fb\u6c17\u8c61\u7d50\u5408\u6570\u30fb\u6c17\u8c61\u6b20\u640d\u6570)"
+    }
+  },
+  "required": [
+    "registration_number",
+    "revision",
+    "built_at"
+  ],
+  "rls": {
+    "read": {},
+    "create": {
+      "user_condition": {
+        "role": "admin"
+      }
+    },
+    "update": {
+      "user_condition": {
+        "role": "admin"
+      }
+    },
+    "delete": {
+      "user_condition": {
+        "role": "admin"
+      }
+    }
+  }
+}

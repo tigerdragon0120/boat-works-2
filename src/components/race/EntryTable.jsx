@@ -1,4 +1,5 @@
 import React, { useEffect, useState } from "react";
+import { Link } from "react-router-dom";
 import { cn } from "@/lib/utils";
 import PlayerPhoto from "@/components/race/PlayerPhoto";
 import StartTimingPanel from "@/components/race/StartTimingPanel";
@@ -200,6 +201,8 @@ function EntryGrid({ entries, filter, activeBoats, activePred, race, v8Forecasts
         const bp = bpOf(e.boat_number);
         const role = roleOf(e.boat_number);
         const scratched = isScratched(e.boat_number) || e.is_scratched || e.is_absent;
+        const racerReg = e.register_number || e.registration_number;
+        const racerLabel = formatRacerDisplayName(e.player_name || e.racer_name || `#${e.boat_number}`);
         return (
           <div key={e.boat_number} className={cn("grid gap-1 px-2 py-2 border-b border-slate-200 items-center", cfg.gridCls, rowTint[e.boat_number], scratched && "opacity-40 bg-slate-100")}>
             <div className="flex justify-center">
@@ -209,7 +212,12 @@ function EntryGrid({ entries, filter, activeBoats, activePred, race, v8Forecasts
               <PlayerPhoto src={e.player_photo} registrationNumber={e.register_number || e.registration_number} alt={e.player_name} />
               <div className="min-w-0">
                 <div className="flex items-center gap-1.5">
-                  <span className="font-bold text-slate-900 text-xs truncate">{formatRacerDisplayName(e.player_name || e.racer_name || `#${e.boat_number}`)}</span>
+                  {racerReg ? (
+                    <Link to={`/racer-lab/${racerReg}?from=/race/${race?.id || ""}`} title="選手研究室で見る"
+                      className="font-bold text-slate-900 text-xs truncate hover:text-sky-700 hover:underline">{racerLabel}</Link>
+                  ) : (
+                    <span className="font-bold text-slate-900 text-xs truncate">{racerLabel}</span>
+                  )}
                   {e.player_class && <span className="text-[9px] px-1 rounded bg-slate-700 text-slate-700 font-bold shrink-0">{e.player_class}</span>}
                   {scratched && <span className="text-[9px] px-1 rounded bg-red-500 text-white font-bold shrink-0">欠場</span>}
                   {!scratched && role && <span className={cn("text-[9px] px-1 rounded font-bold shrink-0", role === "本命" ? "bg-amber-400 text-black" : role === "対抗" ? "bg-blue-500 text-slate-900" : role === "穴" ? "bg-rose-500 text-slate-900" : "bg-slate-600 text-slate-700")}>{role}</span>}
