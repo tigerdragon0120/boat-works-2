@@ -1,0 +1,145 @@
+{
+  "revision": "CREDIT_STAGE2_20261215",
+  "applied_at": "2026-12-15",
+  "scope": "候補の実装・模擬テスト・依存調査のみ。稼働中のワークフロー、公開版、既存データ、予想/BUYは変更しない。新規ワークフローは追加しない。",
+  "billing_basis": {
+    "assumed_unit": "呼出ステップ ≒1クレジット/10（switch等の分岐のみは対象外）、バックエンド関数 ≒1クレジット/100実行",
+    "status": "未確認。公開公式Creditsページには旧Automation 1クレジット/実行の記載があり、このワークスペースで step 0.1 / 関数 0.01 が適用されるかは未検証。",
+    "how_to_verify": [
+      "Workspace settings > Credit usage（Usage over time）で日次の消費推移を確認",
+      "同画面のアプリ別/ソース別内訳（App usage / By source）で、workflow step と function run が別行で出るか、単価が何で表示されるかを確認",
+      "旧Automation課金の行が残っている場合、実行1回=1クレジットの解釈が有効かを確認（その場合は回数削減の効果が桁違いになる）",
+      "確認できるまで、以下は『実行回数・ステップ数・試算』であり実請求ではない"
+    ]
+  },
+  "candidate_a_two_stage_merge": {
+    "status": "implemented_unwired",
+    "files": ["base44/shared/v8TwoStageTick.js", "base44/functions/v8TwoStageTick/entry.ts", "tests/v8TwoStageTick.test.mjs"],
+    "current_structure": {
+      "workflow": "base44/workflows/V8 Two Stage Forecasts.jsonc",
+      "cron": "3,8,...,58 6-23 * * * (Asia/Tokyo)",
+      "runs_per_day": 216,
+      "tasks": [
+        "prepare_references -> v8GenerateLiveForecasts {mode: prepare_read_model}（課金対象の呼出1）",
+        "check_references -> switch（分岐のみ・対象外）",
+        "capture -> v8GenerateLiveForecasts {}（課金対象の呼出2）"
+      ],
+      "charged_steps_per_run": 2,
+      "charged_steps_per_day": 432
+    },
+    "proposed_structure": {
+      "tasks": ["tick -> v8TwoStageTick {}（課金対象の呼出1）"],
+      "charged_steps_per_run": 1,
+      "charged_steps_per_day": 216,
+      "interval": "変更なし（5分間隔・毎時03/08/…/58・JST 06:03-23:58・取得1分後）"
+    },
+    "theoretical_delta": {
+      "steps_per_day": "432 -> 216 (-216)",
+      "function_runs_per_day": "432 -> 216 (-216)",
+      "credits_per_day_at_0.1_and_0.01": "約47.5 -> 約23.8 (-23.8, 約-50%)",
+      "note": "内部skipではなく、ワークフローの呼出タスク数そのものを2->1に減らす。"
+    },
+    "preserved_behaviour": [
+      "参照表の検証は prepareForecastReferences をそのまま使用（V8_FORECAST_CAPTURE ロック、jstDate() による当日/翌日、版・日付・公開状態・変更/欠損の判定、429/503のDEFERRED変換、fail closed）",
+      "参照表が確認できない場合は capture を実行しない（現行 switch の end と同一）",
+      "capture は現行 scheduled 経路と同一の runV8LiveGeneration(generation_origin:'SCHEDULED_HTTP') を使用（締切前PRE/FINALの保存窓、冪等、状態記録、SKIPPED/locked=200、失敗=503、結果保存の障害分離）。v8CaptureForecasts の CAPTURE_HTTP 経路は使わない（provenance.generation_origin が変わるため）",
+      "応答形は現行 v8GenerateLiveForecasts と同じ項目（ok/result_status/error/work_result_status/worker_completed/status_persisted/status_failure/next_retry_policy/fatal + details）に揃える",
+      "HTTPステータスは既存の liveResponseStatus の戻り値をそのまま返す（再判定しない）",
+      "日付・時刻・保存窓・対象レースの決定は候補側で一切持たない（テストで再実装がないことを検証）"
+    ],
+    "test_evidence": {
+      "file": "tests/v8TwoStageTick.test.mjs",
+      "cases": [
+        "1ティックで prepare -> capture を同一呼出内で順に実行（呼出1回ずつ、steps 2->1）",
+        "参照表未確認（DEFERRED / CAPTURE_LOCKED / COUNT_MISMATCH）は capture を実行しない（fail closed）",
+        "prepare が例外でも外へ漏れず、保存に進まない",
+        "capture の 200 / 200(SKIPPED locked) / 503 をそのまま透過",
+        "capture 例外は 503 + NEXT_SCHEDULED_RUN で fail closed",
+        "依存不正は副作用なしで 500",
+        "分離の検証: どのワークフローも v8TwoStageTick を参照しない・entry が日付/締切/公開状態を再実装しない・origin は SCHEDULED_HTTP"
+      ],
+      "result": "7/7 合格（実レース・実エンティティへの書込なし。依存を注入した模擬のみ）"
+    },
+    "pre_switch_checks": [
+      "開催時間外（JST 深夜）に、管理実行で v8TwoStageTick を1回だけ手動実行し、body.phases が prepare/capture の2段階で、result_status と status_persisted が現行と一致することを確認",
+      "同じティックで現行経路と候補を並走させない（V8_FORECAST_CAPTURE ロックで片方が CAPTURE_LOCKED になり比較にならないため、時刻をずらして比較する）",
+      "切替後24時間、V8ForecastMiss / V8RaceForecast の締切前FINAL件数が切替前と同等であることを確認"
+    ],
+    "rollback": [
+      "切替は『V8 Two Stage Forecasts の do を tick 1タスクへ置換』の1点のみ。切り戻しは保存済み定義（prepare_references / check_references / capture）へ戻すだけで、データ移行は発生しない",
+      "候補ファイルは参照されていないため、切替前は削除しても稼働に影響しない",
+      "切替時に書き込むデータは従来と同じ V8RaceForecast / V8ForecastReadModel のみ（新規エンティティなし）"
+    ]
+  },
+  "candidate_b_shared_fetch_queue": {
+    "status": "investigated_only",
+    "evidence": [
+      "Daily Auto Update: cron */5 6-23, 1日216回, runDailyAutoUpdate {step:'auto'}",
+      "V8 Exhibition Watch: cron */5 8-22, 1日180回, runDailyAutoUpdate {step:'exhibition_watch'}",
+      "両者は同一関数の別step。JST 08:00-22:55 の180ティックで毎回2回起動する",
+      "runDailyAutoUpdate のロックは V8_LIVE_ODDS_<date>（オッズ取得）のみで、展示取得そのもののキー別ロックはない。同一ティックで同じレースの展示を二重に取得し得る",
+      "exhibition_watch は締切10分前のレースに絞る狭い処理、auto は当日/翌日の広い処理"
+    ],
+    "candidates": [
+      {
+        "id": "B1",
+        "design": "1ティック1回起動へ統合（step:'auto' の中で exhibition_watch 相当の締切窓処理を同一呼出内で実行）",
+        "runs_per_day": "396 -> 216 (-180)",
+        "credits_per_day_at_0.1": "約-18.0",
+        "risk": "締切窓の判定が統合先でも同一であること。統合先の予算超過時に締切前処理が後回しにならない優先順位付けが必要",
+        "checks": ["締切10分前のレースが統合後も同じティックで処理されること", "TIME_BUDGET 内で締切優先キューが先に走ること", "片方の例外が他方を止めないこと（障害分離）"]
+      },
+      {
+        "id": "B2",
+        "design": "取得キュー（race_key + 取得元 + 観測窓 の短いリース）を共有し、同一窓の二重取得を排除",
+        "effect": "API呼出と429リスクの削減。ステップ数は変わらない（起動は残る）ため単独では課金削減にならない",
+        "note": "B1と併用して初めて『起動回数』と『取得回数』の両方が減る"
+      }
+    ],
+    "not_today": "当日の展示取得は稼働中。停止・切替は行わない。切替は非開催時間帯に限る（提示のみ）。"
+  },
+  "candidate_c_night_batching": {
+    "status": "investigated_only",
+    "targets": [
+      {"workflow": "V8 All Race Research", "runs_per_day": 144, "credits_at_0.1": 14.4, "nature": "展示・結果の不足補完と照合"},
+      {"workflow": "V8 Forecast Verification", "runs_per_day": 144, "credits_at_0.1": 14.4, "nature": "当日BUYの結果補完"},
+      {"workflow": "V8 Pattern Capture", "runs_per_day": 90, "credits_at_0.1": 9.0, "nature": "V8PatternEvidence の台帳化"}
+    ],
+    "dependency_findings": [
+      "V8PatternEvidence は v8RacerParameters / v8EmpiricalScenarios / v8EntryModel / v8RacerTendencies / v8WeatherEvidenceStore が読む＝生予想の入力。夜間だけにすると日中予想の根拠が古くなるため、切り下げは不可（日中2時間毎への縮減まで）",
+      "V8 All Race Research は buildResearchRows を max_rows 40 で回しており、研究表の補完経路でもある。夜間化する場合は V8 Data Learning Refresh 側の build を戻すか、夜間バッチの行数を確保する必要がある",
+      "V8 Forecast Verification は確定結果のみを扱うため、夜間まとめ＋結果確定トリガへ寄せられる"
+    ],
+    "time_point_preservation": {
+      "rule": "時点観測（取得時点でしか得られない入力）は夜間化してはならない。夜間化できるのは『保存済みの時点入力を読んで派生値を書く』処理だけ。",
+      "evidence_fields": [
+        "V8RaceForecast.input_as_of / generated_at / deadline / snapshot",
+        "V8RaceForecast.original_exhibition / exhibition_committed_at",
+        "V8ResearchObservations.input_as_of",
+        "Race.exhibition_committed_at / exhibition_input_key",
+        "V8RecentLaneSnapshot / V7WeatherObservation（観測時点つき）",
+        "V8RaceResearch.snapshot（input_as_of / result_finished_at / fetched_at）"
+      ],
+      "conclusion": "結果確定値・研究行・照合は夜間化しても時点情報は失われない（result_finished_at 等を保持したまま後から書ける）。展示・オッズ・気象の取得は時点入力のため夜間化しない。"
+    },
+    "theoretical_delta": {
+      "C1_verification_and_all_race_only": "288 -> 約72 (-216) = 約-21.6クレジット/日",
+      "C2_pattern_to_2h_daytime": "90 -> 24 (-66) = 約-6.6クレジット/日",
+      "caution": "C1は研究表の補完能力に直結するため、夜間バッチの行数（max_rows）とカーソルの追いつきを実測してから"
+    }
+  },
+  "path_to_100_per_day": {
+    "current_estimate": "約191クレジット/日（試算・実請求未確認）",
+    "after_A": "約167",
+    "after_A_plus_B1": "約149",
+    "after_A_B1_C1_C2": "約121",
+    "plus_two_stage_cadence_20min_with_window_skip": "約107",
+    "note": "100/日には、上記に加えて研究系の日中間隔調整が必要。いずれも非開催時間帯の切替と回帰確認が前提で、本日は提示のみ。"
+  },
+  "no_changes_today": [
+    "稼働中のワークフロー17本（状態・定義・cron）は変更なし。新規ワークフロー追加なし",
+    "予想・BUY・展示・結果・研究データ・履歴・公開設定の変更なし。データ削除なし",
+    "候補関数 v8TwoStageTick はどのワークフローからも参照されていない（テストで検証）",
+    "公開していない"
+  ]
+}
