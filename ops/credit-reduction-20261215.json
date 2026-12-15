@@ -1,0 +1,60 @@
+{
+  "revision": "CREDIT_REDUCTION_20261215",
+  "applied_at": "2026-12-15",
+  "purpose": "連携クレジット削減。開催日の展示・予想・結果系の有効ワークフローは停止・切替しない。非リアルタイムと確認できたスケジュールのみ縮減し、現行設定を復元可能な形で保存する。",
+  "billing_unit_reference": {
+    "workflow_steps": "約1連携クレジット / 10ステップ（分岐のみのステップは無料、waitもステップとして計上）",
+    "backend_function_runs": "約1連携クレジット / 100実行（関数内の組込連携は別途）",
+    "note": "実行回数は課金実測ではない。帰属は Workflows > Activity と Workspace settings > Credit usage(By source / App activity) で確認する。"
+  },
+  "changes": [
+    {
+      "workflow": "V8 Data Learning Refresh",
+      "file": "base44/workflows/V8 Data Learning Refresh.jsonc",
+      "status_before": "active",
+      "status_after": "active",
+      "cron_before": "37 * * * *",
+      "cron_after": "37 2 * * *",
+      "runs_per_day_before": 24,
+      "runs_per_day_after": 1,
+      "dependency_evidence": "mode=build の研究表補完は v8CompleteRaceResearch(V8 All Race Research, 10分ごと, max_rows 40) が継続。mode=learning は保存済み入力のみを参照し、当日のライブ取得に依存しない。",
+      "restore": "cron_expression を \"37 * * * *\" に戻して保存（statusはactiveのまま維持される）"
+    },
+    {
+      "workflow": "Racer Lab Backfill",
+      "file": "base44/workflows/Racer Lab Backfill.jsonc",
+      "status_before": "active",
+      "status_after": "active",
+      "cron_before": "13 */3 * * *",
+      "cron_after": "13 4 * * *",
+      "runs_per_day_before": 8,
+      "runs_per_day_after": 1,
+      "dependency_evidence": "遡り専用。日付単位で冪等・カーソル再開。予想/BUY/展示/環境学習から参照されない。日次増分は Racer Lab Refresh(04:42) が別途担当。",
+      "restore": "cron_expression を \"13 */3 * * *\" に戻して保存"
+    },
+    {
+      "workflow": "AI Research Lab Daily",
+      "file": "base44/workflows/AI Research Lab Daily.jsonc",
+      "status_before": "active",
+      "status_after": "active",
+      "cron_before": "33 6 * * *",
+      "cron_after": "33 6 * * *",
+      "change": "40分後の再試行を無条件から『部分版(PARTIAL)または作成失敗時のみ』に条件化。COMPLETE時は待機・再呼出しを行わない。",
+      "dependency_evidence": "aiResearchLabBuild の retry は確定済みなら何もせず終了する既存仕様。待機と再呼出しの削減のみで、部分版の作り直し経路は維持。",
+      "restore": "definition.do を build_report → wait_for_prerequisites(PT40M) → retry_partial の3タスク構成に戻す"
+    }
+  ],
+  "not_touched": [
+    "V8 Exhibition Watch (active, */5 8-22) - 展示取得は当日運用",
+    "Daily Auto Update (active, */5 6-23) - 取得・展示・オッズ・結果の当日運用",
+    "V8 Two Stage Forecasts (active) - 締切前PRE/FINAL保存",
+    "V8 All Race Research (active) - 展示・結果の不足補完と照合",
+    "V8 Forecast Verification (active) - 当日BUYの結果補完",
+    "V8 Pattern Capture (active) - V8PatternEvidence を v8RacerParameters/v8EmpiricalScenarios/v8EntryModel 等の生予想が読むため予想品質に直結",
+    "V8 Research Observations (active) - 締切前入力の時点保存が必要",
+    "V7 Weather Observations (active) - レース前後の時点観測が必要",
+    "V9 Meet Condition (inactive, 失敗18/42) - 再有効化しない",
+    "V7系/V6系/V3.1/BoatWorks2 Live Sync Predict/Auto Historical Import/Daily Historical DB Backfill - 既にinactive"
+  ],
+  "no_data_changes": "予想・BUY・履歴・研究データ・公開設定の変更なし。データ削除なし。公開なし。"
+}
