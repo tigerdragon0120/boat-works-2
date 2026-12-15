@@ -2,6 +2,7 @@ import { Link, useParams } from "react-router-dom";
 import { ArrowLeft, CalendarDays } from "lucide-react";
 import { count, dateText, deadlineText, timeText, useVenueLab } from "@/lib/venueLabClient";
 import VenueLabFactsPanel from "@/components/venueLab/VenueLabFactsPanel";
+import VenueLabOfficialPanel from "@/components/venueLab/VenueLabOfficialPanel";
 import VenueLabCoursePanel from "@/components/venueLab/VenueLabCoursePanel";
 import VenueLabPayoutPanel from "@/components/venueLab/VenueLabPayoutPanel";
 import VenueLabWeatherPanel from "@/components/venueLab/VenueLabWeatherPanel";
@@ -87,6 +88,13 @@ export default function VenueLabDetail() {
 
             <div className="mt-3 space-y-3">
               <VenueLabFactsPanel facts={data?.facts || []} status={data?.facts_status} />
+              <VenueLabOfficialPanel facts={data?.facts || []} />
+
+              <div className="flex items-center gap-2 pt-1">
+                <span className="text-[11px] font-bold tracking-widest text-slate-400">独自実測</span>
+                <span className="h-px flex-1 bg-slate-200" />
+                <span className="text-[11px] text-slate-400">確定結果から算出</span>
+              </div>
 
               {hasData ? (
                 <>
