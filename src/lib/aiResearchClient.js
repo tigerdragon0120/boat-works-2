@@ -1,0 +1,39 @@
+import { base44 } from "@/api/base44Client";
+
+export const CATEGORY_ORDER = ["VENUE", "RACER", "MOTOR", "MEET", "ENVIRONMENT", "ACCUMULATION"];
+export const CATEGORY_LABELS = {
+  VENUE: "場", RACER: "選手", MOTOR: "モーター", MEET: "節間", ENVIRONMENT: "環境", ACCUMULATION: "データ蓄積",
+};
+export const CATEGORY_STATUS = { OK: "観察あり", REFERENCE: "参考", INSUFFICIENT: "母数不足", NO_DATA: "未取得" };
+export const LEVEL_LABEL = { OK: "母数あり", REFERENCE: "参考値", OBSERVATION: "観測事実" };
+export const FINDING_STATUS = { NEW: "初出", SUPPORTED: "支持", WEAKENED: "弱まった", UNCONFIRMED: "未確認" };
+export const REPORT_STATUS = { COMPLETE: "完全版", PARTIAL: "部分版" };
+
+export async function fetchAiLab(mode, payload = {}) {
+  const response = await base44.functions.invoke("aiResearchLabRead", { mode, ...payload });
+  return response?.data ?? response;
+}
+
+export const dateText = (value) => (value ? String(value).slice(0, 10).replace(/-/g, "/") : "—");
+export const timeText = (value) => {
+  if (!value) return "—";
+  const parsed = new Date(value);
+  if (Number.isNaN(parsed.getTime())) return "—";
+  return parsed.toLocaleString("ja-JP", { timeZone: "Asia/Tokyo", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit" });
+};
+export const countText = (value) => (value == null ? "未取得" : String(value));
+export const signedText = (value) => (value == null || !Number.isFinite(Number(value)) ? "—" : `${Number(value) > 0 ? "+" : ""}${value}`);
+export const ciText = (metric) => (metric && metric.ci_low_pt != null && metric.ci_high_pt != null
+  ? `${signedText(metric.ci_low_pt)}〜${signedText(metric.ci_high_pt)}pt` : "—");
+export const periodText = (period) => {
+  if (!period) return "—";
+  if (period.from && period.to && period.from !== period.to) return `${dateText(period.from)}〜${dateText(period.to)}`;
+  if (period.from || period.to) return dateText(period.from || period.to);
+  return "—";
+};
+export const scopePath = (scope = {}) => {
+  if (scope.registration_number) return `/racer-lab/${scope.registration_number}`;
+  if (scope.meet_key && scope.venue_code) return `/motor-lab/${scope.venue_code}`;
+  if (scope.venue_code) return `/lab/${scope.venue_code}`;
+  return null;
+};

@@ -1,0 +1,166 @@
+{
+  "name": "AiResearchFinding",
+  "type": "object",
+  "description": "AI\u30c7\u30fc\u30bf\u7814\u7a76\u5ba4\u306e\u767a\u898b\u53f0\u5e33\u3002\u6bd4\u8f03\u6761\u4ef6\u3092\u542b\u3080\u5b89\u5b9a\u3057\u305fID\u30671\u4ef61\u884c\u3068\u3057\u3001\u521d\u51fa\u65e5\u30fb\u6700\u7d42\u78ba\u8a8d\u65e5\u30fb\u72b6\u614b(\u65b0\u898f/\u652f\u6301/\u5f31\u307e\u3063\u305f/\u672a\u78ba\u8a8d)\u306e\u63a8\u79fb\u3092\u4fdd\u5b58\u3059\u308b\u3002\u65e5\u6b21\u30ec\u30dd\u30fc\u30c8\u672c\u6587\u306f\u3053\u306e\u53f0\u5e33\u3068\u306f\u5225\u306b\u56fa\u5b9a\u4fdd\u5b58\u3059\u308b\u3002",
+  "properties": {
+    "finding_key": {
+      "type": "string",
+      "description": "\u30ab\u30c6\u30b4\u30ea|\u5bfe\u8c61|\u89b3\u70b9|\u6761\u4ef6|\u6bd4\u8f03\u7fa4 \u304b\u3089\u4f5c\u308b\u5b89\u5b9aID(\u65e5\u4ed8\u3092\u542b\u3081\u306a\u3044)"
+    },
+    "category": {
+      "type": "string",
+      "enum": [
+        "VENUE",
+        "RACER",
+        "MOTOR",
+        "MEET",
+        "ENVIRONMENT",
+        "ACCUMULATION"
+      ],
+      "enumColors": [
+        "blue",
+        "green",
+        "purple",
+        "yellow",
+        "pink",
+        "gray"
+      ]
+    },
+    "kind": {
+      "type": "string",
+      "enum": [
+        "COMPARISON",
+        "OBSERVATION"
+      ],
+      "enumColors": [
+        "blue",
+        "gray"
+      ],
+      "description": "COMPARISON=\u6761\u4ef6\u7fa4\u3068\u6bd4\u8f03\u7fa4\u306e\u5dee / OBSERVATION=\u6bd4\u8f03\u3057\u306a\u3044\u89b3\u6e2c\u4e8b\u5b9f"
+    },
+    "level": {
+      "type": "string",
+      "enum": [
+        "OK",
+        "REFERENCE"
+      ],
+      "enumColors": [
+        "green",
+        "yellow"
+      ],
+      "description": "OK=\u53cc\u65b9n30\u4ee5\u4e0a / REFERENCE=\u53cc\u65b9n10\u4ee5\u4e0a30\u672a\u6e80\u306e\u53c2\u8003\u5024"
+    },
+    "title": {
+      "type": "string"
+    },
+    "statement": {
+      "type": "string",
+      "description": "\u30c6\u30f3\u30d7\u30ec\u30fc\u30c8\u3067\u7d44\u307f\u7acb\u3066\u305f\u4e8b\u5b9f\u6587(\u63a8\u6e2c\u30fb\u67b6\u7a7a\u306e\u6570\u5024\u3092\u5165\u308c\u306a\u3044)"
+    },
+    "scope": {
+      "type": "object",
+      "additionalProperties": true,
+      "description": "\u5bfe\u8c61(\u5834\u30b3\u30fc\u30c9\u30fb\u767b\u9332\u756a\u53f7\u30fb\u958b\u50acID\u30fb\u30e2\u30fc\u30bf\u30fc\u756a\u53f7\u30fb\u4ea4\u63db\u671f)"
+    },
+    "dimension": {
+      "type": "string",
+      "description": "\u89b3\u70b9(\u30b3\u30fc\u30b9\u30fb\u5834\u30fb\u98a8\u901f\u5e2f\u30fb\u6ce2\u9ad8\u5e2f\u30fb\u6c34\u6e29\u5e2f\u30fb\u7bc0\u9593\u8a55\u4fa1\u306a\u3069)"
+    },
+    "condition": {
+      "type": "object",
+      "additionalProperties": true
+    },
+    "comparison": {
+      "type": "object",
+      "additionalProperties": true
+    },
+    "metric": {
+      "type": "object",
+      "additionalProperties": true,
+      "description": "\u6bcd\u6570\u30fb\u5272\u5408\u30fb\u5deept\u30fb95%\u533a\u9593\u30fb\u6bd4\u8f03\u57fa\u6e96"
+    },
+    "period": {
+      "type": "object",
+      "additionalProperties": true
+    },
+    "caveats": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "description": "\u4ea4\u7d61\u30fb\u591a\u91cd\u6bd4\u8f03\u30fb\u672a\u5b9f\u65bd\u306e\u88dc\u6b63\u306a\u3069\u306e\u6ce8\u610f"
+    },
+    "note": {
+      "type": "string"
+    },
+    "definition_version": {
+      "type": "string"
+    },
+    "first_seen_date": {
+      "type": "string",
+      "format": "date"
+    },
+    "last_confirmed_date": {
+      "type": "string",
+      "format": "date"
+    },
+    "status": {
+      "type": "string",
+      "enum": [
+        "NEW",
+        "SUPPORTED",
+        "WEAKENED",
+        "UNCONFIRMED"
+      ],
+      "enumColors": [
+        "blue",
+        "green",
+        "yellow",
+        "gray"
+      ]
+    },
+    "occurrences": {
+      "type": "number",
+      "description": "\u518d\u78ba\u8a8d\u3057\u305f\u56de\u6570"
+    },
+    "transitions": {
+      "type": "array",
+      "items": {
+        "type": "object"
+      },
+      "description": "\u65e5\u4ed8\u3054\u3068\u306e\u72b6\u614b\u63a8\u79fb(\u76f4\u8fd130\u4ef6)"
+    },
+    "last_report_key": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "finding_key",
+    "category",
+    "kind",
+    "level",
+    "title",
+    "statement",
+    "first_seen_date",
+    "last_confirmed_date",
+    "status"
+  ],
+  "rls": {
+    "read": {},
+    "create": {
+      "user_condition": {
+        "role": "admin"
+      }
+    },
+    "update": {
+      "user_condition": {
+        "role": "admin"
+      }
+    },
+    "delete": {
+      "user_condition": {
+        "role": "admin"
+      }
+    }
+  }
+}

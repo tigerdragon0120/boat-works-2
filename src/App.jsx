@@ -28,6 +28,7 @@ import RacerLabDetail from '@/pages/RacerLabDetail';
 import MotorLab from '@/pages/MotorLab';
 import MotorLabVenue from '@/pages/MotorLabVenue';
 import MotorLabDetail from '@/pages/MotorLabDetail';
+import AiResearchLab from '@/pages/AiResearchLab';
 import { setPredictionReadOnly } from '@/lib/predictionService';
 
 const AuthenticatedApp = () => {
@@ -80,6 +81,9 @@ const AuthenticatedApp = () => {
         <Route path="/motor-lab" element={<MotorLab />} />
         <Route path="/motor-lab/:code" element={<MotorLabVenue />} />
         <Route path="/motor-lab/:code/:motor" element={<MotorLabDetail />} />
+        {/* AIデータ研究室: 前日の確定データから作る日次研究レポート(匿名閲覧可) */}
+        <Route path="/ai-lab" element={<AiResearchLab />} />
+        <Route path="/ai-lab/:date" element={<AiResearchLab />} />
       </Route>
       <Route element={<ProtectedRoute unauthenticatedElement={<Navigate to="/login" replace />} />}>
         <Route element={<Layout />}>

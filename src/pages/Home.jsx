@@ -5,6 +5,7 @@ import { listTodayRaces } from "@/lib/predictionService";
 import { dashboardDate, dashboardTime, describeVenueRaces } from "@/lib/venueDashboard";
 import { describeVenueMeet } from "@/lib/venueMeetInfo";
 import VenueMeetInfo from "@/components/home/VenueMeetInfo";
+import AiResearchTodayCard from "@/components/aiLab/AiResearchTodayCard";
 import { cn } from "@/lib/utils";
 
 const VENUES = [
@@ -98,6 +99,7 @@ export default function Home() {
         <button onClick={() => refresh.current(true)} disabled={loading} className="h-9 px-3 rounded-lg border border-[#e8c900] bg-[#ffe600] text-[#16254a] shadow-sm flex items-center gap-2 text-xs font-black hover:bg-[#ffeb33] active:scale-[0.98] transition disabled:opacity-60"><RefreshCw className={cn("w-4 h-4", loading && "animate-spin")} />{loading ? '確認中' : '更新'}</button>
       </div>
       {error && <div role="alert" className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-900">{loaded ? '更新できませんでした。前回取得分を表示しています。' : '開催情報を取得できませんでした。更新で再試行できます。'}</div>}
+      <AiResearchTodayCard />
       <div className="flex justify-between gap-2 text-[10px] text-slate-500" aria-live="polite">
         <span>結果確定・中止・順延を分けて表示</span>
         <span>{loaded ? `取得 ${dashboardTime(new Date(snapshot.fetchedAt).toISOString())}` : loading ? '本日の開催を確認中' : '未取得'}</span>
@@ -134,4 +136,3 @@ export default function Home() {
     </div>
   );
 }
-
