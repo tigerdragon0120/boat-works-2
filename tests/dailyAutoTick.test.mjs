@@ -332,3 +332,82 @@ test('オッズ取得は待機の前に始まり、EARLY/T10/LATEの窓を待機
   // オッズ開始位置は締切確認と展示1回目の上限だけで決まる。
   assert.equal(ODDS_LANE_START_WORST_MS,DAILY_TICK_BUDGET.deadlinesMs+DAILY_TICK_BUDGET.immediateMs);
 });
+
+// --- collectLiveOddsObservations の実戻り値(件数)での判定 ---
+test('オッズが件数で失敗・不完全を返したら成功にせず、auto側の残件再取得へ戻す',async()=>{
+  let autoOptions=null;
+  const lane1={saved:2,reused:0,incomplete:1,failed:1,deferred:0,http_requests:4,request_attempts:4,
+    snapshot_writes:2,ready_keys:['k1'],collection_quality:{stage:'LANE1'}};
+  const lane2={saved:1,reused:1,incomplete:0,failed:0,deferred:0,http_requests:2,request_attempts:2,
+    snapshot_writes:1,ready_keys:['k2'],collection_quality:{stage:'LANE2'}};
+  const out=await runDailyAutoTick(baseDeps({
+    odds:async()=>lane1,
+    autoUpdate:async({options})=>{autoOptions=options;return {ok:true,odds_summary:lane2,steps:[]};},
+    retryFinals:null,
+  }));
+  const lane=out.executed.find((row)=>row.lane==='odds');
+  assert.equal(lane.status,'PARTIAL');
+  assert.equal(lane.ok,false);
+  assert.equal(out.result.lane_status.odds,'PARTIAL');
+  assert.equal(out.result.lanes_partial,1);
+  assert.equal(out.result.ok,false);
+  // 残件再取得のため、auto側のオッズ取得枠と実行を残す。
+  assert.equal(autoOptions.skipOdds,false);
+  assert.equal(autoOptions.oddsReserveMs,DAILY_TICK_BUDGET.oddsReserveMs);
+  // 実取得数は両レーンを合算し、残件は最後の件数、品質は最後のレーンを採用する。
+  assert.equal(out.result.odds.saved,3);
+  assert.equal(out.result.odds.reused,1);
+  assert.equal(out.result.odds.http_requests,6);
+  assert.equal(out.result.odds.request_attempts,6);
+  assert.equal(out.result.odds.snapshot_writes,3);
+  assert.equal(out.result.odds.incomplete,1);
+  assert.equal(out.result.odds.failed,1);
+  assert.equal(out.result.odds.lanes,2);
+  assert.deepEqual(out.result.odds.ready_keys,['k1','k2']);
+  assert.deepEqual(out.result.collection_quality,{stage:'LANE2'});
+  assert.equal(out.result.http_requests,6);
+});
+
+test('オッズの0件は未取得(null)と区別し、取得していない時間帯はnullのまま返す',async()=>{
+  const zero={saved:0,reused:0,incomplete:0,failed:0,deferred:0,http_requests:0,request_attempts:0,
+    snapshot_writes:0,ready_keys:[],collection_quality:{stage:'ZERO'}};
+  const out=await runDailyAutoTick(baseDeps({
+    odds:async()=>zero,
+    autoUpdate:async()=>({ok:true,steps:[]}),
+    retryFinals:null,
+  }));
+  assert.equal(out.executed.find((row)=>row.lane==='odds').status,'SUCCESS');
+  assert.equal(out.result.odds.saved,0);
+  assert.equal(out.result.odds.lanes,1);
+  assert.deepEqual(out.result.collection_quality,{stage:'ZERO'});
+  assert.equal(out.result.ok,true);
+  // 23時はオッズのレーンを動かさない。0件と混同せずnullで返す。
+  const night=await runDailyAutoTick(baseDeps({jstHour:23,autoUpdate:async()=>({ok:true}),retryFinals:null}));
+  assert.equal(night.result.odds,null);
+  assert.equal(night.result.http_requests,null);
+  assert.equal(night.result.collection_quality,null);
+});
+
+test('未解決FINALとautoの時間切れはresult.okへ反映する',async()=>{
+  const clock=fakeClock();
+  const exhausted=await runDailyAutoTick(baseDeps({
+    now:clock.now,
+    exhibition:async()=>{clock.advance(DAILY_TICK_BUDGET.totalMs);return {total:1};},
+    sleep:async()=>{},autoUpdate:async()=>({}),
+  }));
+  assert.equal(exhausted.result.auto_deferred,true);
+  assert.equal(exhausted.result.ok,false);
+  const unresolved=await runDailyAutoTick(baseDeps({
+    exhibition:async({options})=>{options.pendingFinal.add('k1');return {total:1};},
+    retryFinals:async()=>({ok:false,saved:0,race_keys:[]}),
+  }));
+  assert.equal(unresolved.result.unresolved_finals,1);
+  assert.equal(unresolved.result.ok,false);
+  // 解決できたレースだけなら成功のまま。
+  const solved=await runDailyAutoTick(baseDeps({
+    exhibition:async({options})=>{options.pendingFinal.add('k1');return {total:1};},
+    retryFinals:async()=>({ok:true,saved:1,race_keys:['k1'],confirmed:1,unresolved:0}),
+  }));
+  assert.equal(solved.result.unresolved_finals,0);
+  assert.equal(solved.result.ok,true);
+});

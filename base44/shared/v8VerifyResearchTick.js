@@ -27,6 +27,25 @@ export const VERIFY_RESEARCH_BUDGET = Object.freeze({
 const VERIFY_SCOPE = 'DEFAULT_3_DAY'; // 当日・前日・前々日(既存サービスの既定)
 const RESEARCH_SCOPE = 'DEFAULT_QUEUE'; // 登録(bootstrap)→選択(当日を含む)
 
+// 実行1回の構造化サマリ。日付・真偽・件数・理由・所要時間だけを持ち、
+// 個人情報・認証情報・巨大データは含めない(ログで原因を追えるようにするため)。
+export function verifyResearchSummary(out = {}) {
+  const research = out?.research || null;
+  const dates = Array.isArray(out?.verification?.dates) ? out.verification.dates.slice(0, 3) : null;
+  const pending = Array.isArray(research?.pending) ? research.pending.length : null;
+  const reason = String(research?.error || research?.skipped || out?.verification?.error || '').slice(0, 120);
+  return {
+    tick: 'verify_research',
+    dates,
+    verification_ok: out?.verification_ok === true,
+    research_ok: research?.ok === false ? false : out?.research_ok === true ? true : null,
+    date: research?.date || null,
+    pending,
+    reason: reason || null,
+    duration_ms: Number(out?.duration_ms || 0),
+  };
+}
+
 export async function runVerifyResearchTick({
   mode = 'plan_only',
   verify,

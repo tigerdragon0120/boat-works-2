@@ -75,11 +75,20 @@ function lanePlan(cfg, { watch, hasDeadlines, hasFinalRetry }) {
   return lanes;
 }
 
+// collectLiveOddsObservations は failed/deferred/incomplete を真偽値ではなく「件数」で返す。
+// true/false だけで判定すると、1件でも失敗・保留・不完全があった取得を成功とみなし、
+// auto 側の残件再取得まで落としてしまう。件数(>0)も失敗・保留として数える。
+const gapCount = (value) => {
+  if (value === true) return 1;
+  const number = Number(value);
+  return Number.isFinite(number) && number > 0 ? number : 0;
+};
+
 // 戻り値が失敗・保留・一部未完了なら成功として記録しない(例外の有無だけで判定しない)。
 function laneStatus(value) {
-  if (value?.failed === true) return 'FAILED';
-  if (value?.deferred === true) return 'DEFERRED';
-  if (value?.partial === true || value?.ok === false) return 'PARTIAL';
+  if (value?.lane_threw === true || value?.failed === true) return 'FAILED';
+  if (gapCount(value?.deferred) > 0) return 'DEFERRED';
+  if (value?.partial === true || value?.ok === false || gapCount(value?.failed) > 0 || gapCount(value?.incomplete) > 0) return 'PARTIAL';
   return 'SUCCESS';
 }
 
@@ -184,16 +193,22 @@ export async function runDailyAutoTick({
   if (watch && typeof odds === 'function') {
     if (cfg.totalMs - (now() - started) >= cfg.oddsMs) {
       oddsResult = await runLane('odds', () => odds({ budgetMs: cfg.oddsMs }));
-      // 失敗・保留のときは auto 側の取得(既存動作)へ戻す。取得済みのときだけ重複を省く。
-      oddsSettled = oddsResult?.lane_threw !== true && oddsResult?.failed !== true && oddsResult?.deferred !== true;
+      // 失敗・保留・不完全が1件でもあれば auto 側の残件再取得へ戻す(既存動作)。
+      // 保存済みの窓は既存collectorが冪等に再利用するため、重複したHTTP取得は増えない。
+      // 逆に、完全に取得できたときだけ auto 側の同じ取得を省略する。
+      oddsSettled = oddsResult?.lane_threw !== true && laneStatus(oddsResult) === 'SUCCESS';
     } else {
       executed.push({ lane: 'odds', ok: true, status: 'SKIPPED', skipped: 'TIME_BUDGET' });
     }
   }
-  const oddsSummary = oddsSettled ? {
+  // レーンが実際に返した数値は、完全に取得できなかった場合も残件の内訳として保持する
+  // (成功時だけにすると、auto側で再取得した分と合算できない)。
+  const oddsSummary = oddsResult && oddsResult.lane_threw !== true ? {
     saved: Number(oddsResult?.saved || 0),
     reused: Number(oddsResult?.reused || 0),
     incomplete: Number(oddsResult?.incomplete || 0),
+    failed: Number(oddsResult?.failed || 0),
+    deferred: Number(oddsResult?.deferred || 0),
     http_requests: Number(oddsResult?.http_requests || 0),
     request_attempts: Number(oddsResult?.request_attempts || 0),
     snapshot_writes: Number(oddsResult?.snapshot_writes || 0),
@@ -255,10 +270,43 @@ export async function runDailyAutoTick({
   const lanesPartial = executed.filter((row) => row.status === 'PARTIAL').length;
   const lanesFailed = executed.filter((row) => row.status === 'FAILED').length;
   const lanesDeferred = executed.filter((row) => row.status === 'DEFERRED').length;
-  // 実際に取得したオッズの数値。レーンで取れなかった場合だけ auto 側の取得結果を使う。
-  const oddsCounts = oddsSummary || auto?.odds_summary || null;
+  // オッズの数値は、両レーンが実際に取得した分を合算する(未取得は0ではなくnull)。
+  // 保存済みの窓は冪等に再利用されるため、合算しても二重取得にはならない。
+  // 品質(スロット状態)は最後に実行したレーンの値を採用する。
+  const autoOdds = auto?.odds_summary || null;
+  const bothOddsLanes = !!oddsSummary && !!autoOdds && !oddsSettled;
+  const numberOrNull = (value) => (value == null || value === '' || typeof value === 'boolean'
+    ? null : Number.isFinite(Number(value)) ? Number(value) : null);
+  const sumOdds = (key) => {
+    const first = numberOrNull(oddsSummary?.[key]);
+    const second = bothOddsLanes ? numberOrNull(autoOdds?.[key]) : null;
+    if (first == null && second == null) return null;
+    return (first || 0) + (second || 0);
+  };
+  // 残件は同じレースを再試行するため合算せず、最後に残った件数(多い方)を採る。
+  const maxOdds = (key) => {
+    const values = [numberOrNull(oddsSummary?.[key]), bothOddsLanes ? numberOrNull(autoOdds?.[key]) : null]
+      .filter((value) => value != null);
+    return values.length ? Math.max(...values) : null;
+  };
+  const oddsCounts = (oddsSummary || autoOdds) ? {
+    saved: sumOdds('saved'),
+    reused: sumOdds('reused'),
+    incomplete: maxOdds('incomplete'),
+    failed: maxOdds('failed'),
+    deferred: maxOdds('deferred'),
+    http_requests: sumOdds('http_requests'),
+    request_attempts: sumOdds('request_attempts'),
+    snapshot_writes: sumOdds('snapshot_writes'),
+    ready_keys: [...new Set([...(oddsSummary?.ready_keys || []), ...(autoOdds?.ready_keys || [])])],
+    lanes: bothOddsLanes ? 2 : 1,
+    collection_quality: (bothOddsLanes ? autoOdds?.collection_quality : oddsSummary?.collection_quality)
+      || autoOdds?.collection_quality || oddsSummary?.collection_quality || null,
+  } : null;
+  const laneGaps = lanesPartial + lanesFailed + lanesDeferred;
   const result = {
-    ok: ok && auto?.failed !== true,
+    // レーンの実成否・未解決FINAL・通常収集の時間切れを、そのまま成功/失敗へ反映する。
+    ok: ok && laneGaps === 0 && unresolvedFinals.length === 0 && auto?.skipped !== 'time_budget',
     watch_enabled: watch,
     urgent_finals: urgentFinals,
     lanes: executed,
@@ -283,7 +331,7 @@ export async function runDailyAutoTick({
     snapshot_writes: oddsCounts?.snapshot_writes ?? null,
     steps: auto?.steps || null,
     phases: auto?.phases || null,
-    partial: auto?.partial === true || lanesPartial + lanesFailed + lanesDeferred > 0,
+    partial: auto?.partial === true || laneGaps > 0,
     failed: auto?.failed === true,
     deferred: auto?.skipped === 'time_budget' || auto?.deferred === true || lanesDeferred > 0,
     auto_deferred: auto?.skipped === 'time_budget' || auto?.deferred === true,

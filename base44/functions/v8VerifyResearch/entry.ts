@@ -16,7 +16,7 @@
 import {createClientFromRequest} from 'npm:@base44/sdk@0.8.60';
 import {runV8VerificationService} from '../../shared/v8VerificationService.js';
 import {runV8CompleteRaceResearch} from '../../shared/v8CompleteRaceResearch.js';
-import {runVerifyResearchTick} from '../../shared/v8VerifyResearchTick.js';
+import {runVerifyResearchTick,verifyResearchSummary} from '../../shared/v8VerifyResearchTick.js';
 
 const MODES=['plan_only','dry_run','execute'];
 
@@ -35,5 +35,8 @@ export default async function(req:Request):Promise<Response>{
     // 当日を含む研究日の登録・選択は既存サービスに任せる(過去日だけに絞らない)。
     research:(args:any)=>runV8CompleteRaceResearch(client,{deadline_ms:args?.deadline_ms}),
   });
+  // 実行1回のサマリを1行で残す(日付・真偽・件数・理由・所要時間のみ。
+  // 個人情報・認証情報・巨大データは含めない)。失敗時の原因追跡に使う。
+  if(mode==='execute')console.info('[VERIFY_RESEARCH_TICK]',JSON.stringify(verifyResearchSummary(out)));
   return Response.json(out);
 }

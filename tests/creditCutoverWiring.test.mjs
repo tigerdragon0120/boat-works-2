@@ -47,9 +47,12 @@ test('B: unsaved FINALs are retried through the existing generation path',async(
   const entry=await read('base44/functions/runDailyAutoUpdate/entry.ts');
   assert.ok(entry.includes('retryFinals: async ({race_keys, budgetMs}: any) => {'));
   assert.ok(entry.includes("generation_origin: 'DAILY_AUTO_UPDATE',"));
-  assert.ok(entry.includes('race_keys, deadlineMs: Date.now() + budgetMs'));
-  // 保存できたレースだけを解決済みとして返す。件数からは推定せず、FINAL行で確認する。
-  assert.ok(entry.includes('const evidence = confirmFinalSaves({race_keys, finalRows, pendingKeys});'));
+  // 再読取(最大6秒)を15秒の枠内に残してから生成を打ち切る。
+  assert.ok(entry.includes('race_keys, deadlineMs: generationDeadline'));
+  assert.ok(entry.includes('FINAL_EVIDENCE_RESERVE_MS'));
+  // 保存できたレースだけを解決済みとして返す。件数からは推定せず、現行V9 LIVE正本の
+  // FINAL行と現在の展示入力で確認する。
+  assert.ok(entry.includes('const evidence = confirmFinalSaves({race_keys, finalRows, races, revision: V9_FORECAST_REVISION, pendingKeys});'));
   assert.ok(entry.includes('race_keys: evidence.resolved'));
   const tick=await read('base44/shared/dailyAutoTick.js');
   assert.ok(tick.includes("const resolved = Array.isArray(finalRetry?.race_keys) ? finalRetry.race_keys : [];"));

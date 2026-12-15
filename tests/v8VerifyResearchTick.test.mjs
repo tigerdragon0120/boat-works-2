@@ -4,7 +4,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFile,readdir} from 'node:fs/promises';
-import {runVerifyResearchTick,VERIFY_RESEARCH_BUDGET} from '../base44/shared/v8VerifyResearchTick.js';
+import {runVerifyResearchTick,verifyResearchSummary,VERIFY_RESEARCH_BUDGET} from '../base44/shared/v8VerifyResearchTick.js';
 
 const fakeClock=(start=1_000_000)=>{let t=start;return {now:()=>t,advance:(ms)=>{t+=ms;}};};
 
@@ -161,4 +161,36 @@ test('the candidate reuses the existing services, keeps their defaults and stays
   const legacy=await readFile('base44/functions/v8CompleteRaceResearch/entry.ts','utf8');
   assert.ok(legacy.includes("from '../../shared/v8CompleteRaceResearch.js'"));
   assert.equal(legacy.includes('recoverRaceResearchInputs'),false);
+});
+
+// --- 実行サマリ(ログ用) ---
+test('実行サマリは日付・真偽・件数・理由・所要時間だけを持つ',async()=>{
+  const summary=verifyResearchSummary({
+    verification:{dates:['2026-12-16','2026-12-15','2026-12-14'],error:null},
+    verification_ok:true,
+    research:{ok:false,date:'2026-11-26',pending:[{race_key:'2026-11-26_01_1'},{race_key:'2026-11-26_01_2'}],
+      error:'INCOMPLETE_READ:retry_budget_exhausted'},
+    research_ok:false,duration_ms:24181,
+  });
+  assert.deepEqual(summary.dates,['2026-12-16','2026-12-15','2026-12-14']);
+  assert.equal(summary.verification_ok,true);
+  assert.equal(summary.research_ok,false);
+  assert.equal(summary.date,'2026-11-26');
+  assert.equal(summary.pending,2);
+  assert.equal(summary.reason,'INCOMPLETE_READ:retry_budget_exhausted');
+  assert.equal(summary.duration_ms,24181);
+  // 個人情報・認証・巨大データを載せない(キーは固定)。
+  assert.deepEqual(Object.keys(summary).sort(),
+    ['date','dates','duration_ms','pending','reason','research_ok','tick','verification_ok']);
+  // 保留(deferred)はfalseではなくnullとして区別する。
+  const deferred=verifyResearchSummary({verification:{dates:['2026-12-16']},verification_ok:true,
+    research:null,research_ok:null,duration_ms:5});
+  assert.equal(deferred.research_ok,null);
+  assert.equal(deferred.date,null);
+  assert.equal(deferred.pending,null);
+  assert.equal(deferred.reason,null);
+  // 関数側がサマリを1行で出し、plan_only/dry_runでは出さない。
+  const entry=await readFile('base44/functions/v8VerifyResearch/entry.ts','utf8');
+  assert.ok(entry.includes("console.info('[VERIFY_RESEARCH_TICK]',JSON.stringify(verifyResearchSummary(out)))"));
+  assert.ok(entry.includes("if(mode==='execute')"));
 });

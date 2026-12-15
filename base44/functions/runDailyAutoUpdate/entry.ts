@@ -30,6 +30,14 @@ import { meetMetadataPatch } from '../../shared/meetMetadataPatch.js';
 import { runDailyAutoTick } from '../../shared/dailyAutoTick.js';
 import { confirmFinalSaves } from '../../shared/finalRetryEvidence.js';
 import { confirmedFetchKey, refetchDecision } from '../../shared/exhibitionRefetchGate.js';
+import { V9_FORECAST_REVISION } from '../../shared/v9LiveForecast.js';
+
+// final_retry の保存確認で読む項目。現行V9 LIVE正本の判定に必要な最小限だけを投影する。
+const FINAL_EVIDENCE_FIELDS = ['id', 'race_key', 'race_id', 'race_date', 'stage', 'revision', 'record_mode',
+  'deadline', 'generated_at', 'created_date', 'exhibition_complete', 'research_tickets', 'provenance'];
+const RACE_EVIDENCE_FIELDS = ['id', 'race_key', 'deadline', 'exhibition_input_key', 'final_refresh_required'];
+// 再読取(最大6秒)を final_retry の15秒枠の内側に必ず残す。
+const FINAL_EVIDENCE_RESERVE_MS = 6500;
 
 const num = (v: any) => {
   if (v === null || v === undefined || v === '') return null;
@@ -1330,21 +1338,30 @@ export default async function(req: Request) {
           odds: ({budgetMs}: any) => fetchLiveOdds(base44, today, budgetMs, logs, errors, warnings),
           // 入力は保存済みでFINALだけ未保存のレースを作り直す(取得は繰り返さない)。
           retryFinals: async ({race_keys, budgetMs}: any) => {
+            const started = Date.now();
+            // 生成は「15秒の枠から再読取(最大6秒)を引いた分」だけで打ち切る。
+            // 再読取が0秒になる状態では、保存を確認できず未解決のまま残す(成功に見せない)。
+            const generationDeadline = Math.max(started + 2000, started + budgetMs - FINAL_EVIDENCE_RESERVE_MS);
             const out = await runV8LiveGeneration(base44, {generation_origin: 'DAILY_AUTO_UPDATE',
-              race_keys, deadlineMs: Date.now() + budgetMs});
+              race_keys, deadlineMs: generationDeadline});
             const pending = Array.isArray(out?.v8?.pending) ? out.v8.pending : [];
             const pendingKeys = new Set(pending.map((row: any) => String(row?.race_key || '')).filter(Boolean));
-            // 保存件数ではなく、そのレースのFINAL行を読み直して保存を確認する。
-            // 読めない・行が無い・pendingに載っているレースは未解決として残す(成功に見せない)。
-            let finalRows: any[] = [];
+            // 保存件数ではなく、現行のFINAL正本と現在の展示入力を読み直して確認する。
+            // 読めない・行が無い・REPLAY/旧版・展示入力不一致のレースは未解決として残す。
+            const readDeadline = Math.min(started + budgetMs, Date.now() + 6000);
+            let finalRows: any[] = [], races: any[] = [];
             try {
-              finalRows = await readV8Rows(sr.V8RaceForecast, {race_key: {$in: race_keys}, stage: 'FINAL'},
-                {budget: Date.now() + 6000, maxPages: 1, fields: ['id', 'race_key', 'stage']});
-            } catch { finalRows = []; }
-            const evidence = confirmFinalSaves({race_keys, finalRows, pendingKeys});
+              [finalRows, races] = await Promise.all([
+                readV8Rows(sr.V8RaceForecast, {race_key: {$in: race_keys}, stage: 'FINAL'},
+                  {budget: readDeadline, maxPages: 2, fields: FINAL_EVIDENCE_FIELDS}),
+                readV8Rows(sr.Race, {race_key: {$in: race_keys}},
+                  {budget: readDeadline, maxPages: 1, fields: RACE_EVIDENCE_FIELDS}),
+              ]);
+            } catch { finalRows = []; races = []; }
+            const evidence = confirmFinalSaves({race_keys, finalRows, races, revision: V9_FORECAST_REVISION, pendingKeys});
             return {ok: out?.ok !== false, saved: Number(out?.v8?.final || 0), result_status: out?.result_status || null,
               race_keys: evidence.resolved, unresolved_keys: evidence.unresolved,
-              confirmed: evidence.resolved_count, unresolved: evidence.unresolved_count};
+              confirmed: evidence.resolved_count, unresolved: evidence.unresolved_count, reasons: evidence.reasons};
           },
           autoUpdate: ({timeBudgetMs, options}: any) => autoUpdate(base44, today, tomorrow, timeBudgetMs, logs, errors, warnings, options),
           sleep,
@@ -1398,7 +1415,10 @@ export default async function(req: Request) {
     // 未公開・アクセス拒否・保留などの取得ギャップは実行の失敗ではない。
     // 重大な障害(読取・保存の失敗、実行状況の保存失敗、全フェーズ失敗)だけを
     // 失敗として記録・通知し、取得ギャップでは収集を止めない。
-    const severity = errors.length ? 'CRITICAL' : warnings.length ? 'PARTIAL' : 'OK';
+    // 統合tick(step=auto_tick)はレーン自体が失敗・保留・未解決を返すため、
+    // errors/warningsが空でも成功として記録しない(既存のauto/exhibition_watchは変えない)。
+    const tickFailed = step === 'auto_tick' && result?.ok === false;
+    const severity = errors.length ? 'CRITICAL' : warnings.length || tickFailed ? 'PARTIAL' : 'OK';
     const statusSave = await updateAutoUpdateStatus(base44, today, tomorrow, step, {...result, errors, warnings, severity, logs});
     if (!statusSave.saved) {
       errors.push('実行状況を保存できませんでした（保存済みの取得データは保持）');
@@ -1410,8 +1430,8 @@ export default async function(req: Request) {
 
     return Response.json({
       ...result,
-      ok: !fatal && errors.length === 0 && warnings.length === 0,
-      partial: result?.partial === true || errors.length > 0 || warnings.length > 0,
+      ok: !fatal && !tickFailed && errors.length === 0 && warnings.length === 0,
+      partial: result?.partial === true || tickFailed || errors.length > 0 || warnings.length > 0,
       severity: fatal ? 'CRITICAL' : severity,
       critical: fatal || errors.length > 0,
       status_saved: statusSave.saved,
