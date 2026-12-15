@@ -21,6 +21,8 @@ import Admin from '@/pages/Admin';
 import Database from '@/pages/Database';
 import RacerDetail from '@/pages/RacerDetail';
 import BuyAlerts from '@/pages/BuyAlerts';
+import VenueLab from '@/pages/VenueLab';
+import VenueLabDetail from '@/pages/VenueLabDetail';
 import { setPredictionReadOnly } from '@/lib/predictionService';
 
 const AuthenticatedApp = () => {
@@ -63,6 +65,9 @@ const AuthenticatedApp = () => {
         <Route path="/alerts" element={<BuyAlerts />} />
         <Route path="/venue/:code" element={<Venue />} />
         <Route path="/race/:id" element={<RaceDetail />} />
+        {/* 24場研究室: 予想とは独立した観戦用の実データ百科事典(匿名閲覧可) */}
+        <Route path="/lab" element={<VenueLab />} />
+        <Route path="/lab/:code" element={<VenueLabDetail />} />
       </Route>
       <Route element={<ProtectedRoute unauthenticatedElement={<Navigate to="/login" replace />} />}>
         <Route element={<Layout />}>
