@@ -99,7 +99,9 @@ export async function runTwoStageTick({ prepare, capture, now = () => Date.now()
         ok: false, error: 'CAPTURE_THREW', message, prepare: prepared,
         next_retry_policy: 'NEXT_SCHEDULED_RUN',
       }),
-      http_status: 503,
+      // 現行 v8GenerateLiveForecasts は capture の例外を未捕捉のまま 500 で返す。
+      // 切替で失敗の可視性(実行履歴の失敗・監視)が変わらないよう 500 に揃える。
+      http_status: 500,
     };
   }
 

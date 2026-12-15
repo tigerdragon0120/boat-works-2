@@ -91,12 +91,12 @@ test('top-level ok mirrors summary.ok, not the HTTP status (monitoring parity)',
   assert.equal(partial.body.next_retry_policy,'NEXT_SCHEDULED_RUN');
 });
 
-test('a throwing capture fails closed with 503 and next-run retry', async()=>{
+test('a throwing capture keeps the current HTTP 500 and next-run retry', async()=>{
   const out=await runTwoStageTick({
     prepare:async()=>({ok:true}),
     capture:async()=>{throw new Error('BOOM');},
   });
-  assert.equal(out.http_status,503);
+  assert.equal(out.http_status,500);
   assert.equal(out.body.error,'CAPTURE_THREW');
   assert.equal(out.body.next_retry_policy,'NEXT_SCHEDULED_RUN');
 });

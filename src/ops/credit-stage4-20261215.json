@@ -1,0 +1,120 @@
+{
+  "revision": "CREDIT_STAGE4_20261215",
+  "applied_at": "2026-12-15",
+  "scope": "Aの例外HTTPを現行互換500へ、Bの単一tick配線(明示モード)、Cの実行可能候補(既存サービス再利用)。稼働中17ワークフロー・公開版・予想/BUYロジック・時点観測・学習データ・LIVE/REPLAY境界・訂正履歴は無変更。新規ワークフローなし。開催中の切替・本番公開・本番レースへの手動実行なし。",
+  "candidate_a": {
+    "status": "implemented_ready_to_switch",
+    "change": "capture 例外の HTTP を 503 から 500 へ(現行 v8GenerateLiveForecasts の未捕捉500と一致)。テストも 500 へ更新",
+    "budget": { "total_ms": 175000, "prepare_ms": 45000, "capture_max_ms": 100000, "save_reserve_ms": 25000 },
+    "permissions": "v8TwoStageTick は admin のみ(auth.me().role!=='admin' で403)。ワークフローは作成者(管理者)として呼ぶ",
+    "limits": { "function_runtime_max_seconds": 300, "over": "504 Timeout", "worst_case_seconds": 170, "workflow_step_timeout": "公式に明示なし=不明" },
+    "classification_parity": "prepare例外500 / prepare ok:false 200 / capture statusはliveResponseStatusそのまま / okはsummary.ok / capture例外500",
+    "tests": "tests/v8TwoStageTick.test.mjs 10件 pass"
+  },
+  "candidate_b": {
+    "status": "wired_executable_behind_explicit_mode",
+    "entry_point": "runDailyAutoUpdate step='auto_tick'(既定の 'auto'/'exhibition_watch' は不変)",
+    "shared_module": "base44/shared/dailyAutoTick.js(順序・予算・共有キャッシュ/取得済みキーのみを担い、取得や保存のロジックを持たない)",
+    "lane_order": [
+      "exhibition_immediate: fetchAndSaveExhibition(liveOnly, horizon 10, 25秒, deferForecastsなし=締切15分以内は即時FINAL)",
+      "sleep 20秒(現行 exhibition_watch と同一)",
+      "exhibition_retry: 同条件で25秒。取得窓内に取得し保存を確認できたレースだけを省略し、展示更新/欠損/429/503/未公開は再取得",
+      "auto: autoUpdate(80秒。live_deadlines→exhibition horizon20 deferForecasts→live_odds 18秒→today_results→today_card→tomorrow_card)"
+    ],
+    "budget": { "total_ms": 170000, "immediate_ms": 25000, "retry_delay_ms": 20000, "retry_ms": 25000, "auto_ms": 80000, "worst_case_seconds": 150 },
+    "changes_to_existing_file": [
+      "fetchAndSaveExhibition: options.fetched(Set)を受け取り、取得窓内かつ保存確認済みのキーだけをスキップ。確認できた保存時のみ add。既定(未指定)は従来と完全に同一",
+      "autoUpdate: 第8引数 options={} を追加。options.cache / options.fetched を展示フェーズへ引き継ぐ。既定は従来どおり新規キャッシュ",
+      "step='auto_tick' を追加(admin限定・既存関数内)。plan_only 指定時はサービスも実行状況も書かず計画だけ返す"
+    ],
+    "preserved": [
+      "締切10分前の初回取得→即時FINAL(URGENT_FINAL_WINDOW_MS 15分・deferForecastsなし)",
+      "20秒後の未取得再試行",
+      "締切20分の通常収集・オッズ窓(18秒)",
+      "結果/番組/翌日予約(today_results→today_card→tomorrow_card、16時以降の翌日)",
+      "ロック解放・状態保存・JST日跨ぎ・中止/順延・V8_FORECASTの締切窓は既存実装のまま",
+      "1レーンが例外でも残りレーンを実行(締切前の取得を失わない)"
+    ],
+    "verified_this_turn": "test_backend_function step=auto_tick plan_only=true → 200・計画のみ・書込なし(102ms)",
+    "not_done": "実開催時間での実測(2レーン合計が170秒内か、FINAL件数が現行と同等か)。切替判断には管理実行1回の比較が必要"
+  },
+  "candidate_c": {
+    "status": "wired_executable_behind_explicit_mode",
+    "entry_point": "v8VerifyResearch(mode=plan_only|dry_run|execute)。adminのみ",
+    "shared_modules": [
+      "base44/shared/v8VerifyResearchTick.js(順序・予算・分離のみ)",
+      "base44/shared/v8CompleteRaceResearch.js(既存 v8CompleteRaceResearch の本体を移設。既存関数は薄いラッパーになり二重保守なし)"
+    ],
+    "lane_order": [
+      "verify_same_day: runV8VerificationService(当日。現行と同一サービス・80秒・専用ロック)",
+      "research_past: runV8CompleteRaceResearch(過去日を明示。入力補完→REPLAY予想→検証→研究行。90秒・専用ロック)"
+    ],
+    "isolation": "研究の例外・失敗・予算切れは当日照合の結果を書き換えない。当日照合が失敗した場合は研究を実行しない(当日優先)",
+    "budget": { "verify_ms": 80000, "research_ms": 90000, "total_ms": 185000, "worst_case_seconds": 185 },
+    "verified_this_turn": "plan_only=200(サービス未呼出) / dry_run=200(読取のみ・実行計画を返す)",
+    "recomputed_counts": {
+      "correction": "第3段階の『Cは72回/日』は誤り。実際のcronは V8 Forecast Verification=1,11,21,31,41,51(144回/日)、V8 All Race Research=9,19,29,39,49,59(144回/日)",
+      "before": { "runs": 288, "steps": 576, "function_calls": 288 },
+      "after": { "runs": 144, "steps": 288, "function_calls": 144, "note": "当日照合の10分周期を維持し、研究を同じtickへ載せる" },
+      "nightly_option": "REPLAY・過去補完だけを夜間1回へ寄せる場合は runs 144 + 夜間数回。当日10分目標は維持"
+    },
+    "not_done": "実データでの execute 実行(開催時間外に1回)と、研究レーンが当日照合の所要時間へ与える影響の実測"
+  },
+  "credit_estimate": {
+    "assumption": "単価は未確認。1呼出ステップ=0.1、1関数実行=0.01、1ワークフロー実行=2ステップという同一仮定で両方を算出(実請求ではない)",
+    "A": { "before": { "steps": 648, "calls": 432, "credits": 69.12 }, "after": { "steps": 432, "calls": 216, "credits": 45.36 } },
+    "B": { "before": { "steps": 792, "calls": 396, "credits": 83.16 }, "after": { "steps": 432, "calls": 216, "credits": 45.36 } },
+    "C": { "before": { "steps": 576, "calls": 288, "credits": 60.48 }, "after": { "steps": 288, "calls": 144, "credits": 30.24 } },
+    "total": { "before": 212.76, "after": 121.0, "reduction_pct": 43, "target_100_per_day": "未達。100/日には研究系の実行間隔を10分より広げる別判断が必要" },
+    "actual_billing": "取得不可。ワークフロー別のクレジット帰属を返すAPI/ログはなく、Workspace settings > Credit usage の画面でしか確認できない"
+  },
+  "tests": {
+    "run": "node --test tests/dailyAutoTick.test.mjs tests/v8VerifyResearchTick.test.mjs tests/v8TwoStageTick.test.mjs",
+    "result": "31/31 pass",
+    "verified_behaviors": [
+      "B: レーン順序(展示→20秒→再試行→通常収集)と各レーンの引数・予算",
+      "B: 読取キャッシュと取得済みキーを全レーンで共有し、省略件数を集計",
+      "B: 1レーンの例外が他レーンを止めない / 予算枯渇時は通常収集を次回へ",
+      "B: plan_only は一切呼ばない / 依存欠落は実行しない",
+      "C: plan_only は読取もしない / dry_run は読取のみ / execute は当日照合→研究の順",
+      "C: 研究の例外が当日照合の結果を変えない / 当日照合失敗時は研究しない / locked時は研究を実行",
+      "C: 過去日が無い場合は研究をスキップ / 予算枯渇時は研究を次回へ",
+      "A: prepare例外500・capture例外500・status透過・okはsummary.ok"
+    ],
+    "existing_failures_classified": {
+      "file": "tests/v8LiveGeneration.test.mjs",
+      "failing": 21,
+      "relation": "今回の変更経路とは無関係。失敗はすべて runV8LiveCapture/runV8LiveGeneration の capture 経路の表明(V8RaceForecast 作成数・BASELINE_DETAIL_MISMATCH・durable PARTIAL等)。今回触れた prepareForecastReferences は prepare モード専用で、既定引数の追加のみ(既定値は従来と同値)",
+      "verification": "テストファイル内で generateHandler を使う2件も mode=generate(capture経路)。prepare モードを検証するテストは失敗一覧に含まれない",
+      "new_failures": 0
+    }
+  },
+  "switch_plan": {
+    "prerequisite": "開催時間外(全レース確定後〜翌朝の開催情報公開前)に実施。開催中の切替は行わない",
+    "before_each_step": [
+      "対象ワークフローの定義JSONを保存(旧定義のバックアップ)",
+      "AutoUpdateStatus(name=v8_live_generation)と V8ResearchDay の現在値を保存",
+      "V8_LIVE_GENERATION / V8_FORECAST_CAPTURE / V8_BUY_VERIFICATION_CYCLE / V8_COMPLETE_RACE_RESEARCH の有効ロックが残っていないことを確認"
+    ],
+    "order": [
+      { "step": 1, "candidate": "A", "switch": "V8 Two Stage Forecasts の do を v8TwoStageTick 1ステップへ置換", "verify_24h": ["締切前FINAL保存件数が切替前と同等", "AutoUpdateStatus の PARTIAL 率が上昇しない", "V8ForecastMiss の締切前理由が増えない"], "stop_if": ["FINAL保存件数が前日比▲20%", "status_persisted:false が2回連続", "500が3回連続"] },
+      { "step": 2, "candidate": "B", "switch": "Daily Auto Update を step=auto_tick 1ステップへ、V8 Exhibition Watch を停止", "verify_24h": ["即時FINAL(urgent_finals)件数が現行合計と同等", "展示未保存(misses)が増えない", "オッズ取得率・翌日番組の保存が維持"], "stop_if": ["即時FINALが前日比▲30%", "展示未保存が2倍", "1実行150秒超が3回連続"] },
+      { "step": 3, "candidate": "C", "switch": "V8 Forecast Verification を v8VerifyResearch(mode=execute) 1ステップへ、V8 All Race Research を停止", "verify_24h": ["当日BUY精算の遅延が10分以内のまま", "V8ResearchDay の COMPLETE 到達が遅れない", "verification_ok=false が連続しない"], "stop_if": ["当日精算が20分超に悪化", "研究日の未完了が積み上がる", "当日照合の失敗が2回連続"] }
+    ],
+    "rollback": "各段階とも保存した旧定義JSONへ戻すだけ。データ移行なし。ロックは各実装が finally で解放するため残留しない",
+    "shadow_compare": "書込なしで比較可能: auto_tick / v8VerifyResearch の plan_only と dry_run、および v8TickPriority / v8ResultFollowUp の plan_only を現行の対象件数と突き合わせる",
+    "do_not": ["開催中の切替", "本番公開", "本番レースへの手動 execute", "旧定義を保存せずに置換"]
+  },
+  "remaining_blockers": [
+    "B: 実開催時間での2レーン合計時間と即時FINAL件数の実測(未実施)",
+    "C: 実データでの execute 1回の確認(開催時間外)",
+    "A/B/C: クレジット実単価の確認(Credit usage 画面)と切替前後の実測比較",
+    "既存 v8LiveGeneration の21失敗(capture経路)は今回の対象外。修正する場合は別作業"
+  ],
+  "no_changes_today": [
+    "稼働中17ワークフローの定義・状態・cronは無変更。新規ワークフローなし",
+    "既存データ・予想・BUY・展示・結果・研究・履歴の書込なし(plan_only の2回のみ実行し、いずれも書込なし)",
+    "v8VerifyResearch / auto_tick はどのワークフローからも参照されていない",
+    "公開していない"
+  ]
+}

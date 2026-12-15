@@ -27,6 +27,7 @@ import { collectLiveOddsObservations } from '../../shared/v8OddsCollection.js';
 import { createRunReadCache } from '../../shared/runReadCache.js';
 import { parseOfficialMeetMetadata } from '../../shared/officialMeetMetadata.js';
 import { meetMetadataPatch } from '../../shared/meetMetadataPatch.js';
+import { runDailyAutoTick } from '../../shared/dailyAutoTick.js';
 
 const num = (v: any) => {
   if (v === null || v === undefined || v === '') return null;
@@ -617,6 +618,10 @@ async function fetchAndSaveExhibition(base44: any, raceDate: string, timeBudgetM
   let primaryAccessDenied = isProviderBlocked(access.map, 'BOATRACE', startTime);
   let backupBlocked = isProviderBlocked(access.map, 'BOATCAST', startTime);
   const outcomeCounts: any = { blocked: 0, not_published: 0, failed: 0 };
+  // 同一実行内で「取得窓内に取得し、保存を確認できた」レース。統合候補(step=auto_tick)が
+  // この set を全レーンで共有し、重複要求だけを省略する。失敗・未公開・429/503は入らない。
+  const fetchedKeys: Set<string> | null = options.fetched || null;
+  let alreadyFetched = 0;
 
   for (const race of races) {
     if (Date.now() - startTime > timeBudgetMs) {
@@ -641,6 +646,8 @@ async function fetchAndSaveExhibition(base44: any, raceDate: string, timeBudgetM
     const hasSavedCommit = typeof race.exhibition_input_key === 'string' && race.exhibition_input_key.length > 0
       && Number.isFinite(savedCommitAt) && savedCommitAt <= nowMs;
     if (race.exhibition_ready && hasSavedCommit && !inFinalRefreshWindow) continue;
+    // 取得窓内で取得し、保存まで確認できたレースは同じ実行の中で再要求しない。
+    if (fetchedKeys && fetchedKeys.has(race.race_key)) { alreadyFetched++; continue; }
 
     const venueCode = race.venue_code;
     const raceNumber = race.race_number;
@@ -833,6 +840,8 @@ async function fetchAndSaveExhibition(base44: any, raceDate: string, timeBudgetM
     }
     // Exhibition is already durable. Persist the weather from that same HTTP
     // response independently; an optional weather outage cannot undo it.
+    // 保存を確認できたレースだけを「取得済み」として記録する(再試行対象から外す)。
+    if (fetchedKeys && raceSaved && sourceCommitted) fetchedKeys.add(race.race_key);
     if (raceSaved && acquired.weather_evidence && Date.now()+500<startTime+timeBudgetMs) {
       try {
         const weather=await saveV8WeatherObservation(sr,{race,kind:'PRE_REFERENCE',
@@ -892,7 +901,7 @@ async function fetchAndSaveExhibition(base44: any, raceDate: string, timeBudgetM
   // Access state is kept with the day so the next run does not repeat a refusal.
   await saveSourceAccess(sr, access.day, access.map, raceDate).catch(() => false);
   const missSave = await recordForecastMisses(sr, {raceDate, rows: misses}).catch(() => ({saved: 0}));
-  return { total: races.length, fetched, ready_keys: [...forecastReadyKeys], forecasts: v8, urgent_finals: urgentFinalRaces,
+  return { total: races.length, fetched, already_fetched: alreadyFetched, ready_keys: [...forecastReadyKeys], forecasts: v8, urgent_finals: urgentFinalRaces,
     misses: misses.slice(0, 50), misses_saved: missSave?.saved || 0,
     source_outcomes: outcomeCounts,
     source_access: { official_blocked: primaryAccessDenied, backup_blocked: backupBlocked }, errors };
@@ -1109,10 +1118,11 @@ async function fetchLiveOdds(base44: any, raceDate: string, timeBudgetMs: number
   }
 }
 
-async function autoUpdate(base44: any, today: string, tomorrow: string, timeBudgetMs: number, logs: string[], errors: string[], warnings: string[] = []) {
+async function autoUpdate(base44: any, today: string, tomorrow: string, timeBudgetMs: number, logs: string[], errors: string[], warnings: string[] = [], options: any = {}) {
   const started = Date.now();
-  // この実行で読んだ台帳を後続フェーズで再利用する。
-  const runCache = createRunReadCache();
+  // この実行で読んだ台帳を後続フェーズで再利用する。統合候補(step=auto_tick)では
+  // 展示レーンと同じキャッシュ・取得済みキーを引き継ぐ(既定は従来どおり新規作成)。
+  const runCache = options.cache || createRunReadCache();
   const remaining = () => Math.max(0, timeBudgetMs - (Date.now() - started));
   const jstHour = parseInt(nowJSTTime().split(':')[0], 10), steps: string[] = [];
   const phases: any[] = [];
@@ -1147,7 +1157,7 @@ async function autoUpdate(base44: any, today: string, tomorrow: string, timeBudg
     }, {ok:false,updated:0,checked:0});
     steps.push(`live_deadlines: 締切${Number(schedule.deadline_updated||0)}R補正・中止/順延${Number(schedule.disruption_updated||0)}R反映`);
     const exhibition = await runPhase('exhibition', () => fetchAndSaveExhibition(base44, today, Math.min(45000, remaining()), logs, errors,
-      {liveOnly:true,deferForecasts:true,cache:runCache,horizonMinutes:20}, warnings), {fetched:0,ready_keys:[]});
+      {liveOnly:true,deferForecasts:true,cache:runCache,horizonMinutes:20,fetched:options.fetched}, warnings), {fetched:0,ready_keys:[]});
     steps.push(`exhibition: ${exhibition.failed ? '保留' : exhibition.fetched + 'R'}${exhibition.misses?.length ? ` / 締切前未保存${exhibition.misses.length}R` : ''}`);
     const odds = remaining() > 3000
       ? await runPhase('live_odds', () => fetchLiveOdds(base44, today, Math.min(18000, remaining()), logs, errors, warnings), {saved:0,ready_keys:[]})
@@ -1245,6 +1255,22 @@ export default async function(req: Request) {
         result = {...passes[passes.length - 1],
           watch_passes: passes.map(row => ({fetched: row.fetched, urgent_finals: row.urgent_finals,
             ready_keys: row.ready_keys?.length || 0, misses: row.misses?.length || 0}))};
+        break;
+      }
+      case 'auto_tick': {
+        // 統合候補(明示モード)。既定の 'auto' / 'exhibition_watch' はこの分岐を通らない。
+        // 展示(締切10分・即時FINAL) → 20秒後の未取得再試行 → 通常収集(autoUpdate) を
+        // 1回の関数呼出で、既存実装をそのまま呼んで実行する。
+        const tick = await runDailyAutoTick({
+          planOnly: body?.plan_only === true,
+          exhibition: ({budgetMs, options}: any) => fetchAndSaveExhibition(base44, today, budgetMs, logs, errors, options, warnings),
+          autoUpdate: ({timeBudgetMs, options}: any) => autoUpdate(base44, today, tomorrow, timeBudgetMs, logs, errors, warnings, options),
+          sleep,
+          createCache: createRunReadCache,
+        });
+        // plan_only は既存サービスも実行状況も書かない(読取・書込なしで計画だけ返す)。
+        if (body?.plan_only === true) return Response.json({ok:true, step:'auto_tick', plan_only:true, plan:tick.plan});
+        result = {...tick.result, budget: tick.budget};
         break;
       }
       case 'odds_capture': {
