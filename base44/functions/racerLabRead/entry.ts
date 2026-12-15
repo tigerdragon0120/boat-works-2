@@ -96,8 +96,53 @@ export default async function (req: Request): Promise<Response> {
         venues.set(code, group);
       }
       const list = [...venues.values()].sort((a, b) => a.venue_code.localeCompare(b.venue_code));
+
+      // 集計の進捗。履歴の全件取得はせず、日別参照表の件数と再計測値だけを返す。
+      const [buildRows, dayRows] = await Promise.all([
+        readV8Rows(sr.RacerLabBuild, {name: 'default'}, {
+          budget: Math.min(budget, Date.now() + 8000), maxPages: 1,
+          fields: ['last_date', 'first_date', 'status', 'built_at', 'processed_dates', 'last_audit', 'last_summary', 'measured_unique_rows', 'backfill_cursor', 'revision'],
+        }).catch(() => []),
+        readV8Rows(sr.RacerLabDay, {}, {
+          budget: Math.min(budget, Date.now() + 8000), maxPages: 4,
+          fields: ['race_date', 'unique_rows', 'racer_count', 'revision_count', 'status'],
+        }).catch(() => []),
+      ]);
+      const build: any = buildRows[0] || null;
+      const audit: any = build?.last_audit || null;
+      const days = dayRows || [];
+      const measuredUnique = days.reduce((sum: number, row: any) => sum + (Number(row.unique_rows) || 0), 0);
+      const progress = {
+        last_updated: build?.built_at || null,
+        status: build?.status || null,
+        revision: build?.revision || RACER_LAB_REVISION,
+        period_from: build?.first_date || null,
+        period_to: build?.last_date || null,
+        dates_processed: days.length,
+        unique_measured_rows: measuredUnique || (Number(build?.measured_unique_rows) || 0),
+        corrected_days: days.filter((row: any) => Number(row.revision_count) > 0).length,
+        backfill_cursor: build?.backfill_cursor || null,
+        history_total_rows: audit?.history_total_rows ?? null,
+        history_confirmed_rows: audit?.history_confirmed_rows ?? null,
+        history_rows_without_finish: audit?.history_rows_without_finish ?? null,
+        dates_with_data: audit?.dates_with_data ?? null,
+        dates_unprocessed: audit?.dates_unprocessed ?? null,
+        rows_unprocessed: audit?.rows_unprocessed ?? null,
+        progress_rate: audit?.progress_rate ?? null,
+        audited_at: audit?.audited_at || null,
+        date_distribution_measured: audit?.date_distribution_measured ?? false,
+        last_run: build?.last_summary ? {
+          action: build.last_summary.action || null,
+          applied: build.last_summary.applied ?? null,
+          unchanged: build.last_summary.unchanged ?? null,
+          corrected: build.last_summary.corrected ?? null,
+          stopped: build.last_summary.stopped || null,
+          elapsed_ms: build.last_summary.elapsed_ms ?? null,
+        } : null,
+      };
+
       return Response.json({
-        ok: true, mode, today, venues: list,
+        ok: true, mode, today, venues: list, progress,
         summary: {venues: list.length, races: races.length, complete: races.length > 0},
       }, {headers: HEADERS});
     }

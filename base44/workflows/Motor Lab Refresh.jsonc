@@ -1,0 +1,50 @@
+{
+  "name": "Motor Lab Refresh",
+  "description": "\u30e2\u30fc\u30bf\u30fc\u7814\u7a76\u5ba4\u306e\u53c2\u7167\u8868(\u958b\u50ac\u00d7\u30e2\u30fc\u30bf\u30fc)\u3092\u65e5\u6b21\u3067\u5dee\u5206\u66f4\u65b0\u3057\u307e\u3059\u3002\u78ba\u5b9a\u7d50\u679c\u3068\u51fa\u8d70\u8868\u3092\u7167\u5408\u3057\u3001\u5f53\u65e5\u8ffd\u52a0\u3055\u308c\u305f\u7d50\u679c\u3060\u3051\u3092\u53cd\u6620\u3057\u307e\u3059\u3002\u4e88\u60f3\u30fbBUY\u5224\u5b9a\u30fb\u5c55\u793a\u53ce\u96c6\u30fb\u74b0\u5883\u5b66\u7fd2\u306b\u306f\u89e6\u308c\u307e\u305b\u3093\u3002",
+  "trigger": {
+    "condition": null,
+    "config": {
+      "trigger_type": "scheduled",
+      "events": [],
+      "schedule_mode": "recurring",
+      "cron_expression": "47 4 * * *",
+      "one_time_date": null,
+      "timezone": "Asia/Tokyo",
+      "interval_value": null,
+      "interval_unit": null,
+      "interval_anchor": null,
+      "ends_type": "never",
+      "ends_on_date": null,
+      "ends_after_count": null
+    }
+  },
+  "definition": {
+    "document": {
+      "dsl": "1.0.0",
+      "name": "motor_lab_refresh",
+      "version": "1.0.0",
+      "namespace": "base44"
+    },
+    "do": [
+      {
+        "motor_lab": {
+          "call": "invoke_backend_function",
+          "with": {
+            "function_name": "motorLabAggregate",
+            "args": {
+              "action": "incremental",
+              "max_days": 2,
+              "meet_limit": 10,
+              "budget_ms": 45000
+            }
+          },
+          "then": "end",
+          "x-base44": {
+            "title": "\u30e2\u30fc\u30bf\u30fc\u7814\u7a76\u5ba4\u306e\u53c2\u7167\u8868\u3092\u66f4\u65b0",
+            "description": "\u5bfe\u8c61\u65e5\u306e\u30ec\u30fc\u30b9\u304b\u3089\u958b\u50ac\u3092\u7279\u5b9a\u3057\u3001\u51fa\u8d70\u8868\u3068\u78ba\u5b9a\u7d50\u679c\u3092\u7167\u5408\u3057\u3066\u958b\u50ac\u00d7\u30e2\u30fc\u30bf\u30fc\u306e\u5b9f\u6e2c\u3092\u4f5c\u308a\u76f4\u3057\u307e\u3059\u30021\u56de\u306e\u5b9f\u884c\u3067\u51e6\u7406\u3059\u308b\u958b\u50ac\u6570\u3092\u7d5e\u308a\u3001\u66f8\u8fbc\u4e0a\u9650\u306b\u5f53\u305f\u3089\u306a\u3044\u3088\u3046\u306b\u3057\u3066\u3044\u307e\u3059\u3002"
+          }
+        }
+      }
+    ]
+  }
+}

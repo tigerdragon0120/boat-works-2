@@ -8,7 +8,7 @@
 //  - 公式値(勝率・得点率)は算出しない。ここは実測カウントだけを持つ
 import { VENUE_NAME, share } from './venueLab.js';
 
-export const RACER_LAB_REVISION = 'RACER_LAB_1';
+export const RACER_LAB_REVISION = 'RACER_LAB_2';
 export const MIN_SAMPLE = 30;
 export const MIN_REFERENCE = 10;
 
@@ -126,6 +126,72 @@ const addNumbers = (a = {}, b = {}) => {
 export function mergeCounters(existing, delta) {
   const base = existing && typeof existing === 'object' ? existing : emptyCounters();
   return addNumbers(base, delta);
+}
+
+// ---- 日別寄与(第4段階) ----
+// applied_dates(処理済み日付)だけでは、当日の後続レース追加や後日の訂正を検出できない。
+// 日付ごとの確定内容ハッシュと寄与を持ち、その日の寄与だけを置換する。
+// 合算は日付キーの置換なので、同じ日を何度処理しても二重加算にならない。
+
+/** 32bit FNV-1a。内容の同一性判定用(暗号用途ではない)。 */
+const hash32 = (text) => {
+  let hash = 0x811c9dc5;
+  for (let i = 0; i < text.length; i += 1) {
+    hash ^= text.charCodeAt(i);
+    hash = Math.imul(hash, 0x01000193) >>> 0;
+  }
+  return hash.toString(16).padStart(8, '0');
+};
+
+/** 0件・空バケツを落として保存量を抑える。合算結果は変わらない。 */
+export function compactCounters(counters) {
+  const out = {};
+  for (const [key, value] of Object.entries(counters || {})) {
+    if (value && typeof value === 'object') {
+      const nested = compactCounters(value);
+      if (Object.keys(nested).length) out[key] = nested;
+    } else if (typeof value === 'number' && value !== 0) out[key] = value;
+    else if (typeof value === 'string' && value) out[key] = value;
+  }
+  return out;
+}
+
+/** 1日分の確定内容ハッシュ。追加・訂正・取消のいずれでも値が変わる。 */
+export function dayContentHash(rows = []) {
+  const parts = rows.map((row) => [
+    String(row?.registration_number ?? '').trim(),
+    String(row?.venue_code ?? '').padStart(2, '0'),
+    Number(row?.race_number) || 0,
+    Number(row?.boat_number) || 0,
+    Number.isFinite(Number(row?.course)) ? Number(row.course) : '',
+    Number.isFinite(Number(row?.finish_order)) ? Number(row.finish_order) : '',
+    Number.isFinite(Number(row?.st)) ? Number(row.st) : '',
+    String(row?.winning_method ?? ''),
+    row?.is_absent === true ? 'A' : '',
+    row?.is_disqualified === true ? 'D' : '',
+    String(row?.finish_status ?? ''),
+  ].join(',')).sort();
+  return hash32(parts.join('|'));
+}
+
+/** 1日分の寄与を選手ごとに作る。 */
+export function dayContributions(rows = [], weatherOf = () => null) {
+  const out = new Map();
+  for (const row of rows) {
+    const reg = String(row?.registration_number ?? '').trim();
+    if (!reg) continue;
+    const target = out.get(reg) || emptyCounters();
+    applyHistoryRow(target, row, weatherOf(row));
+    out.set(reg, target);
+  }
+  return out;
+}
+
+/** days(日付→寄与)を合算する。日付キーの置換なので二重加算しない。 */
+export function mergeDays(days = {}) {
+  let total = emptyCounters();
+  for (const key of Object.keys(days || {}).sort()) total = mergeCounters(total, days[key]);
+  return total;
 }
 
 const rateRows = (map, keys, extra = {}) => keys.map((key) => {

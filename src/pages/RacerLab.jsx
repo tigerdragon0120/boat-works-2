@@ -4,6 +4,7 @@ import { Users } from "lucide-react";
 import { count, dateText, useRacerLab } from "@/lib/racerLabClient";
 import RacerLabSearch from "@/components/racerLab/RacerLabSearch";
 import RacerLabTodayList from "@/components/racerLab/RacerLabTodayList";
+import RacerLabProgressPanel from "@/components/racerLab/RacerLabProgressPanel";
 
 export default function RacerLab() {
   const [query, setQuery] = useState("");
@@ -75,6 +76,8 @@ export default function RacerLab() {
         ) : (
           <RacerLabTodayList data={data} />
         )}
+
+        <RacerLabProgressPanel progress={data?.progress} />
 
         <p className="mt-4 text-[11px] leading-relaxed text-slate-500">
           掲載しているのは確定済みの競艇情報（着順・ST・決まり手・公式プロフィール）だけです。

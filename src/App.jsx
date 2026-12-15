@@ -25,6 +25,9 @@ import VenueLab from '@/pages/VenueLab';
 import VenueLabDetail from '@/pages/VenueLabDetail';
 import RacerLab from '@/pages/RacerLab';
 import RacerLabDetail from '@/pages/RacerLabDetail';
+import MotorLab from '@/pages/MotorLab';
+import MotorLabVenue from '@/pages/MotorLabVenue';
+import MotorLabDetail from '@/pages/MotorLabDetail';
 import { setPredictionReadOnly } from '@/lib/predictionService';
 
 const AuthenticatedApp = () => {
@@ -73,6 +76,10 @@ const AuthenticatedApp = () => {
         {/* 選手研究室: 確定情報だけを扱う観戦用の百科事典(匿名閲覧可) */}
         <Route path="/racer-lab" element={<RacerLab />} />
         <Route path="/racer-lab/:reg" element={<RacerLabDetail />} />
+        {/* モーター研究室: 出走表と確定結果から作る開催内モーター百科事典(匿名閲覧可) */}
+        <Route path="/motor-lab" element={<MotorLab />} />
+        <Route path="/motor-lab/:code" element={<MotorLabVenue />} />
+        <Route path="/motor-lab/:code/:motor" element={<MotorLabDetail />} />
       </Route>
       <Route element={<ProtectedRoute unauthenticatedElement={<Navigate to="/login" replace />} />}>
         <Route element={<Layout />}>

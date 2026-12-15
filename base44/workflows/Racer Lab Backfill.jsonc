@@ -1,0 +1,49 @@
+{
+  "name": "Racer Lab Backfill",
+  "description": "\u9078\u624b\u7814\u7a76\u5ba4\u306e\u904e\u53bb\u9061\u308a\u5c02\u7528\u3002\u65e5\u6b21\u5897\u5206\u3068\u306f\u5225\u306b\u3001\u672a\u96c6\u8a08\u306e\u65e5\u3092\u53e4\u3044\u9806\u306b\u5c0f\u30d0\u30c3\u30c1\u3067\u6d88\u5316\u3057\u307e\u3059\u3002\u51e6\u7406\u6e08\u307f\u306e\u65e5\u306f\u98db\u3070\u3057\u3001\u66f8\u8fbc\u4e0a\u9650\u3084\u8aad\u53d6\u672a\u5b8c\u306b\u5f53\u305f\u3063\u305f\u3089\u505c\u6b62\u3057\u3066\u6b21\u56de\u518d\u958b\u3057\u307e\u3059\u3002\u4e88\u60f3\u30fbBUY\u5224\u5b9a\u30fb\u5c55\u793a\u53ce\u96c6\u30fb\u74b0\u5883\u5b66\u7fd2\u306b\u306f\u89e6\u308c\u307e\u305b\u3093\u3002",
+  "trigger": {
+    "condition": null,
+    "config": {
+      "trigger_type": "scheduled",
+      "events": [],
+      "schedule_mode": "recurring",
+      "cron_expression": "13 */3 * * *",
+      "one_time_date": null,
+      "timezone": "Asia/Tokyo",
+      "interval_value": null,
+      "interval_unit": null,
+      "interval_anchor": null,
+      "ends_type": "never",
+      "ends_on_date": null,
+      "ends_after_count": null
+    }
+  },
+  "definition": {
+    "document": {
+      "dsl": "1.0.0",
+      "name": "racer_lab_backfill",
+      "version": "1.0.0",
+      "namespace": "base44"
+    },
+    "do": [
+      {
+        "backfill": {
+          "call": "invoke_backend_function",
+          "with": {
+            "function_name": "racerLabAggregate",
+            "args": {
+              "action": "backfill",
+              "max_dates": 8,
+              "budget_ms": 45000
+            }
+          },
+          "then": "end",
+          "x-base44": {
+            "title": "\u672a\u96c6\u8a08\u306e\u65e5\u3092\u53e4\u3044\u9806\u306b\u6d88\u5316",
+            "description": "\u518d\u8a08\u6e2c\u3067\u78ba\u8a8d\u3057\u305f\u672a\u51e6\u7406\u65e5\u30928\u65e5\u305a\u3064\u51e6\u7406\u3057\u307e\u3059\u3002\u5168\u5c65\u6b74\u3092\u4e00\u5ea6\u306b\u53d6\u5f97\u305b\u305a\u3001\u65e5\u4ed8\u5358\u4f4d\u3067\u51aa\u7b49\u306a\u306e\u3067\u9014\u4e2d\u7d42\u4e86\u3057\u3066\u3082\u6b21\u56de\u540c\u3058\u65e5\u304b\u3089\u518d\u958b\u3057\u307e\u3059\u3002"
+          }
+        }
+      }
+    ]
+  }
+}

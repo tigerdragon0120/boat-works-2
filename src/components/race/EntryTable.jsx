@@ -245,6 +245,9 @@ function EntryGrid({ entries, filter, activeBoats, activePred, race, v8Forecasts
   );
 }
 
+// 出走表からモーター研究室へ渡す場コード(race_key = 日付_場_R)
+const venueOfEntry = (e) => String(e?.race_key || "").split("_")[1] || "";
+
 // フィルタ別のデータセル
 function renderDataCols(filter, e) {
   const num = (v, d = 2) => (v != null ? Number(v).toFixed(d) : "—");
@@ -266,7 +269,12 @@ function renderDataCols(filter, e) {
       ];
     case "モーター履歴":
       return [
-        <div key="mno" className="text-center font-bold text-slate-900">{e.motor_number || "—"}</div>,
+        <div key="mno" className="text-center font-bold text-slate-900">
+          {e.motor_number ? (
+            <Link to={`/motor-lab/${venueOfEntry(e)}/${e.motor_number}?from=${encodeURIComponent(`/race/${e.race_id || ""}`)}`}
+              className="text-sky-700 hover:underline" title="モーター研究室で見る">{e.motor_number}</Link>
+          ) : "—"}
+        </div>,
         <div key="m2" className="text-center"><div className="font-bold text-slate-900">{pct(e.motor_f2_rate ?? e.motor_2rate)}</div></div>,
         <div key="m3" className="text-center text-slate-600">{pct(e.motor_f3_rate ?? e.motor_3rate)}</div>,
         <div key="bno" className="text-center font-bold text-slate-900">{e.boat_number_id || "—"}</div>,

@@ -1,5 +1,5 @@
 import { Link, useParams } from "react-router-dom";
-import { ArrowLeft, CalendarDays } from "lucide-react";
+import { ArrowLeft, CalendarDays, Gauge } from "lucide-react";
 import { count, dateText, deadlineText, timeText, useVenueLab } from "@/lib/venueLabClient";
 import VenueLabFactsPanel from "@/components/venueLab/VenueLabFactsPanel";
 import VenueLabOfficialPanel from "@/components/venueLab/VenueLabOfficialPanel";
@@ -64,6 +64,10 @@ export default function VenueLabDetail() {
                       <CalendarDays className="h-3.5 w-3.5" />次の締切 {deadlineText(today.next_deadline)}
                     </span>
                   ) : null}
+                  <Link to={`/motor-lab/${data?.venue_code}?from=${encodeURIComponent(`/lab/${code}`)}`}
+                    className="inline-flex items-center gap-1 rounded-full border border-sky-200 bg-sky-50 px-2.5 py-1 font-bold text-sky-700 hover:bg-sky-100">
+                    <Gauge className="h-3.5 w-3.5" />モーター研究室
+                  </Link>
                 </div>
               </div>
               <div className="mt-3 grid grid-cols-2 gap-2 text-[12px] sm:grid-cols-4">

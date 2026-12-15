@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from "react";
 import { Link, useLocation, Outlet } from "react-router-dom";
-import { Waves, Home, BarChart3, Settings, Search, Ticket, CalendarDays, Newspaper, Video, Database, BellRing, BookOpen, Users } from "lucide-react";
+import { Waves, Home, BarChart3, Settings, Search, Ticket, CalendarDays, Newspaper, Video, Database, BellRing, BookOpen, Users, Gauge } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { resumeKBatchImport, subscribeKBatchImport, getKBatchImportState } from "@/lib/kBatchImportManager";
 import { resumeRacerTermImport, subscribeRacerTermImport, getRacerTermImportState } from "@/lib/racerTermImportManager";
@@ -11,6 +11,7 @@ const navAll = [
   { to: "/", label: "レース一覧", icon: Home },
   { to: "/lab", label: "24場研究室", icon: BookOpen },
   { to: "/racer-lab", label: "選手研究室", icon: Users },
+  { to: "/motor-lab", label: "モーター研究室", icon: Gauge },
   { to: "/alerts", label: "アラート", icon: BellRing },
   { to: "/verify", label: "検証", icon: BarChart3 },
   { to: "/database", label: "DB", icon: Database },
@@ -32,7 +33,7 @@ export default function Layout() {
   // 匿名閲覧はレース一覧・保存済みV8アラート。管理系(DB・管理)は管理者のみ。
   const isAdmin = isAuthenticated && user?.role === "admin";
   const nav = !isAuthenticated
-    ? navAll.filter((n) => n.to === "/" || n.to === "/alerts" || n.to === "/lab" || n.to === "/racer-lab")
+    ? navAll.filter((n) => n.to === "/" || n.to === "/alerts" || n.to === "/lab" || n.to === "/racer-lab" || n.to === "/motor-lab")
     : isAdmin ? navAll : navAll.filter((n) => n.to !== "/database" && n.to !== "/admin");
   const [kImport, setKImport] = useState(getKBatchImportState());
   const [termImport, setTermImport] = useState(getRacerTermImportState());
@@ -138,7 +139,7 @@ export default function Layout() {
             </button>
             <nav className="hidden sm:flex items-center gap-1">
               {nav.map((n) => {
-                const active = loc.pathname === n.to || (n.to === "/" && loc.pathname.startsWith("/venue")) || (n.to === "/race" && loc.pathname.startsWith("/race")) || (n.to === "/lab" && loc.pathname.startsWith("/lab")) || (n.to === "/racer-lab" && loc.pathname.startsWith("/racer-lab"));
+                const active = loc.pathname === n.to || (n.to === "/" && loc.pathname.startsWith("/venue")) || (n.to === "/race" && loc.pathname.startsWith("/race")) || (n.to === "/lab" && loc.pathname.startsWith("/lab")) || (n.to === "/racer-lab" && loc.pathname.startsWith("/racer-lab")) || (n.to === "/motor-lab" && loc.pathname.startsWith("/motor-lab"));
                 const Icon = n.icon;
                 return (
                   <Link key={n.to} to={n.to} aria-label={n.label} className={cn(
@@ -177,7 +178,7 @@ export default function Layout() {
       <main className="max-w-[1400px] mx-auto px-2.5 sm:px-4 py-3 sm:py-5 pb-24 sm:pb-12"><Outlet /></main>
       <footer className="fixed bottom-0 inset-x-0 z-40 sm:hidden bg-white/95 backdrop-blur border-t border-[#d9e1ec] shadow-[0_-4px_14px_rgba(15,23,42,0.06)] flex pb-[env(safe-area-inset-bottom)]">
         {nav.map((n) => {
-          const active = loc.pathname === n.to || (n.to === "/" && loc.pathname.startsWith("/venue")) || (n.to === "/lab" && loc.pathname.startsWith("/lab")) || (n.to === "/racer-lab" && loc.pathname.startsWith("/racer-lab"));
+          const active = loc.pathname === n.to || (n.to === "/" && loc.pathname.startsWith("/venue")) || (n.to === "/lab" && loc.pathname.startsWith("/lab")) || (n.to === "/racer-lab" && loc.pathname.startsWith("/racer-lab")) || (n.to === "/motor-lab" && loc.pathname.startsWith("/motor-lab"));
           const Icon = n.icon;
           return <Link key={n.to} to={n.to} className={cn("flex-1 min-h-14 flex flex-col items-center justify-center py-2.5 text-[11px] font-medium", active ? "text-[#075ee8]" : "text-slate-500")}><Icon className="w-5 h-5 mb-0.5" />{n.label}</Link>;
         })}

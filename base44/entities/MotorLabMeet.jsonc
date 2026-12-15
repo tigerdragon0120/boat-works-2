@@ -1,0 +1,165 @@
+{
+  "name": "MotorLabMeet",
+  "type": "object",
+  "description": "\u30e2\u30fc\u30bf\u30fc\u7814\u7a76\u5ba4\u306e\u958b\u50ac\u5358\u4f4d\u306e\u53c2\u7167\u8868(\u5834\u00d7\u958b\u50ac\u30671\u884c)\u3002\u958b\u50ac\u8b58\u5225(\u5834+\u958b\u59cb\u65e5+\u30b7\u30ea\u30fc\u30ba\u540d)\u306e\u78ba\u8a8d\u72b6\u614b\u3001\u5bfe\u8c61\u65e5\u3001\u30ec\u30fc\u30b9\u6570\u3001\u30e2\u30fc\u30bf\u30fc\u6570\u3001\u7d50\u5408\u3067\u304d\u306a\u304b\u3063\u305f\u4ef6\u6570\u3001\u672a\u78ba\u5b9a\u30ec\u30fc\u30b9\u6570\u3001\u6c17\u8c61\u306e\u53d6\u5f97\u72b6\u6cc1\u3001\u5468\u56de\u77ed\u7e2e\u306e\u7591\u3044\u3092\u4fdd\u6301\u3059\u308b\u3002\u753b\u9762\u306f\u5fc5\u8981\u306a\u5834\u306e\u884c\u3060\u3051\u3092\u8aad\u3080\u3002",
+  "properties": {
+    "meet_row_key": {
+      "type": "string",
+      "description": "\u5834|meet_key"
+    },
+    "venue_code": {
+      "type": "string"
+    },
+    "venue_name": {
+      "type": "string"
+    },
+    "meet_key": {
+      "type": "string"
+    },
+    "meet_start": {
+      "type": "string",
+      "format": "date"
+    },
+    "meet_identity": {
+      "type": "string",
+      "enum": [
+        "VERIFIED",
+        "DATE_ONLY",
+        "DATE_ONLY_NO_SERIES"
+      ],
+      "enumColors": [
+        "green",
+        "yellow",
+        "red"
+      ]
+    },
+    "series_name": {
+      "type": "string"
+    },
+    "period_key": {
+      "type": "string"
+    },
+    "identity_level": {
+      "type": "string",
+      "enum": [
+        "PROVISIONAL_MEET",
+        "EXCHANGE_VERIFIED"
+      ],
+      "enumColors": [
+        "yellow",
+        "green"
+      ]
+    },
+    "race_dates": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "description": "\u3053\u306e\u958b\u50ac\u3067\u78ba\u5b9a\u7d50\u679c\u3092\u78ba\u8a8d\u3067\u304d\u305f\u65e5\u4ed8"
+    },
+    "race_count": {
+      "type": "number"
+    },
+    "slot_count": {
+      "type": "number",
+      "description": "\u7167\u5408\u3067\u304d\u305f\u8247\u5225\u30b9\u30ed\u30c3\u30c8\u6570"
+    },
+    "motor_count": {
+      "type": "number"
+    },
+    "valid_finishes": {
+      "type": "number"
+    },
+    "no_finish": {
+      "type": "number",
+      "description": "\u7740\u9806\u672a\u78ba\u5b9a\u30fb\u5931\u683c\u30fb\u6b20\u5834\u306a\u3069\u5206\u6bcd\u304b\u3089\u5916\u3057\u305f\u8247\u6570"
+    },
+    "pending_races": {
+      "type": "number",
+      "description": "\u307e\u3060\u7d50\u679c\u304c\u78ba\u5b9a\u3057\u3066\u3044\u306a\u3044\u30ec\u30fc\u30b9\u6570(\u6b20\u640d\u3067\u306f\u306a\u3044)"
+    },
+    "wind_measured": {
+      "type": "number",
+      "description": "\u98a8\u30fb\u6ce2\u304c\u5b9f\u6e2c\u3067\u63c3\u3063\u305f\u8247\u6570"
+    },
+    "wind_missing": {
+      "type": "number"
+    },
+    "issue_count": {
+      "type": "number",
+      "description": "\u7d50\u5408\u3067\u304d\u306a\u304b\u3063\u305f\u8247\u30fb\u30ec\u30fc\u30b9\u6570"
+    },
+    "issues": {
+      "type": "array",
+      "items": {
+        "type": "object"
+      },
+      "description": "\u7d50\u5408\u3067\u304d\u306a\u304b\u3063\u305f\u7406\u7531(\u7d50\u679c\u6b20\u640d\u30fb\u51fa\u8d70\u8868\u6b20\u640d\u30fb\u30e2\u30fc\u30bf\u30fc\u756a\u53f7\u6b20\u640d\u306a\u3069)"
+    },
+    "time_median": {
+      "type": "number",
+      "description": "\u540c\u4e00\u958b\u50ac\u306e\u5b9f\u8d70\u30bf\u30a4\u30e0\u4e2d\u592e\u5024(\u5468\u56de\u77ed\u7e2e\u306e\u7591\u3044\u5224\u5b9a\u306b\u4f7f\u7528)"
+    },
+    "short_lap_suspects": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "description": "\u4e2d\u592e\u5024\u3088\u308a15%\u4ee5\u4e0a\u901f\u3044\u30ec\u30fc\u30b9(\u5468\u56de\u77ed\u7e2e\u306e\u7591\u3044)\u3002\u30bf\u30a4\u30e0\u96c6\u8a08\u304b\u3089\u9664\u5916\u3057\u3001\u9664\u5916\u4ef6\u6570\u3092\u8868\u793a\u3059\u308b"
+    },
+    "abnormal_time_races": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "meet_avg_finish": {
+      "type": "number"
+    },
+    "status": {
+      "type": "string",
+      "enum": [
+        "READY",
+        "PARTIAL",
+        "NO_SAMPLE"
+      ],
+      "enumColors": [
+        "green",
+        "yellow",
+        "gray"
+      ]
+    },
+    "revision": {
+      "type": "string"
+    },
+    "built_at": {
+      "type": "string",
+      "format": "date-time"
+    }
+  },
+  "required": [
+    "meet_row_key",
+    "venue_code",
+    "meet_key",
+    "revision",
+    "built_at"
+  ],
+  "rls": {
+    "read": {},
+    "create": {
+      "user_condition": {
+        "role": "admin"
+      }
+    },
+    "update": {
+      "user_condition": {
+        "role": "admin"
+      }
+    },
+    "delete": {
+      "user_condition": {
+        "role": "admin"
+      }
+    }
+  }
+}

@@ -1,3 +1,4 @@
+import { Link } from "react-router-dom";
 import { CalendarDays } from "lucide-react";
 import { count, dateText, num, pct, timeText } from "@/lib/racerLabClient";
 
@@ -18,6 +19,9 @@ export default function RacerLabMeetPanel({ meet }) {
             <span className="font-bold text-slate-900">{meet.venue_name}</span>
             <span className="text-slate-600">{meet.series_name}</span>
             <span className="text-slate-500">基準日 {dateText(meet.race_date)}</span>
+            <Link to={`/motor-lab/${meet.venue_code}?from=/racer-lab`} className="font-semibold text-sky-700 hover:underline">
+              この開催のモーター研究室へ
+            </Link>
           </div>
           <div className="mt-2 grid grid-cols-2 gap-2 text-[12px] sm:grid-cols-4">
             <div className="rounded-xl bg-slate-50 px-3 py-2">
