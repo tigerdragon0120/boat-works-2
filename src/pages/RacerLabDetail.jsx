@@ -3,6 +3,7 @@ import { Link, useParams, useSearchParams } from "react-router-dom";
 import { AlertTriangle, ArrowLeft } from "lucide-react";
 import { backLabel, count, dateText, safeBackPath, timeText, useRacerLab } from "@/lib/racerLabClient";
 import RacerLabProfilePanel from "@/components/racerLab/RacerLabProfilePanel";
+import LabRefreshButton from "@/components/lab/LabRefreshButton";
 import RacerLabVenuePanel from "@/components/racerLab/RacerLabVenuePanel";
 import RacerLabCoursePanel from "@/components/racerLab/RacerLabCoursePanel";
 import RacerLabRecentPanel from "@/components/racerLab/RacerLabRecentPanel";
@@ -14,7 +15,7 @@ export default function RacerLabDetail() {
   const { reg } = useParams();
   const [params] = useSearchParams();
   const backTo = useMemo(() => safeBackPath(params.get("from")), [params]);
-  const { data, loading, error } = useRacerLab({ mode: "racer", registration_number: reg });
+  const { data, loading, error, refresh } = useRacerLab({ mode: "racer", registration_number: reg });
 
   const name = data?.profile?.racer_name || data?.identity?.reference_name || `登録${reg}`;
 
@@ -24,6 +25,9 @@ export default function RacerLabDetail() {
         <Link to={backTo} className="inline-flex items-center gap-1.5 text-[12px] font-semibold text-slate-500 hover:text-sky-700">
           <ArrowLeft className="h-3.5 w-3.5" />{backLabel(backTo)}
         </Link>
+        <div className="mt-1 flex justify-end">
+          <LabRefreshButton onRefresh={refresh} refreshing={loading} />
+        </div>
 
         {loading ? (
           <div className="flex items-center justify-center py-16">

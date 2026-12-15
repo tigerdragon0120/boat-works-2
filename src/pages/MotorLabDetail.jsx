@@ -3,6 +3,7 @@ import { ArrowLeft, Gauge } from "lucide-react";
 import {
   backLabel, count, dateText, diffText, identityLabel, num, pct, raceTimeText, safeBackPath, useMotorLab,
 } from "@/lib/motorLabClient";
+import LabRefreshButton from "@/components/lab/LabRefreshButton";
 import MotorLabOfficialPanel from "@/components/motorLab/MotorLabOfficialPanel";
 import MotorLabConditionPanel from "@/components/motorLab/MotorLabConditionPanel";
 import MotorLabEvidencePanel from "@/components/motorLab/MotorLabEvidencePanel";
@@ -23,7 +24,7 @@ export default function MotorLabDetail() {
   const from = safeBackPath(params.get("from"));
   const meetKey = params.get("meet") || undefined;
   const motorNumber = Number(motorParam);
-  const { data, loading, error } = useMotorLab({ mode: "motor", venue_code: code, motor_number: motorNumber, meet_key: meetKey });
+  const { data, loading, error, refresh } = useMotorLab({ mode: "motor", venue_code: code, motor_number: motorNumber, meet_key: meetKey });
   const meet = data?.meet || null;
   const motor = data?.motor || null;
   const stats = motor?.stats || {};
@@ -34,6 +35,9 @@ export default function MotorLabDetail() {
         <Link to={from} className="inline-flex items-center gap-1.5 text-[12px] font-semibold text-slate-500 hover:text-sky-700">
           <ArrowLeft className="h-3.5 w-3.5" />{backLabel(from)}
         </Link>
+        <div className="mt-1 flex justify-end">
+          <LabRefreshButton onRefresh={refresh} refreshing={loading} />
+        </div>
 
         {loading ? (
           <div className="flex items-center justify-center py-16">

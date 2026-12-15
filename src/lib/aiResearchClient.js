@@ -1,4 +1,5 @@
 import { base44 } from "@/api/base44Client";
+import { LAB_READ_TTL_MS, createReadCache, stableCacheKey } from "@/lib/readCache";
 
 export const CATEGORY_ORDER = ["VENUE", "RACER", "MOTOR", "MEET", "ENVIRONMENT", "ACCUMULATION"];
 export const CATEGORY_LABELS = {
@@ -9,17 +10,25 @@ export const LEVEL_LABEL = { OK: "母数あり", REFERENCE: "参考値", OBSERVA
 export const FINDING_STATUS = { NEW: "初出", SUPPORTED: "支持", WEAKENED: "弱まった", UNCONFIRMED: "未確認" };
 export const REPORT_STATUS = { COMPLETE: "完全版", PARTIAL: "部分版" };
 
-export async function fetchAiLab(mode, payload = {}) {
-  const response = await base44.functions.invoke("aiResearchLabRead", { mode, ...payload });
-  return response?.data ?? response;
+// 日次レポートは日付・モード単位で5分保持する(同時要求はまとめ、成功時のみ保存)。
+// 期限切れ・手動更新(force)では取り直し、失敗しても前回の表示を空にしない。
+const aiLabCache = createReadCache({ ttlMs: LAB_READ_TTL_MS, maxEntries: 24 });
+
+export async function fetchAiLab(mode, payload = {}, { force = false } = {}) {
+  const key = stableCacheKey(["ai-lab", mode, payload]);
+  const { value } = await aiLabCache.read(key, async () => {
+    const response = await base44.functions.invoke("aiResearchLabRead", { mode, ...payload });
+    return response?.data ?? response;
+  }, { force });
+  return value;
 }
 
-// トップのカードと研究室で同じ読取を共有する。同時実行はまとめ、60秒だけ保持して
+// トップのカードと研究室で同じ読取を共有する。同時実行はまとめ、日次カードは5分保持して
 // 画面を往復しても新しい呼び出しを増やさない(全件走査はしない)。
 let cardCache = { at: 0, data: null, promise: null };
 export function fetchAiLabCard() {
   const now = Date.now();
-  if (cardCache.data && now - cardCache.at < 60000) return Promise.resolve(cardCache.data);
+  if (cardCache.data && now - cardCache.at < LAB_READ_TTL_MS) return Promise.resolve(cardCache.data);
   if (cardCache.promise) return cardCache.promise;
   const promise = fetchAiLab("card")
     .then((data) => {

@@ -18,6 +18,8 @@ export default function AiResearchLab() {
   const [loadingReport, setLoadingReport] = useState(false);
   const [error, setError] = useState(null);
   const [category, setCategory] = useState("VENUE");
+  // 保持している読取キャッシュを無視して取り直すためのトークン。
+  const [reload, setReload] = useState(0);
   const [params] = useSearchParams();
   const qualityRef = useRef(null);
   const focusQuality = params.get("focus") === "quality";
@@ -26,7 +28,7 @@ export default function AiResearchLab() {
     let alive = true;
     (async () => {
       try {
-        const data = await fetchAiLab("index");
+        const data = await fetchAiLab("index", {}, { force: reload > 0 });
         if (!alive) return;
         if (!data?.ok) throw new Error(data?.message || "研究レポートを読み取れませんでした");
         setIndex(data);
@@ -37,7 +39,7 @@ export default function AiResearchLab() {
       }
     })();
     return () => { alive = false; };
-  }, []);
+  }, [reload]);
 
   const dates = index?.dates || [];
   const selected = date || index?.latest?.report_date || dates[0]?.report_date || null;
@@ -48,7 +50,7 @@ export default function AiResearchLab() {
     setLoadingReport(true);
     (async () => {
       try {
-        const data = await fetchAiLab("report", { report_date: selected });
+        const data = await fetchAiLab("report", { report_date: selected }, { force: reload > 0 });
         if (!alive) return;
         setReport(data?.report || null);
         setError(null);
@@ -59,7 +61,7 @@ export default function AiResearchLab() {
       }
     })();
     return () => { alive = false; };
-  }, [selected]);
+  }, [selected, reload]);
 
   // トップの「データ蓄積」から来たときは、収集品質パネルまで移動して読み上げ位置も合わせる。
   useEffect(() => {
@@ -85,6 +87,8 @@ export default function AiResearchLab() {
     <div className="min-h-screen bg-white text-slate-800">
       <div className="mx-auto max-w-[1100px] px-3 py-4 sm:px-5 sm:py-6">
         <LabHeader
+          onRefresh={() => setReload((n) => n + 1)}
+          refreshing={loadingReport || loadingIndex}
           eyebrow="競艇を知る。競艇を楽しむ。"
           icon={FlaskConical}
           title="AIデータ研究室"

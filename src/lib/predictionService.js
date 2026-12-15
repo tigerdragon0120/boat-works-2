@@ -2,42 +2,18 @@
 import { base44 } from "@/api/base44Client";
 import { dedupeVerifications } from "@/lib/verificationUtils";
 import { runPrediction, judgeTrifecta } from "@/lib/predictionEngine";
-import { createRaceListCache } from "@/lib/raceListCache";
+import { isPredictionReadOnly, setPredictionReadOnly } from "@/lib/predictionReadOnly";
+import { listTodayRaces, todayStr, withRetry } from "@/lib/raceListRead";
 
 const VERSION = "v3";
 
 // 匿名閲覧(未ログイン)では予想の生成系APIを呼ばない。
 // 画面は保存済み予想の閲覧のみにする(生成・保存・更新は認証必須のまま)。
-let predictionReadOnly = false;
-export function setPredictionReadOnly(value) {
-  predictionReadOnly = !!value;
-}
-
-// レート制限(429)対策: 指数バックオフ付きリトライ
-const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-export async function withRetry(fn, max = 4) {
-  let last;
-  for (let i = 0; i <= max; i++) {
-    try { return await fn(); } catch (e) {
-      last = e;
-      const msg = String(e?.message || e || "");
-      if (!/rate\s*limit|429|too many requests/i.test(msg) || i === max) throw e;
-      // レート制限は窓が60秒のため、1秒未満の即時再試行は同じ制限に当たる。
-      // 1.2秒から待機し、最大10秒まで広げる。
-      await sleep(Math.min(10000, 1200 * 2 ** i));
-    }
-  }
-  throw last;
-}
-
-// 今日の日付(YYYY-MM-DD) — BOAT WORKSは日本時間基準。
-// UTCのtoISOString()だと日本時間0:00〜8:59に前日扱いになるため、必ずAsia/Tokyoで算出する。
-export const todayStr = () => new Intl.DateTimeFormat("en-CA", {
-  timeZone: "Asia/Tokyo",
-  year: "numeric",
-  month: "2-digit",
-  day: "2-digit",
-}).format(new Date());
+// フラグの実体は predictionReadOnly.js に置き、初回バンドルへ予想エンジンを巻き込まない。
+export { setPredictionReadOnly };
+// レース一覧・日付・リトライは初回描画で使うため raceListRead.js が持ち、
+// 既存の import 元(predictionService)はそのまま使えるよう再エクスポートする。
+export { listTodayRaces, todayStr, withRetry };
 
 // AppSettings取得(なければデフォルト)
 export async function getSettings() {
@@ -61,14 +37,8 @@ export async function getSettings() {
   return created;
 }
 
-// 同日一覧の完了結果と進行中リクエストを共有し、日付をまたいだ混在を防ぐ。
-const readRaceList = createRaceListCache({
-  filterRaces: (...args) => base44.entities.Race.filter(...args),
-  retry: withRetry,
-});
-export async function listTodayRaces({ includeFinished = false, raceDate = todayStr(), force = false } = {}) {
-  return readRaceList({ includeFinished, raceDate, force });
-}
+// 同日一覧の読み取り(完了結果・進行中リクエストの共有)は raceListRead.js が担当する。
+// 予想エンジンに依存しないため、トップ画面はこちらだけを読み込む。
 
 function entryCompleteness(e) {
   return (e?.registration_number || e?.register_number ? 20 : 0) +
@@ -912,7 +882,7 @@ export async function resolveV61Prediction(raceId, raceKey) {
 
 // V6.1予想の単一レース生成(UIの再実行ボタン用)
 export async function generateV61PredictionForRace(raceId, stage, force = false) {
-  if (predictionReadOnly) return null;
+  if (isPredictionReadOnly()) return null;
   const key = `v61:${raceId}:${stage}`;
   const active = predictionGenerationInFlight.get(key);
   if (active) return active;
@@ -1026,7 +996,7 @@ export async function getV62Stages(raceId, raceKey) {
 
 // V6.2予想の単一レース生成(UIの再実行ボタン用)
 export async function generateV62PredictionForRace(raceId, stage, force = false) {
-  if (predictionReadOnly) return null;
+  if (isPredictionReadOnly()) return null;
   const key = `v62:${raceId}:${stage}`;
   const active = predictionGenerationInFlight.get(key);
   if (active) return active;
@@ -1117,7 +1087,7 @@ export async function getV63Stages(raceId, raceKey) {
 }
 
 export async function generateV63PredictionForRace(raceId, stage, force = false) {
-  if (predictionReadOnly) return null;
+  if (isPredictionReadOnly()) return null;
   const key = `v63:${raceId}:${stage}`;
   const active = predictionGenerationInFlight.get(key);
   if (active) return active;
@@ -1181,7 +1151,7 @@ export async function getV64Stages(raceId, raceKey) {
 }
 
 export async function generateV64PredictionForRace(raceId, stage, force = false) {
-  if (predictionReadOnly) return null;
+  if (isPredictionReadOnly()) return null;
   const key = `v64:${raceId}:${stage}`;
   const active = predictionGenerationInFlight.get(key);
   if (active) return active;
@@ -1270,7 +1240,7 @@ export async function getV65Stages(raceId, raceKey) {
 }
 
 export async function generateV65PredictionForRace(raceId, stage, force = false) {
-  if (predictionReadOnly) return null;
+  if (isPredictionReadOnly()) return null;
   const key = `v65:${raceId}:${stage}`;
   const active = predictionGenerationInFlight.get(key);
   if (active) return active;

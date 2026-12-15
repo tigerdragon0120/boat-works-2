@@ -2,25 +2,75 @@ import { useEffect, useState } from "react";
 import { Link } from "react-router-dom";
 import { ArrowRight, FlaskConical } from "lucide-react";
 import { REPORT_STATUS, dateText, fetchAiLabCard, timeText } from "@/lib/aiResearchClient";
+import { whenRaceListSettled } from "@/lib/homeLoadSignal";
 
-// トップ画面の小さなカード。対象日・状態(完全版/部分版)・生成日時・未取得を明示し、
+// トップ画面の小さなカード。レース一覧の初回取得が終わってから、空いている時間に取得を始める。
 // 取得できないときもレース一覧を巻き添えにしない(このカードの中だけで完結する)。
+const SKELETON = "mt-1 h-[13px] animate-pulse rounded bg-slate-100";
+
+function CardShell({ note, children }) {
+  return (
+    <div aria-hidden="true" className="rounded-xl border border-sky-200 bg-white px-3 py-2">
+      <div className="flex items-center justify-between gap-2">
+        <span className="inline-flex items-center gap-1.5 text-[11px] font-black text-sky-800">
+          <FlaskConical className="h-3.5 w-3.5" aria-hidden="true" />今日のAI研究
+        </span>
+        <span className="text-[10px] font-bold text-slate-400">{note}</span>
+      </div>
+      {children}
+    </div>
+  );
+}
+
 export default function AiResearchTodayCard() {
-  const [state, setState] = useState({ status: "loading", report: null });
+  const [state, setState] = useState({ status: "idle", report: null });
 
   useEffect(() => {
-    let alive = true;
-    fetchAiLabCard()
-      .then((data) => {
-        if (alive) setState({ status: data?.available ? "ready" : "empty", report: data?.report || null });
-      })
-      .catch(() => {
-        if (alive) setState({ status: "error", report: null });
-      });
-    return () => { alive = false; };
+    let alive = true, started = false, idleHandle = null, timer = null;
+
+    const begin = () => {
+      if (!alive || started) return;
+      started = true;
+      setState({ status: "loading", report: null });
+      fetchAiLabCard()
+        .then((data) => {
+          if (alive) setState({ status: data?.available ? "ready" : "empty", report: data?.report || null });
+        })
+        .catch(() => {
+          if (alive) setState({ status: "error", report: null });
+        });
+    };
+
+    // 非表示タブでは開始しない(復帰時に開始)。待ち続けないよう上限つきで予約する。
+    const scheduleIdle = () => {
+      if (!alive || started || document.visibilityState === "hidden") return;
+      const start = () => { idleHandle = null; timer = null; begin(); };
+      if (typeof window.requestIdleCallback === "function") idleHandle = window.requestIdleCallback(start, { timeout: 2000 });
+      else timer = window.setTimeout(start, 300);
+    };
+
+    const onVisibility = () => { if (document.visibilityState === "visible") scheduleIdle(); };
+    document.addEventListener("visibilitychange", onVisibility);
+    // レース一覧の初回取得(成功・失敗どちらでも)を待つ。8秒を超えたら待たずに開始する。
+    whenRaceListSettled({ timeoutMs: 8000 }).then(() => { if (alive) scheduleIdle(); });
+
+    return () => {
+      alive = false;
+      document.removeEventListener("visibilitychange", onVisibility);
+      if (idleHandle != null && typeof window.cancelIdleCallback === "function") window.cancelIdleCallback(idleHandle);
+      if (timer) clearTimeout(timer);
+    };
   }, []);
 
-  if (state.status === "loading") return null;
+  if (state.status === "idle" || state.status === "loading") {
+    // 高さを予約してレイアウトのずれを抑える。
+    return (
+      <CardShell note={state.status === "idle" ? "準備中" : "読み込み中"}>
+        <div className={SKELETON} />
+        <div className={`${SKELETON} w-2/3`} />
+      </CardShell>
+    );
+  }
 
   const report = state.report;
   const unavailable = report

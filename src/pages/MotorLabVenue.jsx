@@ -2,6 +2,7 @@ import { Link, useParams, useSearchParams } from "react-router-dom";
 import { ArrowLeft, CalendarDays } from "lucide-react";
 import { backLabel, count, dateText, identityLabel, safeBackPath, timeText, useMotorLab } from "@/lib/motorLabClient";
 import MotorLabMotorTable from "@/components/motorLab/MotorLabMotorTable";
+import LabRefreshButton from "@/components/lab/LabRefreshButton";
 import MotorLabNotes from "@/components/motorLab/MotorLabNotes";
 
 const Stat = ({ label, value, note }) => (
@@ -16,7 +17,7 @@ export default function MotorLabVenue() {
   const { code } = useParams();
   const [params] = useSearchParams();
   const from = safeBackPath(params.get("from"));
-  const { data, loading, error } = useMotorLab({ mode: "venue", venue_code: code });
+  const { data, loading, error, refresh } = useMotorLab({ mode: "venue", venue_code: code });
   const meet = data?.meet || null;
   const motors = data?.motors || [];
 
@@ -26,6 +27,9 @@ export default function MotorLabVenue() {
         <Link to={from} className="inline-flex items-center gap-1.5 text-[12px] font-semibold text-slate-500 hover:text-sky-700">
           <ArrowLeft className="h-3.5 w-3.5" />{backLabel(from)}
         </Link>
+        <div className="mt-1 flex justify-end">
+          <LabRefreshButton onRefresh={refresh} refreshing={loading} />
+        </div>
 
         {loading ? (
           <div className="flex items-center justify-center py-16">

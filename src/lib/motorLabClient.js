@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { base44 } from "@/api/base44Client";
+import { LAB_READ_TTL_MS, createReadCache, stableCacheKey } from "@/lib/readCache";
 
 // 欠損(null/空文字)を0として表示しない。実測の0と未取得を区別する。
 const blank = (value) => value == null || (typeof value === "string" && value.trim() === "");
@@ -49,25 +50,39 @@ export const issueLabel = {
   DUPLICATE_AMBIGUOUS: "重複していて特定できない",
 };
 
-export async function fetchMotorLab(payload) {
-  const response = await base44.functions.invoke("motorLabRead", payload);
-  const data = response?.data;
-  if (!data?.ok) throw new Error(data?.message || "モーター情報を取得できませんでした");
-  return data;
+// 一覧・詳細・戻る操作での再取得を減らすため、5分だけ保持する(同時要求はまとめる)。
+const motorLabCache = createReadCache({ ttlMs: LAB_READ_TTL_MS, maxEntries: 24 });
+
+export async function fetchMotorLab(payload, { force = false } = {}) {
+  const key = stableCacheKey(["motor", payload]);
+  const { value } = await motorLabCache.read(key, async () => {
+    const response = await base44.functions.invoke("motorLabRead", payload);
+    const data = response?.data;
+    if (!data?.ok) throw new Error(data?.message || "モーター情報を取得できませんでした");
+    return data;
+  }, { force });
+  return value;
 }
 
 export function useMotorLab(payload) {
   const key = JSON.stringify(payload);
-  const [state, setState] = useState({ data: null, loading: true, error: null });
+  const [reload, setReload] = useState(0);
+  const [state, setState] = useState({ data: null, loading: true, error: null, stale: false });
   useEffect(() => {
     let alive = true;
-    setState({ data: null, loading: true, error: null });
-    fetchMotorLab(payload)
-      .then((data) => { if (alive) setState({ data, loading: false, error: null }); })
-      .catch((error) => { if (alive) setState({ data: null, loading: false, error: String(error?.message || error) }); });
+    const cacheKey = stableCacheKey(["motor", payload]);
+    setState((prev) => (prev.data ? { ...prev, loading: true, error: null } : { data: null, loading: true, error: null, stale: false }));
+    fetchMotorLab(payload, { force: reload > 0 })
+      .then((data) => { if (alive) setState({ data, loading: false, error: null, stale: false }); })
+      .catch((error) => {
+        if (!alive) return;
+        // 失敗しても前回の実測表示は残し、空や0に置き換えない。
+        const cached = motorLabCache.stale(cacheKey);
+        setState({ data: cached?.value ?? null, loading: false, error: String(error?.message || error), stale: !!cached });
+      });
     return () => { alive = false; };
-  }, [key]);
-  return state;
+  }, [key, reload]);
+  return { ...state, refresh: () => setReload((n) => n + 1) };
 }
 
 /** 戻り先はアプリ内パスだけを受け付ける。 */

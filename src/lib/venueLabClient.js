@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { base44 } from "@/api/base44Client";
+import { LAB_READ_TTL_MS, createReadCache, stableCacheKey } from "@/lib/readCache";
 
 export const LAB_LEVEL = {
   OK: { label: "データ十分", tone: "bg-emerald-50 text-emerald-700 border-emerald-200" },
@@ -25,26 +26,47 @@ export const deadlineText = (value) => {
   return new Intl.DateTimeFormat("ja-JP", { timeZone: "Asia/Tokyo", hour: "2-digit", minute: "2-digit" }).format(time);
 };
 
+// 一覧・詳細・戻る操作での再取得を減らすため、5分だけ保持する(同時要求はまとめる)。
+const venueLabCache = createReadCache({ ttlMs: LAB_READ_TTL_MS, maxEntries: 24 });
+
+async function readVenueLab(parameters, { force = false } = {}) {
+  const key = stableCacheKey(["venue", parameters || {}]);
+  const { value } = await venueLabCache.read(key, async () => {
+    const response = await base44.functions.invoke("venueLabRead", parameters);
+    const data = response?.data;
+    if (!data || data.ok !== true) throw new Error(data?.message || "場別データを読み取れませんでした。");
+    return data;
+  }, { force });
+  return value;
+}
+
 /** Reads the public venue-lab table through one bounded server call. */
 export function useVenueLab(parameters, enabled = true) {
-  const [state, setState] = useState({ data: null, loading: true, error: null });
+  const [reload, setReload] = useState(0);
+  const [state, setState] = useState({ data: null, loading: true, error: null, stale: false });
   const key = JSON.stringify(parameters || {});
   useEffect(() => {
     if (!enabled) return undefined;
     let cancelled = false;
-    setState({ data: null, loading: true, error: null });
-    base44.functions.invoke("venueLabRead", parameters)
-      .then((response) => {
+    const cacheKey = stableCacheKey(["venue", parameters || {}]);
+    setState((prev) => (prev.data ? { ...prev, loading: true, error: null } : { data: null, loading: true, error: null, stale: false }));
+    readVenueLab(parameters, { force: reload > 0 })
+      .then((data) => {
         if (cancelled) return;
-        const data = response?.data;
-        if (!data || data.ok !== true) throw new Error(data?.message || "場別データを読み取れませんでした。");
-        setState({ data, loading: false, error: null });
+        setState({ data, loading: false, error: null, stale: false });
       })
       .catch((error) => {
         if (cancelled) return;
-        setState({ data: null, loading: false, error: error?.response?.data?.message || "場別データを読み取れませんでした。時間を置いて再読込してください。" });
+        // 失敗しても前回の実測表示は残し、空や0に置き換えない。
+        const cached = venueLabCache.stale(cacheKey);
+        setState({
+          data: cached?.value ?? null,
+          loading: false,
+          error: error?.response?.data?.message || "場別データを読み取れませんでした。時間を置いて再読込してください。",
+          stale: !!cached,
+        });
       });
     return () => { cancelled = true; };
-  }, [key, enabled]);
-  return state;
+  }, [key, enabled, reload]);
+  return { ...state, refresh: () => setReload((n) => n + 1) };
 }

@@ -1,3 +1,4 @@
+import { lazy } from "react";
 import { Toaster } from "@/components/ui/toaster"
 import { QueryClientProvider } from '@tanstack/react-query'
 import { queryClientInstance } from '@/lib/query-client'
@@ -14,22 +15,25 @@ import ForgotPassword from '@/pages/ForgotPassword';
 import ResetPassword from '@/pages/ResetPassword';
 import Layout from '@/components/Layout';
 import Home from '@/pages/Home';
-import Venue from '@/pages/Venue';
-import RaceDetail from '@/pages/RaceDetail';
-import Verification from '@/pages/Verification';
-import Admin from '@/pages/Admin';
-import Database from '@/pages/Database';
-import RacerDetail from '@/pages/RacerDetail';
-import BuyAlerts from '@/pages/BuyAlerts';
-import VenueLab from '@/pages/VenueLab';
-import VenueLabDetail from '@/pages/VenueLabDetail';
-import RacerLab from '@/pages/RacerLab';
-import RacerLabDetail from '@/pages/RacerLabDetail';
-import MotorLab from '@/pages/MotorLab';
-import MotorLabVenue from '@/pages/MotorLabVenue';
-import MotorLabDetail from '@/pages/MotorLabDetail';
-import AiResearchLab from '@/pages/AiResearchLab';
-import { setPredictionReadOnly } from '@/lib/predictionService';
+// 初回はトップ(レース一覧)と共通シェルを優先し、その他の画面は開いたときだけ読み込む。
+// ルート・権限ガード・匿名閲覧の範囲は従来どおり変更しない。
+const Venue = lazy(() => import('@/pages/Venue'));
+const RaceDetail = lazy(() => import('@/pages/RaceDetail'));
+const Verification = lazy(() => import('@/pages/Verification'));
+const Admin = lazy(() => import('@/pages/Admin'));
+const Database = lazy(() => import('@/pages/Database'));
+const RacerDetail = lazy(() => import('@/pages/RacerDetail'));
+const BuyAlerts = lazy(() => import('@/pages/BuyAlerts'));
+const VenueLab = lazy(() => import('@/pages/VenueLab'));
+const VenueLabDetail = lazy(() => import('@/pages/VenueLabDetail'));
+const RacerLab = lazy(() => import('@/pages/RacerLab'));
+const RacerLabDetail = lazy(() => import('@/pages/RacerLabDetail'));
+const MotorLab = lazy(() => import('@/pages/MotorLab'));
+const MotorLabVenue = lazy(() => import('@/pages/MotorLabVenue'));
+const MotorLabDetail = lazy(() => import('@/pages/MotorLabDetail'));
+const AiResearchLab = lazy(() => import('@/pages/AiResearchLab'));
+// 匿名判定のフラグだけを持つ軽量モジュール(予想エンジンを初回バンドルへ含めない)。
+import { setPredictionReadOnly } from '@/lib/predictionReadOnly';
 
 const AuthenticatedApp = () => {
   const { isLoadingAuth, isLoadingPublicSettings, authError, navigateToLogin, isAuthenticated } = useAuth();

@@ -1,7 +1,8 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import { RefreshCw } from "lucide-react";
-import { listTodayRaces } from "@/lib/predictionService";
+import { listTodayRaces } from "@/lib/raceListRead";
+import { markRaceListSettled } from "@/lib/homeLoadSignal";
 import { dashboardDate, dashboardTime, describeVenueRaces } from "@/lib/venueDashboard";
 import { describeVenueMeet } from "@/lib/venueMeetInfo";
 import VenueMeetInfo from "@/components/home/VenueMeetInfo";
@@ -53,6 +54,8 @@ export default function Home() {
         }
       } finally {
         request = null;
+        // 初回取得が終わった(成功・失敗どちらでも)ことをAI研究カードへ知らせる。
+        markRaceListSettled();
         if (alive) {
           setLoading(false);
           if (refreshAfterRequest) { refreshAfterRequest = false; void load(true); }
@@ -60,7 +63,9 @@ export default function Home() {
       }
     };
     refresh.current = load;
-    void load(true);
+    // 初回は同日・有効期限内(12秒)のキャッシュがあれば使う(戻る操作での再取得を防ぐ)。
+    // 鮮度は従来どおり1分更新と手動更新(force)で担保する。
+    void load(false);
     const clock = setInterval(() => {
       const at = Date.now(), nextDate = dashboardDate(at);
       setNow(at);

@@ -10,12 +10,14 @@ import RacerLabProgressPanel from "@/components/racerLab/RacerLabProgressPanel";
 export default function RacerLab() {
   const [query, setQuery] = useState("");
   const [submitted, setSubmitted] = useState("");
-  const { data, loading, error } = useRacerLab(submitted ? { mode: "index", q: submitted } : { mode: "index" });
+  const { data, loading, error, refresh } = useRacerLab(submitted ? { mode: "index", q: submitted } : { mode: "index" });
 
   return (
     <div className="min-h-screen bg-white">
       <div className="mx-auto max-w-[1100px] px-3 py-4 sm:px-5 sm:py-6">
         <LabHeader
+          onRefresh={refresh}
+          refreshing={loading}
           eyebrow="競艇を知る。競艇を楽しむ。"
           icon={Users}
           title="選手研究室"

@@ -7,7 +7,7 @@ import LabHeader from "@/components/lab/LabHeader";
 export default function MotorLab() {
   const [params] = useSearchParams();
   const back = safeBackPath(params.get("from"));
-  const { data, loading, error } = useMotorLab({ mode: "index" });
+  const { data, loading, error, refresh } = useMotorLab({ mode: "index" });
   const venues = data?.venues || [];
   const progress = data?.progress || {};
   const withData = venues.filter((venue) => venue.meet && venue.meet.valid_finishes > 0);
@@ -21,6 +21,8 @@ export default function MotorLab() {
 
         <div className="mt-2">
           <LabHeader
+            onRefresh={refresh}
+            refreshing={loading}
             eyebrow="競艇を知る。競艇を楽しむ。"
             icon={Gauge}
             title="モーター研究室"

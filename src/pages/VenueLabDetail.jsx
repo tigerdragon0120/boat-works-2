@@ -9,6 +9,7 @@ import VenueLabWeatherPanel from "@/components/venueLab/VenueLabWeatherPanel";
 import VenueLabRacerPanel from "@/components/venueLab/VenueLabRacerPanel";
 import VenueLabFindingsPanel from "@/components/venueLab/VenueLabFindingsPanel";
 import VenueLabInsufficient from "@/components/venueLab/VenueLabInsufficient";
+import LabRefreshButton from "@/components/lab/LabRefreshButton";
 
 const EMPTY_STAT = {
   venue_code: "", venue_name: "", built_at: null,
@@ -20,7 +21,7 @@ const EMPTY_STAT = {
 
 export default function VenueLabDetail() {
   const { code } = useParams();
-  const { data, loading, error } = useVenueLab({ mode: "venue", venue_code: code });
+  const { data, loading, error, refresh } = useVenueLab({ mode: "venue", venue_code: code });
   const stat = data?.stat || null;
   // 参照表の行はあっても確定データ0件の場は「未蓄積」として扱う(0%を出さない)。
   const hasData = stat?.data_status === "READY" && Number(stat?.samples?.races) > 0;
@@ -35,6 +36,9 @@ export default function VenueLabDetail() {
         <Link to="/lab" className="inline-flex items-center gap-1.5 text-[12px] font-semibold text-slate-500 hover:text-sky-700">
           <ArrowLeft className="h-3.5 w-3.5" />24場研究室にもどる
         </Link>
+        <div className="mt-1 flex justify-end">
+          <LabRefreshButton onRefresh={refresh} refreshing={loading} />
+        </div>
 
         {loading ? (
           <div className="flex items-center justify-center py-16">

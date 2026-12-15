@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { base44 } from "@/api/base44Client";
+import { LAB_READ_TTL_MS, createReadCache, stableCacheKey } from "@/lib/readCache";
 
 export const num = (value, digits = 2) => (Number.isFinite(Number(value)) ? Number(value).toFixed(digits) : "—");
 export const pct = (value) => (Number.isFinite(Number(value)) ? `${Number(value)}%` : "—");
@@ -14,25 +15,39 @@ export const timeText = (value) => {
 };
 export const levelLabel = { OK: "実測", REFERENCE: "参考" };
 
-export async function fetchRacerLab(payload) {
-  const response = await base44.functions.invoke("racerLabRead", payload);
-  const data = response?.data;
-  if (!data?.ok) throw new Error(data?.message || "選手データを取得できませんでした");
-  return data;
+// 一覧・詳細・戻る操作での再取得を減らすため、5分だけ保持する(同時要求はまとめる)。
+const racerLabCache = createReadCache({ ttlMs: LAB_READ_TTL_MS, maxEntries: 24 });
+
+export async function fetchRacerLab(payload, { force = false } = {}) {
+  const key = stableCacheKey(["racer", payload]);
+  const { value } = await racerLabCache.read(key, async () => {
+    const response = await base44.functions.invoke("racerLabRead", payload);
+    const data = response?.data;
+    if (!data?.ok) throw new Error(data?.message || "選手データを取得できませんでした");
+    return data;
+  }, { force });
+  return value;
 }
 
 export function useRacerLab(payload) {
   const key = JSON.stringify(payload);
-  const [state, setState] = useState({ data: null, loading: true, error: null });
+  const [reload, setReload] = useState(0);
+  const [state, setState] = useState({ data: null, loading: true, error: null, stale: false });
   useEffect(() => {
     let alive = true;
-    setState({ data: null, loading: true, error: null });
-    fetchRacerLab(payload)
-      .then((data) => { if (alive) setState({ data, loading: false, error: null }); })
-      .catch((error) => { if (alive) setState({ data: null, loading: false, error: String(error?.message || error) }); });
+    const cacheKey = stableCacheKey(["racer", payload]);
+    setState((prev) => (prev.data ? { ...prev, loading: true, error: null } : { data: null, loading: true, error: null, stale: false }));
+    fetchRacerLab(payload, { force: reload > 0 })
+      .then((data) => { if (alive) setState({ data, loading: false, error: null, stale: false }); })
+      .catch((error) => {
+        if (!alive) return;
+        // 失敗しても前回の実測表示は残し、空や0に置き換えない。
+        const cached = racerLabCache.stale(cacheKey);
+        setState({ data: cached?.value ?? null, loading: false, error: String(error?.message || error), stale: !!cached });
+      });
     return () => { alive = false; };
-  }, [key]);
-  return state;
+  }, [key, reload]);
+  return { ...state, refresh: () => setReload((n) => n + 1) };
 }
 
 /** 戻り先はアプリ内パスだけを受け付ける。 */

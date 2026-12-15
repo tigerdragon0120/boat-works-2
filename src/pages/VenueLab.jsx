@@ -12,7 +12,7 @@ const FILTERS = [
 
 export default function VenueLab() {
   const [filter, setFilter] = useState("all");
-  const { data, loading, error } = useVenueLab({ mode: "index" });
+  const { data, loading, error, refresh } = useVenueLab({ mode: "index" });
   const venues = (data?.venues || []).filter((venue) => {
     if (filter === "live") return venue.today?.races > 0;
     if (filter === "data") return venue.data_status === "READY";
@@ -24,6 +24,8 @@ export default function VenueLab() {
     <div className="min-h-screen bg-white">
       <div className="mx-auto max-w-[1100px] px-3 py-4 sm:px-5 sm:py-6">
         <LabHeader
+          onRefresh={refresh}
+          refreshing={loading}
           eyebrow="競艇を知る。競艇を楽しむ。"
           icon={BookOpen}
           title="24場研究室"

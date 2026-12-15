@@ -1,10 +1,10 @@
 import React, { useEffect, useState } from "react";
 import { Link, useLocation, Outlet } from "react-router-dom";
 import { BookOpen, Gauge, Users, Waves } from "lucide-react";
-import { resumeKBatchImport, subscribeKBatchImport, getKBatchImportState } from "@/lib/kBatchImportManager";
-import { resumeRacerTermImport, subscribeRacerTermImport, getRacerTermImportState } from "@/lib/racerTermImportManager";
 import { base44 } from "@/api/base44Client";
+import { nextImportPollDelay, sameImportState } from "@/lib/importPolling";
 import { useAuth } from "@/lib/AuthContext";
+import RouteBoundary from "@/components/RouteBoundary";
 import TopNav from "@/components/layout/TopNav";
 import BottomNav from "@/components/layout/BottomNav";
 import NavSheet from "@/components/layout/NavSheet";
@@ -18,20 +18,24 @@ export default function Layout() {
   // 匿名閲覧はレース一覧・保存済みアラート・各研究室。管理系(DB・管理)は管理者のみ。
   const isAdmin = isAuthenticated && user?.role === "admin";
   const [sheet, setSheet] = useState(null);
-  const [kImport, setKImport] = useState(getKBatchImportState());
-  const [termImport, setTermImport] = useState(getRacerTermImportState());
+  // 取込状況は管理者の画面でのみ使う。解析モジュールは重いので初期値は空にし、
+  // 管理者として実際に確認するときに読み込んで復元する。
+  const [kImport, setKImport] = useState({});
+  const [termImport, setTermImport] = useState({});
 
   useEffect(() => {
     // 匿名閲覧では取込・運用状況などの内部データを問い合わせない
     if (!isAuthenticated) return undefined;
-    resumeKBatchImport();
-    resumeRacerTermImport();
-    const unsubK = subscribeKBatchImport(setKImport);
-    const unsubTerm = subscribeRacerTermImport(setTermImport);
+    // 取込は管理者の操作なので、一般利用者では状況を問い合わせない(内部データ読取の禁止も維持)。
+    if (!isAdmin) return undefined;
+
+    let cancelled = false;
+    let unsubK = null, unsubTerm = null, unsubKNow = null, unsubTermNow = null;
+    const applyK = (next) => setKImport((prev) => (sameImportState(prev, next) ? prev : next));
+    const applyTerm = (next) => setTermImport((prev) => (sameImportState(prev, next) ? prev : next));
 
     // 期別成績の表示はlocalStorage任せにせず、サーバーの最新ジョブを定期確認する。
     // ページ遷移や再読込があっても、実際に処理中なら必ず全画面バナーを復元する。
-    let cancelled = false;
     const refreshTermBannerFromServer = async () => {
       try {
         const jobs = await base44.entities.RacerTermImportJob.filter({}, "-created_date", 1);
@@ -39,7 +43,10 @@ export default function Layout() {
         const job = jobs?.[0];
         const active = job && ["queued", "preparing", "running"].includes(job.status);
         if (!active) {
-          setTermImport((prev) => ({ ...prev, running: false, uploading: false }));
+          setTermImport((prev) => {
+            const next = { ...prev, running: false, uploading: false };
+            return sameImportState(prev, next) ? prev : next;
+          });
           return false;
         }
 
@@ -50,17 +57,21 @@ export default function Layout() {
           item = (items || []).find((x) => ["processing", "queued", "awaiting_upload"].includes(x.status)) || items?.[0] || null;
         }
 
-        setTermImport((prev) => ({
-          ...prev,
-          running: true,
-          uploading: job.status === "preparing" || item?.status === "awaiting_upload",
-          batchId: job.batch_id || "",
-          current: Number(job.current_index || 0),
-          total: Number(job.total_files || 0),
-          file: job.current_file || item?.file_name || "",
-          recordCurrent: Number(item?.offset || 0),
-          recordTotal: Number(item?.total_records || 0),
-        }));
+        setTermImport((prev) => {
+          const next = {
+            ...prev,
+            running: true,
+            uploading: job.status === "preparing" || item?.status === "awaiting_upload",
+            batchId: job.batch_id || "",
+            current: Number(job.current_index || 0),
+            total: Number(job.total_files || 0),
+            file: job.current_file || item?.file_name || "",
+            recordCurrent: Number(item?.offset || 0),
+            recordTotal: Number(item?.total_records || 0),
+          };
+          // 値が変わらない確認では再描画しない。
+          return sameImportState(prev, next) ? prev : next;
+        });
         return true;
       } catch {
         // 一時的に取得できなくても既存表示は消さない。
@@ -69,23 +80,58 @@ export default function Layout() {
     };
 
     // 以前は2.5秒ごとに問い合わせていたため、エンティティ一覧のレート制限(429)に
-    // 達して各画面の読み込みが失敗していた。取り込み実行中だけ5秒、
-    // 通常は20秒間隔にし、状態が変わらない無駄な問い合わせを減らす。
+    // 達して各画面の読み込みが失敗していた。取り込み実行中は5秒のまま、
+    // 待機中は90秒に広げ、非表示タブでは問い合わせない(復帰時に即確認する)。
     let timer = null;
+    const schedule = (running) => {
+      const delay = nextImportPollDelay({ enabled: true, running, hidden: document.visibilityState === "hidden" });
+      if (delay == null) return;
+      timer = window.setTimeout(tick, delay);
+    };
     const tick = async () => {
+      timer = null;
       const active = await refreshTermBannerFromServer();
       if (cancelled) return;
-      timer = window.setTimeout(tick, active ? 5000 : 20000);
+      schedule(active);
     };
-    tick();
+    // 取込の開始・完了イベントでは間隔を待たずに即確認する(サーバー側ジョブは止めない)。
+    const refreshNow = () => {
+      if (cancelled) return;
+      if (timer) clearTimeout(timer);
+      void tick();
+    };
+    const onVisibility = () => {
+      if (cancelled) return;
+      if (document.visibilityState === "visible") refreshNow();
+      else if (timer) { clearTimeout(timer); timer = null; }
+    };
+    document.addEventListener("visibilitychange", onVisibility);
+    // 取込用の解析モジュール(数万バイト)は、管理者が実際に状況を確認するときだけ読み込む。
+    void (async () => {
+      const k = await import("@/lib/kBatchImportManager");
+      const term = await import("@/lib/racerTermImportManager");
+      if (cancelled) return;
+      k.resumeKBatchImport();
+      term.resumeRacerTermImport();
+      applyK(k.getKBatchImportState());
+      applyTerm(term.getRacerTermImportState());
+      unsubK = k.subscribeKBatchImport(applyK);
+      unsubTerm = term.subscribeRacerTermImport(applyTerm);
+      unsubKNow = k.subscribeKBatchImport(refreshNow);
+      unsubTermNow = term.subscribeRacerTermImport(refreshNow);
+      void tick();
+    })();
 
     return () => {
       cancelled = true;
       clearTimeout(timer);
+      document.removeEventListener("visibilitychange", onVisibility);
       unsubK?.();
       unsubTerm?.();
+      unsubKNow?.();
+      unsubTermNow?.();
     };
-  }, [isAuthenticated]);
+  }, [isAuthenticated, isAdmin]);
 
   // ページ遷移時はメニューを閉じる(戻る操作でも開きっぱなしにしない)。
   useEffect(() => { setSheet(null); }, [loc.pathname]);
@@ -114,7 +160,7 @@ export default function Layout() {
       >
         本文へ
       </a>
-      <header className="sticky top-0 z-30 border-b border-slate-200 bg-white/95 backdrop-blur">
+      <header className="sticky top-0 z-30 border-b border-slate-200 bg-white">
         <div className="mx-auto flex h-14 max-w-[1400px] items-center justify-between gap-3 px-3 sm:px-5 lg:h-16">
           <Link to="/" className="flex min-w-0 items-center gap-2.5 rounded-lg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-500">
             <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-brand">
@@ -147,7 +193,7 @@ export default function Layout() {
       </header>
 
       {bannerVisible && (
-        <div className="sticky top-14 z-20 border-b border-emerald-700/40 bg-emerald-950/95 px-3 py-2 text-emerald-100 shadow-sm backdrop-blur lg:top-16">
+        <div className="sticky top-14 z-20 border-b border-emerald-700/40 bg-emerald-950 px-3 py-2 text-emerald-100 shadow-sm lg:top-16">
           <div className="mx-auto flex max-w-[1400px] flex-wrap items-center gap-x-4 gap-y-1 text-xs font-semibold sm:text-sm">
             {kImport?.running && (
               <span className="inline-flex items-center gap-2">
@@ -168,7 +214,9 @@ export default function Layout() {
       )}
 
       <main id="main" tabIndex={-1} className="mx-auto max-w-[1400px] px-2.5 py-3 pb-28 focus-visible:outline-none sm:px-4 sm:py-5 lg:pb-10">
-        <Outlet />
+        <RouteBoundary>
+          <Outlet />
+        </RouteBoundary>
       </main>
 
       <BottomNav pathname={loc.pathname} onOpenLabs={() => setSheet("labs")} onOpenOther={() => setSheet("other")} />
