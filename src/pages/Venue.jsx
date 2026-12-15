@@ -1,24 +1,14 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import { Link, useParams, useSearchParams } from "react-router-dom";
 import { ArrowLeft, RefreshCw, Waves } from "lucide-react";
-import {
-  listTodayRaces, getRaceEntries,
-  getV61Stages, ensureV61Final,
-  generateV61PredictionForRace,
-  getV62Stages, ensureV62Final, generateV62PredictionForRace,
-  getV63Stages, ensureV63Final, generateV63PredictionForRace,
-  getV64Stages, ensureV64Final, generateV64PredictionForRace,
-  getV65Stages, ensureV65Final, generateV65PredictionForRace,
-} from "@/lib/predictionService";
+import { getRaceEntries, readVenueRaceList } from "@/lib/raceScreenRead";
 import { cn } from "@/lib/utils";
-import RaceFlowSimulation from "@/components/race/RaceFlowSimulation";
-import EntryTable from "@/components/race/EntryTable";
-import RaceResultCard from "@/components/race/RaceResultCard";
-import UnifiedRaceView from "@/components/liveV7/UnifiedRaceView";
+import RaceScreen from "@/components/race/RaceScreen";
 import { fetchOnlineData } from "@/lib/dataManagementService";
 import { getRaceResult } from "@/lib/raceResultService";
-import { base44 } from "@/api/base44Client";
 
+// 開催場画面。レースの表示は /race/:id と同じ RaceScreen を使う。
+// 予想は保存済みのV9予想だけを読み、この画面から予想生成・保存は行わない。
 export default function Venue() {
   const { code } = useParams();
   const [searchParams] = useSearchParams();
@@ -34,22 +24,6 @@ export default function Venue() {
   // 選択中レースの詳細データ
   const [race, setRace] = useState(null);
   const [entries, setEntries] = useState([]);
-  const [v8ForecastSnapshots, setV8ForecastSnapshots] = useState(null);
-  // v61Stages: 合成(V6.1)の事前予想(PRE)と直前予想(FINAL)。画面の表示ソースはこれだけ。
-  const [v61Stages, setV61Stages] = useState({ pre: null, final: null });
-  // v62Stages: V6.2(回収率重視)の事前予想(PRE)と直前予想(FINAL)。
-  // V6.2タブを開いた時だけ読み込む。
-  const [v62Stages, setV62Stages] = useState({ pre: null, final: null });
-  // v63Stages: V6.3(V4・V6.2・V5統合)の事前予想と直前予想。V6.3タブを開いた時だけ読み込む。
-  const [v63Stages, setV63Stages] = useState({ pre: null, final: null });
-  // v64Stages: V6.4(V6.1・V6.2・V6.3合議)の事前予想と直前予想。V6.4タブを開いた時だけ読み込む。
-  const [v64Stages, setV64Stages] = useState({ pre: null, final: null });
-  // v65Stages: V6.5(女子戦・的中率特化)の事前予想と直前予想。女子戦のレースだけ読み込む。
-  const [v65Stages, setV65Stages] = useState({ pre: null, final: null });
-  const [stageTab, setStageTab] = useState(null);
-  const [predictionVersion, setPredictionVersion] = useState("mix");
-  const [busy, setBusy] = useState(false);
-  const [rankMode, setRankMode] = useState("prob");
   const [raceResult, setRaceResult] = useState(null);
   const sectionFetchTried = useRef(new Set());
   const exhibitionFetchTried = useRef(new Set());
@@ -65,15 +39,8 @@ export default function Venue() {
   if (selectionScope.current?.key !== selectionKey) selectionScope.current = { key: selectionKey };
   const listSeq = useRef(0);
 
-  // Initial load and background refresh must read the same selected JST date.
-  const readVenueRaces = async ({ force = false } = {}) => {
-    const currentDay = selectedDate === todayJst;
-    const all = currentDay ? await listTodayRaces({ includeFinished: true, raceDate: selectedDate, force })
-      : await base44.entities.Race.filter({race_date:selectedDate,venue_code:{$in:[String(code).padStart(2,'0'),String(Number(code))]}},'race_number',100);
-    if (!Array.isArray(all) || (!currentDay && all.length >= 100)) throw new Error('レース情報を最後まで確認できませんでした');
-    return all.filter((r) => r.race_date === selectedDate && String(r.venue_code).padStart(2, "0") === String(code).padStart(2, "0"))
-      .sort((a, b) => a.race_number - b.race_number);
-  };
+  const readVenueRaces = async ({ force = false } = {}) =>
+    readVenueRaceList({ venueCode: code, raceDate: selectedDate, force });
 
   const loadList = async ({ force = false } = {}) => {
     const request = ++listSeq.current;
@@ -119,7 +86,7 @@ export default function Venue() {
 
   const raceList = useMemo(() => races.filter(r=>r.race_date===selectedDate && String(r.venue_code).padStart(2,'0')===String(code).padStart(2,'0')), [races,selectedDate,code]);
   const visibleRace = race?.id===selectedId && race?.race_date===selectedDate && String(race?.venue_code).padStart(2,'0')===String(code).padStart(2,'0');
-  // A closed race must not trap users on an empty V7 view when a future race is available.
+  // A closed race must not trap users on an empty view when a future race is available.
   const nextOpenRace = useMemo(() => {
     const now = Date.now();
     return raceList.find(r => r.id !== selectedId && !['finished','cancelled'].includes(r.status) &&
@@ -131,7 +98,7 @@ export default function Venue() {
   const captureScope = () => ({ view: selectionScope.current, detail: detailSeq.current });
   const isCurrentScope = (scope) => scope.view === selectionScope.current && scope.detail === detailSeq.current;
 
-  // DB読取だけを行う。外部取得・予想生成・結果補完は表示の完了条件にしない。
+  // DB読取だけを行う。外部取得・結果補完は表示の完了条件にしない。
   const readSavedDetail = async ({ initialRace = null, refreshList = true, force = false, scope = captureScope() } = {}) => {
     if (!selectedId || !isCurrentScope(scope)) return null;
     const request = ++savedReadSeq.current;
@@ -238,7 +205,6 @@ export default function Venue() {
     // 切替直後に前レースの艇・結果を新しいレース名の下へ表示しない。
     setEntries([]);
     setRaceResult(null);
-    setV8ForecastSnapshots(null);
     latestRaceRef.current = r || null;
     setRace(r || null);
     if (!r) return;
@@ -251,77 +217,8 @@ export default function Venue() {
     loadDetail().catch((e) => console.warn("[Venue] detail load failed:", e?.message || e));
   }, [selectedId, races.length]);
 
-  // V6.2タブを開いた時だけV6.2予想を読み込む。
-  // 直前予想が未生成なら背景で生成する(V6.1と同じ挙動)。
-  useEffect(() => {
-    if (predictionVersion !== "v62" || !selectedId || !race) return undefined;
-    let cancelled = false;
-    const raceKey = race.race_key;
-    (async () => {
-      const stages = await getV62Stages(selectedId, raceKey);
-      if (cancelled) return;
-      setV62Stages(stages);
-      if (stages.final || !race.exhibition_ready) return;
-      const ensured = await ensureV62Final(race);
-      if (cancelled || !ensured) return;
-      setV62Stages(await getV62Stages(selectedId, raceKey));
-    })().catch((e) => console.warn("[Venue] V6.2 load failed:", e?.message || e));
-    return () => { cancelled = true; };
-  }, [predictionVersion, selectedId, race?.race_key, race?.exhibition_ready]);
-
-  // V6.3タブを開いた時だけV6.3予想を読み込む。未生成なら背景で生成する。
-  useEffect(() => {
-    if (predictionVersion !== "v63" || !selectedId || !race) return undefined;
-    let cancelled = false;
-    const raceKey = race.race_key;
-    (async () => {
-      const stages = await getV63Stages(selectedId, raceKey);
-      if (cancelled) return;
-      setV63Stages(stages);
-      if (stages.final || !race.exhibition_ready) return;
-      await generateV63PredictionForRace(selectedId, "FINAL", false).catch(() => null);
-      if (cancelled) return;
-      setV63Stages(await getV63Stages(selectedId, raceKey));
-    })().catch((e) => console.warn("[Venue] V6.3 load failed:", e?.message || e));
-    return () => { cancelled = true; };
-  }, [predictionVersion, selectedId, race?.race_key, race?.exhibition_ready]);
-
-  // V6.4タブを開いた時だけV6.4予想を読み込む。未生成なら背景で生成する。
-  useEffect(() => {
-    if (predictionVersion !== "v64" || !selectedId || !race) return undefined;
-    let cancelled = false;
-    const raceKey = race.race_key;
-    (async () => {
-      const stages = await getV64Stages(selectedId, raceKey);
-      if (cancelled) return;
-      setV64Stages(stages);
-      if (stages.final || !race.exhibition_ready) return;
-      await generateV64PredictionForRace(selectedId, "FINAL", false).catch(() => null);
-      if (cancelled) return;
-      setV64Stages(await getV64Stages(selectedId, raceKey));
-    })().catch((e) => console.warn("[Venue] V6.4 load failed:", e?.message || e));
-    return () => { cancelled = true; };
-  }, [predictionVersion, selectedId, race?.race_key, race?.exhibition_ready]);
-
-  // V6.5(女子戦)タブを開いた時だけV6.5予想を読み込む。未生成なら背景で生成する。
-  useEffect(() => {
-    if (predictionVersion !== "v65" || !selectedId || !race) return undefined;
-    let cancelled = false;
-    const raceKey = race.race_key;
-    (async () => {
-      const stages = await getV65Stages(selectedId, raceKey);
-      if (cancelled) return;
-      setV65Stages(stages);
-      if (stages.final || !race.exhibition_ready) return;
-      await generateV65PredictionForRace(selectedId, "FINAL", false).catch(() => null);
-      if (cancelled) return;
-      setV65Stages(await getV65Stages(selectedId, raceKey));
-    })().catch((e) => console.warn("[Venue] V6.5 load failed:", e?.message || e));
-    return () => { cancelled = true; };
-  }, [predictionVersion, selectedId, race?.race_key, race?.exhibition_ready]);
-
-  // 締切直前にバックエンドで生成されたFINAL予想を、ページを開いたままでも反映する。
-  // loadDetailのように表示を一度クリアせず、予想部分だけを静かに更新する。
+  // 締切直前にバックエンドで保存された予想・結果を、ページを開いたままでも反映する。
+  // loadDetailのように表示を一度クリアせず、保存値だけを静かに読み直す。
   const refreshPredictions = async ({ force = false } = {}) => {
     if (!selectedId) return;
     if (!force && typeof document !== "undefined" && document.hidden) return;
@@ -335,7 +232,6 @@ export default function Venue() {
       if (!saved) return;
       void refreshRaceResult(saved.race, saved.scope);
       void completeRaceData(saved.race, saved.entries, { scope: saved.scope });
-      // この画面の予想はUnifiedRaceViewの保存予想。表示に使わないV6生成は起動しない。
     } finally {
       if (savedRefreshInFlight.current === token) savedRefreshInFlight.current = null;
     }
@@ -360,104 +256,8 @@ export default function Venue() {
     else await loadList({ force: true });
   };
 
-  const run = async (stage) => {
-    if (!race) return;
-    setBusy(true);
-    try {
-      // V6.2タブ表示中はV6.2を再実行する。それ以外は合成(V6.1)を再実行する
-      // (V5も合成予想の評価から算出するためV6.1を再実行する)。
-      if (predictionVersion === "v62") {
-        await generateV62PredictionForRace(selectedId, stage, true);
-      } else if (predictionVersion === "v63") {
-        await generateV63PredictionForRace(selectedId, stage, true);
-      } else if (predictionVersion === "v64") {
-        await generateV64PredictionForRace(selectedId, stage, true);
-      } else if (predictionVersion === "v65") {
-        await generateV65PredictionForRace(selectedId, stage, true);
-      } else {
-        await generateV61PredictionForRace(selectedId, stage, true);
-      }
-      await loadDetail();
-      if (predictionVersion === "v62") {
-        setV62Stages(await getV62Stages(selectedId, race?.race_key));
-      } else if (predictionVersion === "v63") {
-        setV63Stages(await getV63Stages(selectedId, race?.race_key));
-      } else if (predictionVersion === "v64") {
-        setV64Stages(await getV64Stages(selectedId, race?.race_key));
-      } else if (predictionVersion === "v65") {
-        setV65Stages(await getV65Stages(selectedId, race?.race_key));
-      }
-      await loadList();
-      // 再実行した段階(事前/直前)のタブを表示したままにする
-      setStageTab(stage);
-    } catch (e) {
-      // 保存後の応答だけがレート制限になる場合があるため、DBを再確認して表示を回復する。
-      let recovered = false;
-      try {
-        if (predictionVersion === "v62") {
-          const refreshed = await getV62Stages(selectedId, race?.race_key);
-          setV62Stages(refreshed);
-          recovered = !!refreshed[stage === "FINAL" ? "final" : "pre"];
-        } else if (predictionVersion === "v63") {
-          const refreshed = await getV63Stages(selectedId, race?.race_key);
-          setV63Stages(refreshed);
-          recovered = !!refreshed[stage === "FINAL" ? "final" : "pre"];
-        } else if (predictionVersion === "v64") {
-          const refreshed = await getV64Stages(selectedId, race?.race_key);
-          setV64Stages(refreshed);
-          recovered = !!refreshed[stage === "FINAL" ? "final" : "pre"];
-        } else if (predictionVersion === "v65") {
-          const refreshed = await getV65Stages(selectedId, race?.race_key);
-          setV65Stages(refreshed);
-          recovered = !!refreshed[stage === "FINAL" ? "final" : "pre"];
-        } else {
-          const refreshed = await getV61Stages(selectedId, race?.race_key);
-          setV61Stages(refreshed);
-          recovered = !!refreshed[stage === "FINAL" ? "final" : "pre"];
-        }
-        if (recovered) setStageTab(stage);
-      } catch {
-        recovered = false;
-      }
-      if (!recovered) alert("予想生成に失敗: " + (e?.message || e));
-    }
-    setBusy(false);
-  };
-
   if (loading && !raceList.length) return <div className="py-24 text-center text-slate-500">{selectedDate} のレースを読み込み中…</div>;
   if (!raceList.length) return <div className="space-y-4"><Link to="/" className="text-blue-400 text-sm">← レース場一覧へ</Link><div className="space-y-4 py-16 text-center text-sm text-slate-500"><p>{listNotice || `${selectedDate} のレース情報をまだ取得できていません`}</p><button type="button" onClick={()=>void loadList()} className="rounded-lg border border-slate-300 bg-white px-4 py-2 font-semibold text-slate-700">再読込</button></div></div>;
-
-  // 合成(V6.1)をメイン予想にし、事前予想(PRE)/直前予想(FINAL)をタブで切り替える。
-  // V5は同じ合成予想の評価を参照する展開シナリオ。
-  // 既定は事前予想。直前予想はタブを押した時だけ表示する。
-  const effectiveStageTab = stageTab === "FINAL" ? "FINAL" : "PRE";
-  // 表示ソースは選択中のエンジン(V6.2タブ選択時はV6.2予想)
-  const displayStages = predictionVersion === "v62" ? v62Stages
-    : predictionVersion === "v63" ? v63Stages
-    : predictionVersion === "v64" ? v64Stages
-    : predictionVersion === "v65" ? v65Stages
-    : v61Stages;
-  const displayedCurrent = displayStages[effectiveStageTab === "FINAL" ? "final" : "pre"];
-  const activePred = displayedCurrent?.pred;
-  const activeBoats = [...(displayedCurrent?.boats || [])].sort((a, b) => a.boat_number - b.boat_number);
-  const allTri = displayedCurrent?.trifectas || [];
-  const stage = displayedCurrent?.stage;
-  // 直前予想で実オッズが未取得の場合は、その旨を画面上に明示する
-  const waitingFinalOdds = stage === "FINAL" && !allTri.some((t) => t.actual_odds != null);
-  const pendingOdds = waitingFinalOdds;
-
-  const probRank = [...allTri].sort((a, b) => a.rank - b.rank).slice(0, 10);
-  const evRank = [...allTri].sort((a, b) => b.expected_value - a.expected_value).slice(0, 10);
-  // 事前予想 → 直前予想 の評価変化(合成V6.1の2段予想を比較)
-  const compareSourcePre = displayStages.pre?.boats || null;
-  const compareData = stage === "FINAL" && compareSourcePre?.length && activeBoats.length
-    ? [1, 2, 3, 4, 5, 6].map((n) => {
-        const pb = compareSourcePre.find((b) => b.boat_number === n);
-        const fb = activeBoats.find((b) => b.boat_number === n);
-        if (!pb || !fb) return null;
-        return { n, pre: pb.total_power, final: fb.total_power, delta: fb.total_power - pb.total_power };
-      }).filter(Boolean)
-    : [];
 
   return (
     <div className="text-slate-900 space-y-3">
@@ -496,24 +296,16 @@ export default function Venue() {
         ))}
       </div>
 
-      {visibleRace && <RaceFlowSimulation key={'flow-'+race.id} race={race} entries={entries}
-        snapshots={v8ForecastSnapshots?.race_id === race.id ? v8ForecastSnapshots : null}>
-        <EntryTable
-          race={race} entries={entries}
-          activePred={null} activeBoats={[]} allTri={[]}
-          probRank={[]} evRank={[]}
-          rankMode={rankMode} setRankMode={setRankMode}
-          predictionVersion="v7"
-          v8Forecasts={v8ForecastSnapshots?.race_id === race.id ? v8ForecastSnapshots : null}
+      {visibleRace && (
+        <RaceScreen
+          key={race.id}
+          race={race}
+          entries={entries}
+          raceResult={raceResult}
+          nextOpenRace={nextOpenRace || null}
+          onSelectNextRace={() => nextOpenRace && setSelectedId(nextOpenRace.id)}
         />
-      </RaceFlowSimulation>}
-
-      {visibleRace && <RaceResultCard race={race} entries={entries} raceResult={raceResult} />}
-
-      {/* 表示は一つ。展示前は展開、展示後はV7 FINAL。 */}
-      {visibleRace && <UnifiedRaceView key={race.id} race={race} entries={entries} nextOpenRace={nextOpenRace} onSelectNextRace={() => nextOpenRace && setSelectedId(nextOpenRace.id)} onForecastSnapshots={setV8ForecastSnapshots} />}
-
-
+      )}
     </div>
   );
 }

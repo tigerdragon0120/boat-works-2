@@ -4,6 +4,7 @@ import { dedupeVerifications } from "@/lib/verificationUtils";
 import { runPrediction, judgeTrifecta } from "@/lib/predictionEngine";
 import { isPredictionReadOnly, setPredictionReadOnly } from "@/lib/predictionReadOnly";
 import { listTodayRaces, todayStr, withRetry } from "@/lib/raceListRead";
+import { getRaceEntries } from "@/lib/raceScreenRead";
 
 const VERSION = "v3";
 
@@ -40,37 +41,9 @@ export async function getSettings() {
 // 同日一覧の読み取り(完了結果・進行中リクエストの共有)は raceListRead.js が担当する。
 // 予想エンジンに依存しないため、トップ画面はこちらだけを読み込む。
 
-function entryCompleteness(e) {
-  return (e?.registration_number || e?.register_number ? 20 : 0) +
-    (e?.player_name || e?.racer_name ? 10 : 0) +
-    (e?.exhibition_time != null ? 8 : 0) +
-    (e?.national_win_rate != null ? 4 : 0) +
-    (e?.section_points != null || e?.section_finishes ? 2 : 0);
-}
-
-function dedupeEntries(entries) {
-  const byBoat = new Map();
-  for (const entry of entries || []) {
-    const boat = Number(entry.boat_number);
-    if (!Number.isFinite(boat) || boat < 1 || boat > 6) continue;
-    const current = byBoat.get(boat);
-    if (!current || entryCompleteness(entry) > entryCompleteness(current) ||
-        (entryCompleteness(entry) === entryCompleteness(current) &&
-         String(entry.updated_date || "") > String(current.updated_date || ""))) {
-      byBoat.set(boat, entry);
-    }
-  }
-  return [...byBoat.values()].sort((a, b) => Number(a.boat_number) - Number(b.boat_number));
-}
-
-// レース詳細。race_idに紐づく行が欠けている場合は共通race_keyから6艇を復元する。
-export async function getRaceEntries(raceId, raceKey = null) {
-  const byId = await withRetry(() => base44.entities.RaceEntry.filter({ race_id: raceId }, "boat_number", 50));
-  const uniqueById = dedupeEntries(byId);
-  if (uniqueById.length >= 6 || !raceKey) return uniqueById;
-  const byKey = await withRetry(() => base44.entities.RaceEntry.filter({ race_key: raceKey }, "-updated_date", 100));
-  return dedupeEntries([...(byId || []), ...(byKey || [])]);
-}
+// 出走表の正規化・重複除去はレース画面用の軽量モジュール(raceScreenRead.js)が持つ。
+// 既存の import 元(predictionService)はそのまま使えるよう再エクスポートする。
+export { getRaceEntries };
 
 // 既存予想取得(race_id+stage+versionで1件)
 export async function getPrediction(raceId, stage) {

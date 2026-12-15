@@ -49,6 +49,12 @@ function harness(t,{initialEntries=entries(),sectionPresent=false,resultRead=asy
         effects.push(()=>{previous?.cleanup?.();slots[index]={deps,cleanup:effect()};});
     },
     listTodayRaces:async options=>{events.push({kind:'list',options});return clone(db.races);},
+    // 場×日付の一覧は軽量モジュール(raceScreenRead)が持つ。当日は共有キャッシュ経由の
+    // 読み取りと同じ結果を返す。
+    readVenueRaceList:async({raceDate,force}={})=>{
+      events.push({kind:'list',options:{includeFinished:true,raceDate,force}});
+      return clone(db.races);
+    },
     base44:{entities:{Race:{filter:async()=>clone(db.races)}}},
     getRaceEntries:async(id,key)=>{
       events.push({kind:'entries',id,key});
