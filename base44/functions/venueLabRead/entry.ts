@@ -9,6 +9,8 @@ const CODES = VENUE_LIST.map(venue => venue.code);
 const MEET_FIELDS = ['race_date', 'registration_number', 'racer_name', 'races_observed', 'races_scored',
   'condition_score', 'confidence', 'status', 'as_of', 'revision'];
 const RACE_FIELDS = ['race_key', 'race_date', 'race_number', 'venue_code', 'deadline', 'status'];
+const FACT_FIELDS = ['venue_code', 'category', 'label', 'value', 'note', 'value_type', 'data', 'metric',
+  'period_from', 'period_to', 'sample_size', 'source_name', 'source_url', 'confirmed_at', 'revision'];
 const HEADERS = {'Cache-Control': 'public, max-age=60'};
 
 export default async function (req: Request): Promise<Response> {
@@ -62,7 +64,7 @@ export default async function (req: Request): Promise<Response> {
       if (!CODES.includes(code)) return Response.json({ok: false, error: 'INVALID_VENUE'}, {status: 400});
       const [stats, facts, meets, schedule] = await Promise.all([
         readV8Rows(base44.entities.VenueLabStat, {venue_code: code}, {budget, maxPages: 1}),
-        readV8Rows(base44.entities.VenueLabFact, {venue_code: code}, {budget, maxPages: 1}).catch(() => []),
+        readV8Rows(base44.entities.VenueLabFact, {venue_code: code}, {budget, maxPages: 1, fields: FACT_FIELDS}).catch(() => []),
         readV8Rows(sr.V9MeetCondition, {venue_code: code, race_date: {$gte: jstDate(-3)}},
           {budget, maxPages: 2, sort: '-race_date', fields: MEET_FIELDS}).catch(() => []),
         readV8Rows(base44.entities.Race, {venue_code: code, race_date: {$in: [today, jstDate(1)]}},
@@ -74,7 +76,10 @@ export default async function (req: Request): Promise<Response> {
         .filter(row => typeof row.source_url === 'string' && row.source_url.startsWith('http')
           && typeof row.confirmed_at === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(row.confirmed_at))
         .map(row => publicRow({category: row.category, label: row.label, value: row.value, note: row.note || null,
-          source_name: row.source_name || null, source_url: row.source_url, confirmed_at: row.confirmed_at}));
+          source_name: row.source_name || null, source_url: row.source_url, confirmed_at: row.confirmed_at,
+          value_type: row.value_type || 'TEXT', data: row.data || null, metric: row.metric || null,
+          period_from: row.period_from || null, period_to: row.period_to || null,
+          sample_size: Number.isFinite(row.sample_size) ? row.sample_size : null}));
       const latestMeet = meets.map(row => row.race_date).filter(Boolean).sort().at(-1) || null;
       const racers = meets.filter(row => row.race_date === latestMeet && Number(row.races_observed) > 0)
         .sort((a, b) => Number(b.races_observed) - Number(a.races_observed))
