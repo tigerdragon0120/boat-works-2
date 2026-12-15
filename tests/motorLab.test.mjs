@@ -65,9 +65,45 @@ test('登録番号が結果と食い違う艇は結合しない', () => {
   const entries = [entry(1)];
   const ok = buildSlots({ races, entries, results: [result([boatRow(1, { registration_number: '4001' })])] });
   assert.equal(ok.slots.length, 1);
+  assert.equal(ok.slots[0].verification, 'REGISTRATION_ONLY');
   const bad = buildSlots({ races, entries, results: [result([boatRow(1, { registration_number: '9999' })])] });
   assert.equal(bad.slots.length, 0);
   assert.equal(bad.issues.some((i) => i.reason === 'REGISTRATION_MISMATCH'), true);
+});
+
+test('結果に登録番号が無い艇は「艇番のみ」の照合として明示する', () => {
+  const races = [race()];
+  const entries = [entry(1)];
+  const { slots } = buildSlots({ races, entries, results: [result([boatRow(1)])] });
+  assert.equal(slots.length, 1);
+  // 艇番だけで結合した行を登録番号照合済みとは書かない
+  assert.equal(slots[0].verification, 'BOAT_ONLY');
+  assert.equal(slots[0].verification_missing.includes('RESULT_REGISTRATION'), true);
+  assert.equal(slots[0].registration_number, '4001'); // 出走表の値は保持する
+  const agg = aggregateMotors({ slots });
+  assert.equal(agg.motors[0].stats.verification.boat_only, 1);
+  assert.equal(agg.motors[0].stats.verification.level, 'BOAT_ONLY');
+});
+
+test('氏名が食い違う艇は結合しない', () => {
+  const races = [race()];
+  const entries = [entry(1)];
+  const { slots, issues } = buildSlots({
+    races, entries, results: [result([boatRow(1, { racer_name: '別の選手', registration_number: '4001' })])],
+  });
+  assert.equal(slots.length, 0);
+  assert.equal(issues.some((i) => i.reason === 'NAME_MISMATCH'), true);
+});
+
+test('同一レース・艇番の重複は曖昧として除外する', () => {
+  const races = [race()];
+  const entries = [entry(1)];
+  const duplicatedResult = buildSlots({ races, entries, results: [result([boatRow(1), boatRow(1, { finish_order: 2 })])] });
+  assert.equal(duplicatedResult.slots.length, 1);
+  assert.equal(duplicatedResult.issues.some((i) => i.reason === 'DUPLICATE_AMBIGUOUS'), true);
+  const duplicatedEntry = buildSlots({ races, entries: [entry(1), entry(1, { motor_number: 33 })], results: [result([boatRow(1)])] });
+  assert.equal(duplicatedEntry.slots.length, 0);
+  assert.equal(duplicatedEntry.issues.some((i) => i.reason === 'DUPLICATE_AMBIGUOUS'), true);
 });
 
 test('結果の無い艇・モーター番号なし・未確定レースを区別する', () => {
@@ -94,6 +130,23 @@ test('非完走は着順の分母から外し、タイムも欠損扱いにす�
   assert.equal(slots[1].no_finish, false);
 });
 
+test('非完走の艇はタイムが残っていても平均から外す', () => {
+  const races = [race()];
+  const entries = [entry(1, { motor_number: 20 }), entry(2, { motor_number: 21 })];
+  const results = [result([
+    boatRow(1, { result_status: 'DISQUALIFIED', race_time: '1\'40"0' }),
+    boatRow(2, { race_time: '1\'50"0' }),
+  ])];
+  const { slots } = buildSlots({ races, entries, results });
+  const agg = aggregateMotors({ slots });
+  const dq = agg.motors.find((m) => m.motor_number === 20);
+  const normal = agg.motors.find((m) => m.motor_number === 21);
+  assert.equal(dq.stats.avg_race_time, null);
+  assert.equal(dq.stats.race_time_n, 0);
+  assert.equal(dq.stats.time_excluded, 1);
+  assert.equal(normal.stats.avg_race_time, 110);
+});
+
 test('短縮周回の疑いを検出してタイム集計から外す', () => {
   const races = [race(), race({ id: 'r2', race_key: '2026-12-15_06_02', race_number: 2 })];
   const entries = [entry(1, { race_id: 'r1' }), entry(1, { race_id: 'r2' })];
@@ -111,7 +164,7 @@ test('短縮周回の疑いを検出してタイム集計から外す', () => {
   assert.equal(motor.stats.time_excluded, 1);
 });
 
-test('同一開催内の実測をまとめ、コース補正後の残差を出す', () => {
+test('同一開催内の実測をまとめる（母数2件では残差を出さない）', () => {
   const races = [
     race({ id: 'r1', race_key: '2026-12-15_06_01', race_number: 1 }),
     race({ id: 'r2', race_key: '2026-12-15_06_02', race_number: 2 }),
@@ -130,12 +183,36 @@ test('同一開催内の実測をまとめ、コース補正後の残差を出�
   const motor21 = agg.motors.find((m) => m.motor_number === 21);
   assert.equal(motor20.stats.runs, 2);
   assert.equal(motor20.stats.avg_finish, 1);
-  assert.equal(motor20.stats.residual, 0); // 1コースの期待値も1着
+  // MIN_REFERENCE=3 の仕様どおり、コース母数2件では期待値を作らない=残差は未算出(null)
+  assert.equal(motor20.stats.residual, null);
+  assert.equal(motor20.stats.residual_n, 0);
   assert.equal(motor21.stats.avg_finish, 2);
   assert.equal(motor20.identity_level, 'PROVISIONAL_MEET');
   assert.equal(motor20.parts.status, 'NOT_AVAILABLE');
   assert.equal(motor20.evidence.length, 2);
   assert.equal(motor20.official.m2, 35.5);
+});
+
+test('コース母数が3件そろえば残差を出す', () => {
+  const build = (count) => {
+    const races = [];
+    const entries = [];
+    const results = [];
+    for (let index = 1; index <= count; index += 1) {
+      const id = `r${index}`;
+      races.push(race({ id, race_key: `2026-12-15_06_0${index}`, race_number: index }));
+      for (const boat of [1, 2, 3]) entries.push(entry(boat, { race_id: id, motor_number: 20 + boat }));
+      results.push(result([1, 2, 3].map((boat) => boatRow(boat, { finish_order: boat })), { race_id: id }));
+    }
+    return aggregateMotors(buildSlots({ races, entries, results }).slots);
+  };
+  const two = build(2);
+  assert.equal(two.motors.find((m) => m.motor_number === 21).stats.residual, null);
+  const three = build(3);
+  const motor21 = three.motors.find((m) => m.motor_number === 21);
+  // 1コースの期待着順は(1+1+1)/3=1、実測も1着なので残差0
+  assert.equal(motor21.stats.residual_n, 3);
+  assert.equal(motor21.stats.residual, 0);
 });
 
 test('気象が揃う比較だけ補正前後を出し、欠損は件数で残す', () => {
@@ -154,6 +231,37 @@ test('気象が揃う比較だけ補正前後を出し、欠損は件数で残�
   assert.equal(motor.conditions.measured_runs, 1);
   assert.equal(motor.conditions.missing_runs, 1);
   assert.equal(motor.conditions.raw_avg_finish, 1);
+});
+
+test('気象補正は未実施であることを保持する', () => {
+  const races = [race()];
+  const entries = [entry(1)];
+  const results = [result([boatRow(1)], { conditions: { wind_speed: 2, wave_height: 1 } })];
+  const motor = aggregateMotors(buildSlots({ races, entries, results }).slots).motors[0];
+  assert.equal(motor.conditions.weather_correction, 'NOT_APPLIED');
+  assert.equal(motor.conditions.lap_count, 'UNCONFIRMED');
+  assert.equal(motor.conditions.stabilizer, 'UNCONFIRMED');
+  assert.equal('course_corrected_residual' in motor.conditions, true);
+  assert.equal('adjusted_residual' in motor.conditions, false);
+});
+
+test('欠損の空文字・nullは0にせず未取得として扱う', () => {
+  const races = [race()];
+  const entries = [entry(1, { exhibition_time: '' }), entry(2, { exhibition_time: 0 })];
+  const results = [result([
+    boatRow(1, { st: '' }),
+    boatRow(2, { st: 0 }),
+  ], { conditions: { wind_speed: '', wave_height: null } })];
+  const { slots } = buildSlots({ races, entries, results });
+  const missing = slots.find((slot) => slot.boat_number === 1);
+  const measuredZero = slots.find((slot) => slot.boat_number === 2);
+  assert.equal(missing.st, null);
+  assert.equal(missing.exhibition_time, null);
+  assert.equal(missing.wind_speed, null);
+  assert.equal(missing.wave_height, null);
+  // 実測の0は0のまま残す
+  assert.equal(measuredZero.st, 0);
+  assert.equal(measuredZero.exhibition_time, 0);
 });
 
 test('水温0は実測ではなく未取得として扱う', () => {

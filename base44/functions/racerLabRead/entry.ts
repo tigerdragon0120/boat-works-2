@@ -119,6 +119,8 @@ export default async function (req: Request): Promise<Response> {
         period_from: build?.first_date || null,
         period_to: build?.last_date || null,
         dates_processed: days.length,
+        // 再計測時点の日数と、日別参照表から数えた実測の日数を区別して返す。
+        dates_processed_audit: audit?.dates_processed ?? null,
         unique_measured_rows: measuredUnique || (Number(build?.measured_unique_rows) || 0),
         corrected_days: days.filter((row: any) => Number(row.revision_count) > 0).length,
         backfill_cursor: build?.backfill_cursor || null,
@@ -129,6 +131,12 @@ export default async function (req: Request): Promise<Response> {
         dates_unprocessed: audit?.dates_unprocessed ?? null,
         rows_unprocessed: audit?.rows_unprocessed ?? null,
         progress_rate: audit?.progress_rate ?? null,
+        progress_rate_audit: audit?.progress_rate ?? null,
+        // 分母の違う2種類を分けて返す(日数=データのある日、行数=履歴の総件数)。
+        progress_rate_date: audit?.dates_with_data
+          ? Math.round((days.length / Number(audit.dates_with_data)) * 1000) / 10 : null,
+        progress_rate_rows: audit?.history_total_rows
+          ? Math.round((1 - (Number(audit.rows_unprocessed) || 0) / Number(audit.history_total_rows)) * 1000) / 10 : null,
         audited_at: audit?.audited_at || null,
         date_distribution_measured: audit?.date_distribution_measured ?? false,
         last_run: build?.last_summary ? {

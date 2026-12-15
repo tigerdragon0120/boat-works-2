@@ -1,9 +1,11 @@
 import { useEffect, useState } from "react";
 import { base44 } from "@/api/base44Client";
 
-export const num = (value, digits = 2) => (Number.isFinite(Number(value)) ? Number(value).toFixed(digits) : "—");
-export const pct = (value) => (Number.isFinite(Number(value)) ? `${Number(value)}%` : "—");
-export const count = (value) => (Number.isFinite(Number(value)) ? Number(value).toLocaleString("ja-JP") : "—");
+// 欠損(null/空文字)を0として表示しない。実測の0と未取得を区別する。
+const blank = (value) => value == null || (typeof value === "string" && value.trim() === "");
+export const num = (value, digits = 2) => (blank(value) || !Number.isFinite(Number(value)) ? "—" : Number(value).toFixed(digits));
+export const pct = (value) => (blank(value) || !Number.isFinite(Number(value)) ? "—" : `${Number(value)}%`);
+export const count = (value) => (blank(value) || !Number.isFinite(Number(value)) ? "—" : Number(value).toLocaleString("ja-JP"));
 export const dateText = (value) => (value ? String(value).slice(0, 10).replace(/-/g, "/") : "—");
 export const timeText = (value) => {
   if (!value) return "—";
@@ -20,7 +22,15 @@ export const raceTimeText = (seconds) => {
   const rest = value - minutes * 60;
   return `${minutes}'${rest.toFixed(1).padStart(4, "0")}"`;
 };
-export const diffText = (value) => (Number.isFinite(Number(value)) ? `${Number(value) > 0 ? "+" : ""}${Number(value).toFixed(2)}` : "—");
+export const diffText = (value) => (blank(value) || !Number.isFinite(Number(value)) ? "—" : `${Number(value) > 0 ? "+" : ""}${Number(value).toFixed(2)}`);
+
+export const verificationLabel = {
+  REGISTRATION_AND_NAME: "登録番号＋氏名",
+  REGISTRATION_ONLY: "登録番号のみ",
+  NAME_ONLY: "氏名のみ",
+  BOAT_ONLY: "艇番のみ",
+  MIXED: "混在",
+};
 
 export const identityLabel = {
   VERIFIED: "開催確認済み",
@@ -35,6 +45,8 @@ export const issueLabel = {
   ENTRY_MISSING: "出走表なし",
   MOTOR_MISSING: "モーター番号なし",
   REGISTRATION_MISMATCH: "登録番号の不一致",
+  NAME_MISMATCH: "氏名の不一致",
+  DUPLICATE_AMBIGUOUS: "重複していて特定できない",
 };
 
 export async function fetchMotorLab(payload) {

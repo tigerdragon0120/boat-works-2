@@ -67,9 +67,9 @@ async function processMeet({sr, meet, budget, force}: any) {
   // 訂正でその開催から居なくなったモーター行だけを片付ける(履歴は削除しない)。
   const keep = new Set(agg.motors.map((motor: any) => Number(motor.motor_number)));
   const removeIds = existing.filter((row: any) => !keep.has(Number(row.motor_number))).map((row: any) => row.id);
-  if (removeIds.length && agg.motors.length && meetSlots.length) {
-    await sr.MotorLabStat.deleteMany({id: {$in: removeIds}});
-  }
+  // 実測が空のときは消さない(読取失敗で開催の行を全消しにしない)。
+  const removable = removeIds.length && agg.motors.length && meetSlots.length ? removeIds : [];
+  if (removable.length) await sr.MotorLabStat.deleteMany({id: {$in: removable}});
 
   const meetRow: any = meetSummaryRow({
     venueCode: meet.venue_code, venueName: meet.venue_name, meetKey: meet.meet_key, meetStart: meet.meet_start,
@@ -91,7 +91,7 @@ async function processMeet({sr, meet, budget, force}: any) {
   return {
     meet_key: meet.meet_key, venue_code: meet.venue_code, series_name: meet.series_name,
     status: meetRow.status, races: meetRow.race_count, slots: meetSlots.length, motors: agg.motors.length,
-    updated: updates.length, created: creates.length, removed: removeIds.length,
+    updated: updates.length, created: creates.length, removed: removable.length,
     no_finish: meetRow.no_finish, issues: meetIssues.length,
     short_lap: (agg.meet.short_lap_suspects || []).length,
     motor_sample: agg.motors.slice(0, 2).map((motor: any) => ({
@@ -127,6 +127,8 @@ export default async function (req: Request): Promise<Response> {
 
     let dates: string[] = [];
     let cursorNext: string | null = null;
+    // 保存済みの開催を対象に作り直す再計算用(誤った集計の置き換え。履歴は変更しない)。
+    const meetMap = new Map<string, any>();
     if (action === 'incremental') {
       const maxDays = clamp(1, 3, Number(body?.max_days) || 2);
       const from: string = body?.from_date || (ctrl?.last_date ? shift(ctrl.last_date, 1) : shift(today, -maxDays + 1));
@@ -145,6 +147,21 @@ export default async function (req: Request): Promise<Response> {
         while (dates.length < maxDates && cursor >= floor) { dates.push(cursor); cursor = shift(cursor, -1); }
         cursorNext = cursor >= floor ? cursor : null;
       }
+    } else if (action === 'recompute') {
+      // 既存の開催行を対象に、その開催だけを作り直す(日付に依存しない)。
+      const rows = await readV8Rows(sr.MotorLabMeet, {}, {
+        budget: Math.min(budget, Date.now() + 12000), maxPages: 4,
+        fields: ['meet_key', 'venue_code', 'venue_name', 'meet_start', 'meet_identity', 'series_name'],
+      }).catch(() => null);
+      if (rows == null) return Response.json({ok: false, error: 'READ_INCOMPLETE'}, {status: 503});
+      for (const row of rows) {
+        if (!row?.meet_key) continue;
+        meetMap.set(row.meet_key, {
+          meet_key: row.meet_key, venue_code: row.venue_code, venue_name: row.venue_name,
+          meet_start: row.meet_start, meet_identity: row.meet_identity, series_name: row.series_name,
+          series_end_date: null,
+        });
+      }
     } else if (action === 'rebuild') {
       const explicit = sanitizeDates(body?.dates);
       dates = explicit.length ? explicit : [today];
@@ -159,7 +176,6 @@ export default async function (req: Request): Promise<Response> {
     };
 
     // 対象日のレースから開催を特定する(開催キーは場+開始日+シリーズ名で検証済み)。
-    const meetMap = new Map<string, any>();
     const datesWithRaces: string[] = [];
     for (const date of dates) {
       if (Date.now() > budget - 20000) { summary.ok = false; summary.stopped = 'TIME_BUDGET'; break; }
@@ -194,7 +210,7 @@ export default async function (req: Request): Promise<Response> {
     for (const meet of meets) {
       if (Date.now() > budget - 9000) { summary.ok = false; summary.stopped = 'TIME_BUDGET'; break; }
       try {
-        const result: any = await processMeet({sr, meet, budget, force: action === 'rebuild'});
+        const result: any = await processMeet({sr, meet, budget, force: action === 'rebuild' || action === 'recompute'});
         summary.per_meet.push(result);
         if (result.status !== 'NO_RACES') {
           summary.meets += 1;

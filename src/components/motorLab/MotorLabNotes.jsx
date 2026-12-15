@@ -15,6 +15,9 @@ export default function MotorLabNotes({ meet, motor }) {
           <li>・着順には選手の能力・進入コース・枠順が混ざります。<strong>選手の効果とモーターの効果は分離できません</strong>。</li>
           <li>・部品交換の公式データは未取得です（推測で補いません）。</li>
           <li>・周回数は公式データに無いため未確認です。同一開催の中央値より15%以上速いレースは短縮周回の疑いとしてタイム集計から除外し、除外件数を表示します。</li>
+          <li>・気象による補正は行っていません。「コース・級別補正後の残差」は気象が揃う行に限った着順の差で、気象補正の結果ではありません。</li>
+          <li>・安定板・周回減の公式値は未取得のため、周回数を揃えた比較はできていません。</li>
+          <li>・照合は同一レース・同一艇番に加え、確認できる登録番号と氏名を突き合わせています。結果に登録番号が無い艇は「艇番のみ」と表示し、登録番号で照合済みとは扱いません。</li>
           <li>・母数3件未満は参考値です。欠損は「—」で示し、推定値では埋めません。</li>
           {motor ? (
             <li>・V9の<strong>motor_trend</strong>は「選手と環境補正をかけた着順の傾向」であり、モーター単体の性能ではありません。ここでは表示しません。</li>
@@ -33,6 +36,13 @@ export default function MotorLabNotes({ meet, motor }) {
             <span>レース: {count(meet.race_count)}R</span>
             <span>未確定: {count(meet.pending_races)}R</span>
             <span>気象未取得: {count(meet.wind_missing)}艇</span>
+            {motor?.stats?.verification ? (
+              <span>
+                照合: 登録番号＋氏名 {count(motor.stats.verification.registration_and_name)}艇 /
+                登録番号のみ {count(motor.stats.verification.registration_only)}艇 /
+                艇番のみ {count(motor.stats.verification.boat_only)}艇
+              </span>
+            ) : null}
           </div>
           {issues.length ? (
             <div className="mt-2 rounded-xl bg-slate-50 px-2.5 py-2">

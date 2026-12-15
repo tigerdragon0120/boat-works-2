@@ -14,10 +14,14 @@ export const MIN_SAMPLE = 6;
 export const MIN_REFERENCE = 3;
 export const PERIOD_UNCONFIRMED = 'UNCONFIRMED';
 
+// 欠損(null/undefined/空文字)を0にしない。実測の0(風速0m・ST0.00)と区別する。
 const num = (value) => {
+  if (value == null) return null;
+  if (typeof value === 'string' && value.trim() === '') return null;
   const parsed = Number(value);
   return Number.isFinite(parsed) ? parsed : null;
 };
+const normName = (value) => String(value ?? '').replace(/[\s\u3000]/g, '');
 const pad = (value) => String(value ?? '').padStart(2, '0');
 const round = (value, digits = 2) => (value == null || !Number.isFinite(value) ? null : Math.round(value * 10 ** digits) / 10 ** digits);
 const hash32 = (text) => {
@@ -59,7 +63,11 @@ export function parseRaceTime(value) {
 export function meetIdentity(race) {
   const venue = pad(race?.venue_code);
   const series = String(race?.series_name || '').trim();
-  const start = String(race?.series_start_date || '').trim();
+  // 開始日はYYYY-MM-DDだけを採用する。複合表記(例 24|2026-12-15)は末尾の日付を使い、
+  // 日付が取れない場合は日単位の識別に落とす(壊れた開催キーを作らない)。
+  const rawStart = String(race?.series_start_date || '').trim();
+  const startMatch = rawStart.match(/(\d{4}-\d{2}-\d{2})/);
+  const start = startMatch ? startMatch[1] : '';
   if (start && series) {
     return { meet_key: `${venue}|${start}|${hash32(series)}`, meet_start: start, identity: 'VERIFIED', series_name: series, venue_code: venue };
   }
@@ -80,8 +88,12 @@ export const motorKeyOf = (venueCode, periodKey, motorNumber) =>
 export function buildSlots({ races = [], entries = [], results = [] } = {}) {
   const resultByRace = new Map((results || []).map((row) => [String(row.race_id), row]));
   const entryByRaceBoat = new Map();
+  const entryDuplicates = new Set();
   for (const entry of entries || []) {
-    entryByRaceBoat.set(`${String(entry.race_id)}|${Number(entry.boat_number)}`, entry);
+    const key = `${String(entry.race_id)}|${Number(entry.boat_number)}`;
+    // 同一レース・同一艇番の出走表が複数あると、どちらが正か決められないので結合しない。
+    if (entryByRaceBoat.has(key)) entryDuplicates.add(key);
+    else entryByRaceBoat.set(key, entry);
   }
   const slots = [];
   const issues = [];
@@ -97,10 +109,48 @@ export function buildSlots({ races = [], entries = [], results = [] } = {}) {
       continue;
     }
     const identity = meetIdentity(race);
+    const seenBoats = new Set();
     for (const boat of boats) {
-      const entry = entryByRaceBoat.get(`${String(race.id)}|${Number(boat.boat_number)}`);
-      if (!entry) { issues.push({ race_key: race.race_key, boat: boat.boat_number, reason: 'ENTRY_MISSING' }); continue; }
+      const boatNumber = Number(boat.boat_number);
+      if (seenBoats.has(boatNumber)) {
+        // 同じ艇番の結果が複数あると着順を決められないため、この艇は結合しない。
+        issues.push({ race_key: race.race_key, boat: boatNumber, reason: 'DUPLICATE_AMBIGUOUS' });
+        continue;
+      }
+      seenBoats.add(boatNumber);
+      const lookupKey = `${String(race.id)}|${boatNumber}`;
+      if (entryDuplicates.has(lookupKey)) {
+        issues.push({ race_key: race.race_key, boat: boatNumber, reason: 'DUPLICATE_AMBIGUOUS' });
+        continue;
+      }
+      const entry = entryByRaceBoat.get(lookupKey);
+      if (!entry) { issues.push({ race_key: race.race_key, boat: boatNumber, reason: 'ENTRY_MISSING' }); continue; }
       const entryReg = String(entry.registration_number || entry.register_number || '').trim();
+      const resultReg = String(boat.registration_number || boat.register_number || '').trim();
+      const missing = [];
+      if (!entryReg) missing.push('ENTRY_REGISTRATION');
+      if (!resultReg) missing.push('RESULT_REGISTRATION');
+      // 明示された登録番号が食い違う艇は結合しない。
+      if (entryReg && resultReg && entryReg !== resultReg) {
+        issues.push({ race_key: race.race_key, boat: boatNumber, reason: 'REGISTRATION_MISMATCH', entry_registration: entryReg, result_registration: resultReg });
+        continue;
+      }
+      // 出走表の氏名は「氏名＋支部/出身」の複合表記、結果は氏名のみのため、前方一致で照合する。
+      const entryName = normName(entry.racer_name || entry.player_name);
+      const resultName = normName(boat.racer_name || boat.player_name);
+      const nameChecked = !!entryName && !!resultName;
+      const nameAgrees = nameChecked && (entryName.startsWith(resultName) || resultName.startsWith(entryName));
+      if (!entryName) missing.push('ENTRY_NAME');
+      if (!resultName) missing.push('RESULT_NAME');
+      // どちらも相手を含まない場合は別の選手として結合しない。
+      if (nameChecked && !nameAgrees) {
+        issues.push({ race_key: race.race_key, boat: boatNumber, reason: 'NAME_MISMATCH', entry_name: entryName, result_name: resultName });
+        continue;
+      }
+      // 照合できた水準。結果に登録番号が無い艇は「登録番号で照合済み」とは扱わない。
+      const verification = entryReg && resultReg
+        ? (nameAgrees ? 'REGISTRATION_AND_NAME' : 'REGISTRATION_ONLY')
+        : (nameAgrees ? 'NAME_ONLY' : 'BOAT_ONLY');
       const motor = num(entry.motor_number);
       if (motor == null || motor < 1 || motor > 99) {
         issues.push({ race_key: race.race_key, boat: boat.boat_number, reason: 'MOTOR_MISSING' });
@@ -126,8 +176,11 @@ export function buildSlots({ races = [], entries = [], results = [] } = {}) {
         boat_number: num(boat.boat_number),
         motor_number: motor,
         period_key: PERIOD_UNCONFIRMED,
-        registration_number: entryReg || null,
-        racer_name: entry.racer_name || entry.player_name || boat.racer_name || null,
+        registration_number: entryReg || resultReg || null,
+        result_registration_number: resultReg || null,
+        verification,
+        verification_missing: missing,
+        racer_name: entry.racer_name || entry.player_name || boat.racer_name || boat.player_name || null,
         player_class: entry.player_class || entry.grade_class || null,
         course: num(boat.course),
         finish: noFinish ? null : finish,
@@ -221,7 +274,8 @@ export function aggregateMotors({ slots = [], issues = [], meetMeta = {} } = {})
     const finishes = valid.map((row) => row.finish);
     const sts = sorted.map((row) => row.st).filter((value) => value != null);
     const exhibitions = sorted.map((row) => row.exhibition_time).filter((value) => value != null);
-    const times = sorted.filter((row) => row.time_status === 'OK' && !flagged.has(row.race_key))
+    // 非完走・未確定・異常タイムは、数値が残っていてもタイム平均から外す。
+    const times = sorted.filter((row) => !row.no_finish && row.time_status === 'OK' && !flagged.has(row.race_key))
       .map((row) => row.race_time).filter((value) => value != null);
     const residuals = residualOf(valid);
     // 気象が揃うレースだけの比較(補正前後)。揃わない行は件数として残す。
@@ -264,17 +318,32 @@ export function aggregateMotors({ slots = [], issues = [], meetMeta = {} } = {})
         exhibition_n: exhibitions.length,
         avg_race_time: round(avg(times), 1),
         race_time_n: times.length,
-        time_excluded: sorted.filter((row) => row.time_status !== 'OK' || flagged.has(row.race_key)).length,
+        time_excluded: sorted.filter((row) => row.no_finish || row.time_status !== 'OK' || flagged.has(row.race_key)).length,
         no_finish: sorted.filter((row) => row.no_finish).length,
         residual: round(avg(residuals)),
         residual_n: residuals.length,
+        // 照合の水準。登録番号が両側に無い艇は「艇番のみ」で数え、登録番号照合とは書かない。
+        verification: {
+          registration_and_name: sorted.filter((row) => row.verification === 'REGISTRATION_AND_NAME').length,
+          registration_only: sorted.filter((row) => row.verification === 'REGISTRATION_ONLY').length,
+          name_only: sorted.filter((row) => row.verification === 'NAME_ONLY').length,
+          boat_only: sorted.filter((row) => row.verification === 'BOAT_ONLY').length,
+          missing_registration: sorted.filter((row) => (row.verification_missing || []).some((item) => String(item).includes('REGISTRATION'))).length,
+          level: !sorted.length ? null
+            : sorted.every((row) => row.verification === 'REGISTRATION_AND_NAME' || row.verification === 'REGISTRATION_ONLY') ? 'REGISTRATION'
+              : sorted.every((row) => row.verification === 'BOAT_ONLY') ? 'BOAT_ONLY' : 'MIXED',
+        },
       },
       conditions: {
         measured_runs: measured.length,
         missing_runs: valid.length - measured.length,
         raw_avg_finish: round(avg(measured.map((row) => row.finish))),
-        adjusted_residual: round(avg(measuredResiduals)),
-        adjusted_n: measuredResiduals.length,
+        // 気象による補正は行っていない。気象が揃う行に限った「コース・級別補正」の残差。
+        course_corrected_residual: round(avg(measuredResiduals)),
+        course_corrected_n: measuredResiduals.length,
+        weather_correction: 'NOT_APPLIED',
+        lap_count: 'UNCONFIRMED',
+        stabilizer: 'UNCONFIRMED',
         wind_avg: measured.length ? round(avg(measured.map((row) => row.wind_speed)), 1) : null,
         wave_avg: measured.length ? round(avg(measured.map((row) => row.wave_height)), 1) : null,
       },
@@ -282,6 +351,8 @@ export function aggregateMotors({ slots = [], issues = [], meetMeta = {} } = {})
         race_date: row.race_date, race_number: row.race_number, race_key: row.race_key,
         boat_number: row.boat_number, registration_number: row.registration_number, racer_name: row.racer_name,
         player_class: row.player_class, course: row.course, finish: row.finish, st: row.st,
+        verification: row.verification, verification_missing: row.verification_missing,
+        result_registration_number: row.result_registration_number,
         exhibition_time: row.exhibition_time, race_time: row.race_time, time_status: row.time_status,
         time_flag: flagged.get(row.race_key) || null,
         wind_speed: row.wind_speed, wave_height: row.wave_height, water_temp: row.water_temp,
