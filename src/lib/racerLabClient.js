@@ -20,12 +20,43 @@ export const levelLabel = { OK: "実測", REFERENCE: "参考" };
 // 一覧・詳細・戻る操作での再取得を減らすため、5分だけ保持する(同時要求はまとめる)。
 const racerLabCache = createReadCache({ ttlMs: LAB_READ_TTL_MS, maxEntries: 24 });
 
+// 選手プロフィール応答の契約revision。API側(base44/shared/racerDisplayProfile.js)と同じ値。
+// 一致しない応答は旧配備・旧キャッシュの可能性があるため、現行プロフィールとして表示しない。
+export const RACER_PROFILE_CONTRACT = "RACER_PROFILE_V3";
+
+/** 登録番号は文字列に正規化して唯一の選手識別キーにする。 */
+export const normalizeRegistrationNumber = (value) => String(value ?? "")
+  .replace(/[\s\u3000]/g, "")
+  .replace(/[０-９]/g, (c) => String.fromCharCode(c.charCodeAt(0) - 0xfee0));
+
+const requestOf = (payload) => (payload?.mode === "racer"
+  ? { ...payload, registration_number: normalizeRegistrationNumber(payload.registration_number) }
+  : payload);
+
+// 契約revisionをキーへ含める。再読込は旧契約のキャッシュを返さず、必ず新しい応答を取る。
+const cacheKeyOf = (payload) => stableCacheKey(["racer", RACER_PROFILE_CONTRACT, requestOf(payload)]);
+
+const sameReg = (value, reg) => normalizeRegistrationNumber(value) === reg;
+
+/** 旧形式・別人の応答を検出する。profile が null の「未登録」は正当な応答として許可する。 */
+function assertRacerContract(data, reg) {
+  if (data?.contract !== RACER_PROFILE_CONTRACT) {
+    throw new Error("この応答は旧形式のため表示できません。再読込してください。");
+  }
+  if (!sameReg(data?.registration_number, reg) || !sameReg(data?.identity?.registration_number, reg)
+    || (data?.profile && !sameReg(data.profile.registration_number, reg))) {
+    throw new Error("登録番号が一致しない応答のため表示しません。再読込してください。");
+  }
+}
+
 export async function fetchRacerLab(payload, { force = false } = {}) {
-  const key = stableCacheKey(["racer", payload]);
+  const request = requestOf(payload);
+  const key = cacheKeyOf(payload);
   const { value } = await racerLabCache.read(key, async () => {
-    const response = await base44.functions.invoke("racerLabRead", payload);
+    const response = await base44.functions.invoke("racerLabRead", request);
     const data = response?.data;
     if (!data?.ok) throw new Error(data?.message || "選手データを取得できませんでした");
+    if (request.mode === "racer") assertRacerContract(data, request.registration_number);
     return data;
   }, { force });
   return value;
@@ -37,7 +68,7 @@ export function useRacerLab(payload) {
   const [state, setState] = useState({ data: null, loading: true, error: null, stale: false });
   useEffect(() => {
     let alive = true;
-    const cacheKey = stableCacheKey(["racer", payload]);
+    const cacheKey = cacheKeyOf(payload);
     setState((prev) => (prev.data ? { ...prev, loading: true, error: null } : { data: null, loading: true, error: null, stale: false }));
     fetchRacerLab(payload, { force: reload > 0 })
       .then((data) => { if (alive) setState({ data, loading: false, error: null, stale: false }); })

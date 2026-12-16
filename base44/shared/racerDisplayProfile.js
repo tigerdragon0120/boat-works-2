@@ -10,6 +10,9 @@
 import { termOrderOf } from './racerProfileSelect.js';
 
 export const RACER_DISPLAY_REVISION = 'RACER_DISPLAY_1';
+// 選手プロフィール応答の契約revision。フロントはこの値が一致しない応答を
+// 現行プロフィールとして表示しない(旧配備・旧キャッシュの応答を検出するため)。
+export const RACER_PROFILE_CONTRACT = 'RACER_PROFILE_V3';
 
 const numOrNull = (value) => {
   if (value == null || value === '' || typeof value === 'boolean') return null;

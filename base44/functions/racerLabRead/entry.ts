@@ -6,7 +6,7 @@ import {VENUE_NAME} from '../../shared/venueLab.js';
 import {summarize, recentWindows, meetSummary, buildFindings, RACER_LAB_REVISION, toNumber, dedupeHistory} from '../../shared/racerLab.js';
 import {selectProfile, termOrderOf} from '../../shared/racerProfileSelect.js';
 import {loadLatestRacerDataset} from '../../shared/latestRacerStore.js';
-import {selectRacerDisplay, displayProfileOf, matchSnapshotRegs} from '../../shared/racerDisplayProfile.js';
+import {selectRacerDisplay, displayProfileOf, matchSnapshotRegs, RACER_PROFILE_CONTRACT} from '../../shared/racerDisplayProfile.js';
 
 const HEADERS = {'Cache-Control': 'public, max-age=60'};
 const RACE_FIELDS = ['id', 'race_key', 'race_date', 'venue_code', 'venue_name', 'race_number', 'deadline', 'status', 'series_name'];
@@ -34,6 +34,11 @@ const escapeToken = (value: string) => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$
 const namePattern = (query: string) => query.trim().split(/[\s\u3000]+/).filter(Boolean)
   .map((token) => escapeToken(token).split('').join('.'))
   .join('.');
+// 選手識別キーは登録番号の文字列だけを使う。全角数字・空白を除去して正規化し、
+// 検索・詳細・出走表・期別・実測で同じ表記に揃える。
+const normalizeRegistrationNumber = (value: any) => String(value ?? '')
+  .replace(/[\s\u3000]/g, '')
+  .replace(/[０-９]/g, (c: string) => String.fromCharCode(c.charCodeAt(0) - 0xfee0));
 const pad = (value: any) => String(value ?? '').padStart(2, '0');
 const raceKeyOf = (row: any) => `${row.race_date}_${pad(row.venue_code)}_${pad(Number(row.race_number))}`;
 const sortRecent = (rows: any[]) => [...rows].sort((a, b) => String(b.race_date).localeCompare(String(a.race_date))
@@ -86,7 +91,9 @@ export default async function (req: Request): Promise<Response> {
 
   try {
     if (mode === 'index') {
-      const query = String(body?.q || '').trim();
+      const rawQuery = String(body?.q || '').trim();
+      // 数字だけの問い合わせは登録番号として正規化する(氏名は元の表記のまま扱う)。
+      const query = /^[0-9０-９\s\u3000]+$/.test(rawQuery) ? normalizeRegistrationNumber(rawQuery) : rawQuery;
 
       if (query) {
         // 登録番号は完全一致、氏名は部分一致(全角/半角の空白を挟んでも当たる)。
@@ -205,7 +212,7 @@ export default async function (req: Request): Promise<Response> {
         const sorted = results
           .sort((a, b) => (b.lab_runs || 0) - (a.lab_runs || 0) || String(a.registration_number).localeCompare(String(b.registration_number)))
           .slice(0, 20);
-        return Response.json({ok: true, mode, query, results: sorted, total: sorted.length}, {headers: HEADERS});
+        return Response.json({ok: true, contract: RACER_PROFILE_CONTRACT, mode, query, results: sorted, total: sorted.length}, {headers: HEADERS});
       }
 
       // 当日出走選手: 会場とレース数だけを返す。出走表は会場を開いたときだけ読む(初期表示を軽くする)。
@@ -279,7 +286,7 @@ export default async function (req: Request): Promise<Response> {
       };
 
       return Response.json({
-        ok: true, mode, today, venues: list, progress,
+        ok: true, contract: RACER_PROFILE_CONTRACT, mode, today, venues: list, progress,
         summary: {venues: list.length, races: races.length, complete: races.length > 0},
       }, {headers: HEADERS});
     }
@@ -311,14 +318,15 @@ export default async function (req: Request): Promise<Response> {
           })),
       }));
       return Response.json({
-        ok: true, mode, today, venue_code: code,
+        ok: true, contract: RACER_PROFILE_CONTRACT, mode, today, venue_code: code,
         venue_name: VENUE_NAME[code] || races[0]?.venue_name || code,
         races: lineup,
       }, {headers: HEADERS});
     }
 
     if (mode === 'racer') {
-      const reg = String(body?.registration_number || '').trim();
+      // 要求された登録番号を唯一の識別キーにする(表記ゆれは正規化して同一視する)。
+      const reg = normalizeRegistrationNumber(body?.registration_number);
       if (!/^\d{3,5}$/.test(reg)) return Response.json({ok: false, error: 'INVALID_REGISTRATION_NUMBER'}, {status: 400});
 
       const [profiles, terms, statRows, historyRows, snapshot] = await Promise.all([
@@ -330,9 +338,16 @@ export default async function (req: Request): Promise<Response> {
         loadOfficialSnapshot(sr, budget),
       ]);
       // 現行の級別の根拠は出走表1ページだけ。並列読取の取り合いで欠けないよう、単独で読む。
-      const entryClassRows = await readV8Rows(sr.RaceEntry, {registration_number: reg},
-        {budget: Date.now() + 10000, maxPages: 1, sort: '-race_date',
-          fields: ['race_date', 'venue_code', 'race_number', 'player_class', 'grade_class']}).catch(() => []);
+      // 読取失敗を空配列へ変換しない(「級別が無い」と「読めなかった」を区別する)。
+      let entryClassRows: any[] = [];
+      let entryClassError: string | null = null;
+      try {
+        entryClassRows = await readV8Rows(sr.RaceEntry, {registration_number: reg},
+          {budget: Date.now() + 10000, maxPages: 1, sort: '-race_date',
+            fields: ['race_date', 'venue_code', 'race_number', 'player_class', 'grade_class']});
+      } catch (error: any) {
+        entryClassError = String(error?.message || error).slice(0, 80);
+      }
       // 旧プロフィールは取込日時ではなく「どの期の値か」で選ぶ。期が分からない行は現在値として扱わない。
       const picked = selectProfile(profiles, terms);
       const legacy: any = picked?.profile || null;
@@ -348,6 +363,17 @@ export default async function (req: Request): Promise<Response> {
         today,
       });
       const display = displayProfileOf(selection, reg);
+      // 応答の選手識別子が要求と一致しない場合は、別人の値を表示せずエラーにする。
+      if (display && normalizeRegistrationNumber(display.registration_number) !== reg) {
+        return Response.json({ok: false, contract: RACER_PROFILE_CONTRACT, error: 'PROFILE_IDENTITY_MISMATCH',
+          message: 'プロフィールの登録番号が要求と一致しないため表示できません。'}, {status: 409});
+      }
+      // 優先情報(出走表)を読めなかった場合は未確認として理由を残す(空の級別と区別する)。
+      if (display && entryClassError) {
+        display.current_class_unavailable = true;
+        display.current_class_error = entryClassError;
+        display.note = `${display.note ? `${display.note} ` : ''}現行級別の根拠（公式出走表）を読み取れませんでした（${entryClassError}）。再読込してください。`;
+      }
       const stat = statRows[0] || null;
       // 同一レースの重複行は1回だけ数え、返還は率の分母から外す。
       const history = dedupeHistory(historyRows);
@@ -382,7 +408,8 @@ export default async function (req: Request): Promise<Response> {
       const officialName = display?.racer_name || legacy?.racer_name || legacy?.player_name || null;
       const statName = stat?.racer_name || null;
       return Response.json({
-        ok: true, mode, registration_number: reg, revision: RACER_LAB_REVISION, generated_at: new Date().toISOString(),
+        ok: true, contract: RACER_PROFILE_CONTRACT, mode, registration_number: reg,
+        revision: RACER_LAB_REVISION, generated_at: new Date().toISOString(),
         identity: {
           registration_number: reg,
           official_name: officialName,

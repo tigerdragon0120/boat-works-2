@@ -40,7 +40,7 @@ export default function RacerLabDetail() {
             <header className="mt-2 rounded-2xl border border-slate-200 bg-gradient-to-br from-white to-sky-50/60 p-4 sm:p-5">
               <div className="flex flex-wrap items-end justify-between gap-2">
                 <div className="min-w-0">
-                  <div className="text-[11px] font-bold tracking-widest text-slate-400">登録番号 {reg}</div>
+                  <div className="text-[11px] font-bold tracking-widest text-slate-400">登録番号 {data?.registration_number || reg}</div>
                   <h1 className="truncate text-[24px] font-black leading-tight text-slate-900">{name}</h1>
                 </div>
                 <div className="flex flex-wrap gap-2 text-[12px]">

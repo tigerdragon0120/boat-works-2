@@ -80,6 +80,11 @@ export default function RacerLabProfilePanel({ profile, term, legacy }) {
                     ? "同じ日の公式出走表で級別が一致しないため未確認です。期別の級別を現在の級別として断定はしません。"
                     : "当日・直近の公式出走表で確認できる級別がありません。期別の級別を現在の級別として断定はしません。"}
               </div>
+              {profile.current_class_unavailable ? (
+                <div className="mt-0.5 text-[10px] font-semibold text-amber-700">
+                  出走表を読み取れませんでした（{profile.current_class_error}）。再読込してください。
+                </div>
+              ) : null}
             </div>
           </div>
 
