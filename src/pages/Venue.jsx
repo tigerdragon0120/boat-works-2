@@ -315,6 +315,7 @@ export default function Venue() {
           raceResult={raceResult}
           nextOpenRace={nextOpenRace || null}
           onSelectNextRace={() => nextOpenRace && setSelectedId(nextOpenRace.id)}
+          onReloadSaved={() => refreshPredictions({ force: true })}
         />
       )}
     </div>

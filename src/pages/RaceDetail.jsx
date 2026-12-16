@@ -133,6 +133,23 @@ export default function RaceDetail() {
     return () => window.clearInterval(timer);
   }, [race?.id, nearDeadline]);
 
+  // カード内の「再読込」。保存済みのレース・出走表・結果だけを強制更新する(外部取得なし)。
+  const reloadSaved = async () => {
+    const row = raceRef.current;
+    if (!row?.id) return;
+    const view = viewSeq.current;
+    try {
+      const fresh = await base44.entities.Race.get(row.id);
+      if (fresh?.id && view === viewSeq.current) {
+        raceRef.current = fresh;
+        setRace(fresh);
+      }
+    } catch (e) {
+      console.warn("[RaceDetail] race reload failed:", e?.message || e);
+    }
+    await Promise.all([readEntries({ force: true }), readResult()]);
+  };
+
   // 手動更新。管理者の明示操作のときだけ外部補完を許す。
   const refreshAll = async () => {
     if (refreshing) return;
@@ -220,6 +237,7 @@ export default function RaceDetail() {
         raceResult={raceResult}
         nextOpenRace={nextOpenRace || null}
         onSelectNextRace={() => nextOpenRace && navigate(`/race/${nextOpenRace.id}`)}
+        onReloadSaved={reloadSaved}
       />
     </div>
   );

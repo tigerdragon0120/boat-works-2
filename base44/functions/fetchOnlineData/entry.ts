@@ -10,6 +10,8 @@ import { fetchOriginalExhibition } from '../../shared/originalExhibition.js';
 import { fetchExhibitionSource } from '../../shared/exhibitionSource.js';
 import { saveV8WeatherObservation } from '../../shared/v8WeatherEvidenceStore.js';
 import { fetchHtml, parseResult, parseOdds3t, parseRaceCard, buildUrl, VENUE_MAP } from '../../shared/boatraceOfficialParser.js';
+import { acquireLock, releaseLock } from '../../shared/concurrencyLock.js';
+import { readSourceAccess, saveSourceAccess, isProviderBlocked, noteProviderResult } from '../../shared/sourceAccessGate.js';
 
 const num = (v: any) => {
   if (v === null || v === undefined || v === '') return null;
@@ -303,6 +305,70 @@ async function processResult(base44: any, race: any, parsed: any) {
   return { result_trifecta: resultTrifecta, payout };
 }
 
+// === 対象指定の展示再取得(管理者の明示操作) ===
+// 1レースだけを対象に、既存の取得(fetchExhibitionSource)と保存(processExhibition)をそのまま使う。
+// 同一レースの同時実行・連打は排他ロックで止め、取得元の拒否は既存のsource accessで抑止する。
+// 締切後・終了・中止は呼出側で拒否済み(LIVE予想を後から作らない)。
+async function refetchExhibitionForRace(base44: any, race: any, {raceDate, venueCode, raceNumber}: any) {
+  const sr = base44.asServiceRole.entities;
+  const now = new Date().toISOString();
+  const lock = await acquireLock(base44, 'EXHIBITION_REFETCH_' + race.id, 'fetchOnlineData.refetch', 60000).catch(() => null);
+  if (!lock) return {status: 409, body: {ok: false, status: 'busy', targeted: true,
+    message: 'このレースの再取得は実行中です。少し待って再読込してください。'}};
+  try {
+    const access = await readSourceAccess(sr, raceDate);
+    const entries = await readV8Rows(sr.RaceEntry, {race_key: race.race_key},
+      {budget: Date.now() + 4000, maxPages: 2, sort: '-updated_date'});
+    const acquired = await fetchExhibitionSource({race, entries, deadlineMs: Date.now() + 12000,
+      skipPrimary: isProviderBlocked(access.map, 'BOATRACE'), skipBackup: isProviderBlocked(access.map, 'BOATCAST')});
+    // 403/401の拒否は既存のクールダウンへ記録し、次の操作で同じ拒否を繰り返さない。
+    const primaryStatus = Number(acquired.primary_http_status), backupStatus = Number(acquired.backup_http_status);
+    if ([200, 401, 403, 404].includes(primaryStatus)) noteProviderResult(access.map, 'BOATRACE', {http_status: primaryStatus});
+    if ([200, 401, 403].includes(backupStatus)) noteProviderResult(access.map, 'BOATCAST', {http_status: backupStatus});
+    await saveSourceAccess(sr, access.day, access.map, raceDate).catch(() => false);
+    if (!acquired.ok) {
+      const blocked = /BLOCKED/.test(String(acquired.reason || '')) || [401, 403].includes(primaryStatus);
+      const unpublished = !blocked && (/NOT_PUBLISHED|UNPUBLISHED/.test(String(acquired.reason || '')) || primaryStatus === 404);
+      const status = blocked ? 'blocked' : unpublished ? 'not_published' : 'failed';
+      await sr.OnlineFetchLog.create({fetch_type: 'exhibition', race_id: race.id, race_date: raceDate, venue_code: venueCode,
+        race_number: raceNumber, status: 'no_data', fetched_at: now, http_status: Number(acquired.http_status || 0),
+        error_message: 'TARGETED_REFETCH: ' + String(acquired.reason || '')});
+      return {status: 200, body: {ok: false, status, targeted: true, race_id: race.id,
+        reason: acquired.reason || null, http_status: Number(acquired.http_status || 0) || null, source_blocked: blocked,
+        message: blocked ? '取得元がアクセスを拒否しています。時間を置いて再試行してください。'
+          : unpublished ? '公式の展示情報がまだ公開されていません。公開後に再試行してください。'
+            : '展示情報を取得できませんでした。保存済みの記録はそのままです。'}};
+    }
+    // 取得できた展示は既存の保存・確定処理をそのまま通す(欠損での上書きやREADY判定は変えない)。
+    const resultData = await processExhibition(base44, race, acquired.data,
+      {...acquired.source, primary_http_status: acquired.primary_http_status}, acquired.weather_evidence || null);
+    const ready = resultData.exhibition_ready === true && resultData.exhibition_committed === true;
+    const finals = Number(resultData.forecasts?.v8?.final || 0);
+    await sr.OnlineFetchLog.create({fetch_type: 'exhibition', race_id: race.id, race_date: raceDate, venue_code: venueCode,
+      race_number: raceNumber, status: ready ? 'success' : 'not_ready', fetched_at: now, http_status: 200,
+      ...(ready ? {} : {error_message: `TARGETED_REFETCH 保存未完了: ${Number(resultData.real_exhibition_count || 0)}/${Number(resultData.active_boat_count || 6)}艇`})});
+    return {status: 200, body: {ok: true, status: ready ? (finals > 0 ? 'saved' : 'saved_no_forecast') : 'not_ready',
+      targeted: true, race_id: race.id, exhibition_ready: resultData.exhibition_ready === true,
+      exhibition_committed: resultData.exhibition_committed === true,
+      real_exhibition_count: Number(resultData.real_exhibition_count || 0),
+      active_boat_count: Number(resultData.active_boat_count || 6), final_saved: finals > 0,
+      source_provider: acquired.source?.provider || null,
+      message: ready ? (finals > 0 ? '展示情報を取り込み、保存済み予想を更新しました。'
+        : '展示情報を取り込みました。展示後予想はまだ保存されていません（締切間近は保存対象外）。')
+        : '展示情報の一部だけを取得しました。全艇が揃うまで保存済みの値を保持します。'}};
+  } catch (error: any) {
+    // 保存の前提が揃わない場合は保存済みの記録を変えず、理由だけを返す。
+    const detail = String(error?.message || error).slice(0, 120);
+    await sr.OnlineFetchLog.create({fetch_type: 'exhibition', race_id: race.id, race_date: raceDate, venue_code: venueCode,
+      race_number: raceNumber, status: 'failed', fetched_at: now, http_status: 200,
+      error_message: 'TARGETED_REFETCH: ' + detail}).catch(() => {});
+    return {status: 200, body: {ok: false, status: 'failed', targeted: true, race_id: race.id, detail,
+      message: '展示情報の保存を完了できませんでした。保存済みの記録はそのままです。'}};
+  } finally {
+    await releaseLock(base44, lock).catch(() => {});
+  }
+}
+
 export default async function(req: Request) {
   try {
     const base44 = createClientFromRequest(req);
@@ -347,6 +413,25 @@ export default async function(req: Request) {
         status: 'failed', fetched_at: now, error_message: '対象Raceが見つかりません',
       });
       return Response.json({ ok: false, status: 'failed', message: '対象Raceが見つかりません' });
+    }
+
+    // 対象指定モード: 実在する1レースだけを対象に、日付・場・レース番号を保存値と照合する。
+    // 締切後・終了・中止では取得しない(保存済みの記録を再読込するだけ)。
+    if (fetch_type === 'exhibition' && body.targeted === true) {
+      if (!race_id) return Response.json({ok: false, status: 'invalid', message: '対象レースIDが必要です。'}, {status: 400});
+      if (race.id !== race_id) return Response.json({ok: false, status: 'not_found', message: '対象レースを確認できません。'}, {status: 404});
+      const expectedKey = buildRaceKey(race_date, vc, rn);
+      if (String(race.race_key || '') !== expectedKey || String(race.race_date) !== String(race_date)
+        || String(race.venue_code).padStart(2, '0') !== vc.padStart(2, '0') || Number(race.race_number) !== rn) {
+        return Response.json({ok: false, status: 'mismatch', message: '指定した日付・場・レース番号が保存済みのレースと一致しません。'}, {status: 409});
+      }
+      const targetDeadline = Date.parse(race.deadline || '');
+      if (['finished', 'cancelled'].includes(race.status) || (Number.isFinite(targetDeadline) && Date.now() >= targetDeadline)) {
+        return Response.json({ok: false, status: 'closed', targeted: true,
+          message: '締切後・終了・中止のレースは再取得しません。保存済みの記録だけを表示します。'}, {status: 200});
+      }
+      const out = await refetchExhibitionForRace(base44, race, {raceDate: race_date, venueCode: vc, raceNumber: rn});
+      return Response.json(out.body, {status: out.status});
     }
 
     // URL構築(正しいURL形式: jcd パラメータ使用)

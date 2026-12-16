@@ -6,7 +6,7 @@ import UnifiedRaceView from "@/components/liveV7/UnifiedRaceView";
 
 // 開催場画面と /race/:id が同じレース画面になるよう、表示の並びをここに集約する。
 // 予想は保存済みのV9予想(V8RaceJourney)だけを読み、この画面からは生成しない。
-export default function RaceScreen({ race, entries = [], raceResult = null, nextOpenRace = null, onSelectNextRace = () => {} }) {
+export default function RaceScreen({ race, entries = [], raceResult = null, nextOpenRace = null, onSelectNextRace = () => {}, onReloadSaved = null }) {
   // V8RaceJourneyが読み込んだ保存予想を、出走表と展開表示で共有する(二重読取なし)。
   const [snapshots, setSnapshots] = useState(null);
   if (!race?.id) return null;
@@ -24,6 +24,7 @@ export default function RaceScreen({ race, entries = [], raceResult = null, next
         nextOpenRace={nextOpenRace}
         onSelectNextRace={onSelectNextRace}
         onForecastSnapshots={setSnapshots}
+        onReloadSaved={onReloadSaved}
       />
     </div>
   );
