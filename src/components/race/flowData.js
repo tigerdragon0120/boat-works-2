@@ -19,7 +19,9 @@ export function flowData(race,entries,f,legacy){
     const b={...e,...snap}, scratch=absent(e)||absent(snap)||race?.scratched_boats?.some(x=>Number(x)===n);
     const st=final?(snap?snap.exhibition_st:e?.exhibition_st_raw??e?.exhibition_st):b.avg_st;
     const timing=fmt(st)==='—'||(final&&b.exhibition_late)?null:final&&b.exhibition_flying?-Math.abs(st):Number(st);
-    return {...b,n,scratch,timing,known:!!(snap||e),late:final&&b.exhibition_late};
+    // entry/snap は元の行をそのまま持つ。表示側で登録番号を突き合わせるため、
+    // 混ぜた b だけでは「予想時の選手」と「現在の出走選手」を区別できない。
+    return {...b,n,scratch,timing,known:!!(snap||e),late:final&&b.exhibition_late,entry:e||null,snap:snap||null};
   });
   const active=rows.filter(r=>r.known&&!r.scratch);
   const layout=getScenarioLayout(f?saved:active.map(r=>({...r,expected_course:r.n,observed_course:r.exhibition_course,expected_course_basis:'FRAME_ORDER_ASSUMPTION'})),observed?'FINAL':'PRE');

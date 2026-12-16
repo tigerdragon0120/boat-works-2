@@ -1,5 +1,5 @@
 import { useMemo } from "react";
-import { Link, useParams, useSearchParams } from "react-router-dom";
+import { Link, useLocation, useParams, useSearchParams } from "react-router-dom";
 import { AlertTriangle, ArrowLeft } from "lucide-react";
 import { backLabel, count, dateText, safeBackPath, timeText, useRacerLab } from "@/lib/racerLabClient";
 import RacerLabProfilePanel from "@/components/racerLab/RacerLabProfilePanel";
@@ -14,6 +14,8 @@ import RacerLabTraitsPanel from "@/components/racerLab/RacerLabTraitsPanel";
 export default function RacerLabDetail() {
   const { reg } = useParams();
   const [params] = useSearchParams();
+  // 戻る時に展開のタブなど、遷移元が渡した状態をそのまま返す。
+  const location = useLocation();
   const backTo = useMemo(() => safeBackPath(params.get("from")), [params]);
   const { data, loading, error, refresh } = useRacerLab({ mode: "racer", registration_number: reg });
 
@@ -22,7 +24,7 @@ export default function RacerLabDetail() {
   return (
     <div className="min-h-screen bg-white">
       <div className="mx-auto max-w-[1100px] px-3 py-4 sm:px-5 sm:py-6">
-        <Link to={backTo} className="inline-flex items-center gap-1.5 text-[12px] font-semibold text-slate-500 hover:text-sky-700">
+        <Link to={backTo} state={location.state} className="inline-flex items-center gap-1.5 text-[12px] font-semibold text-slate-500 hover:text-sky-700">
           <ArrowLeft className="h-3.5 w-3.5" />{backLabel(backTo)}
         </Link>
         <div className="mt-1 flex justify-end">

@@ -1,6 +1,8 @@
 import React, { useEffect, useState } from "react";
-import { Link } from "react-router-dom";
+import { Link, useLocation } from "react-router-dom";
+import { ChevronRight } from "lucide-react";
 import { cn } from "@/lib/utils";
+import { racerLabLink, resolveRacerIdentity } from "@/lib/racerLink";
 import PlayerPhoto from "@/components/race/PlayerPhoto";
 import StartTimingPanel from "@/components/race/StartTimingPanel";
 import LanePast10Table from "@/components/race/LanePast10Table";
@@ -144,6 +146,7 @@ const filterCols = {
 };
 
 function EntryGrid({ entries, filter, race, v8Forecasts }) {
+  const location = useLocation();
   // 外部データ更新でRaceEntryが一時重複しても、画面は1〜6号艇を各1件だけ表示する。
   const uniqueEntries = Array.from(
     new Map(
@@ -169,27 +172,32 @@ function EntryGrid({ entries, filter, race, v8Forecasts }) {
       </div>
       {uniqueEntries.map((e) => {
         const scratched = isScratched(e.boat_number) || e.is_scratched || e.is_absent;
-        const racerReg = e.register_number || e.registration_number;
-        const racerLabel = formatRacerDisplayName(e.player_name || e.racer_name || `#${e.boat_number}`);
+        // 選手研究室への導線は展開表示と同じ共通ルール(登録番号の実フィールドのみ)に揃える。
+        const who = resolveRacerIdentity({ entry: e });
+        const racerLink = racerLabLink(who.registration, { race, location });
+        const racerLabel = who.name || `#${e.boat_number}`;
+        const racerSub = [who.registration ? `登録${who.registration}` : null, who.playerClass || null,
+          who.branch ? `${who.branch}支部` : null].filter(Boolean).join("・");
         return (
           <div key={e.boat_number} className={cn("grid gap-1 px-2 py-2 border-b border-slate-200 items-center", cfg.gridCls, rowTint[e.boat_number], scratched && "opacity-40 bg-slate-100")}>
             <div className="flex justify-center">
               <span className={cn("w-6 h-6 rounded flex items-center justify-center font-black text-xs", boatColors[e.boat_number])}>{e.boat_number}</span>
             </div>
             <div className="min-w-0 flex items-center gap-1.5">
-              <PlayerPhoto src={e.player_photo} registrationNumber={e.register_number || e.registration_number} alt={e.player_name} />
+              <PlayerPhoto src={e.player_photo} registrationNumber={who.registration || undefined} alt={e.player_name} />
               <div className="min-w-0">
                 <div className="flex items-center gap-1.5">
-                  {racerReg ? (
-                    <Link to={`/racer-lab/${racerReg}?from=/race/${race?.id || ""}`} title="選手研究室で見る"
-                      className="font-bold text-slate-900 text-xs truncate hover:text-sky-700 hover:underline">{racerLabel}</Link>
+                  {racerLink ? (
+                    <Link to={racerLink.to} state={racerLink.state} title="選手研究室で見る"
+                      className="inline-flex min-w-0 items-center gap-0.5 font-bold text-sky-700 text-xs hover:underline">
+                      <span className="truncate">{racerLabel}</span><ChevronRight aria-hidden="true" className="h-3 w-3 shrink-0"/>
+                    </Link>
                   ) : (
                     <span className="font-bold text-slate-900 text-xs truncate">{racerLabel}</span>
                   )}
-                  {e.player_class && <span className="text-[9px] px-1 rounded bg-slate-700 text-white font-bold shrink-0">{e.player_class}</span>}
                   {scratched && <span className="text-[9px] px-1 rounded bg-red-500 text-white font-bold shrink-0">欠場</span>}
                 </div>
-                <div className="text-[10px] text-slate-500 truncate">{racerReg ? `登録${racerReg}` : ""}</div>
+                <div className="text-[10px] text-slate-500 truncate">{racerSub || "登録番号を確認できません"}</div>
               </div>
             </div>
             {scratched ? (

@@ -1,3 +1,5 @@
+import {resolveRacerIdentity} from '../../lib/racerLink.js';
+
 const text=value=>String(value??'').normalize('NFKC').trim();
 const numeric=value=>value==null||text(value)===''||typeof value==='boolean'?null:Number.isFinite(Number(value))?Number(value):null;
 const bounded=(value,min,max)=>{const n=numeric(value);return n!=null&&n>=min&&n<=max?n:null;};
@@ -49,7 +51,9 @@ function meetRow(race,entries,saved,boat){
   const strong=normal.length>=3&&normal.length===finishes.length&&top3/normal.length>=2/3;
   const attention=!scratch&&!conflict?(officialRank!=null&&officialRank<=6?'予選上位':strong?'今節好調':null):null;
   const reason=attention==='予選上位'?`予選順位 ${officialRank}位`:attention?`${finishes.length}走中${top3}走が3着以内${wins?`・${wins}勝`:''}`:null;
-  return {n,name:identity?.player_name||identity?.racer_name||'出走選手未取得',scratch,finishes,rank:officialRank,rate,points,
+  // リンクに使う登録番号は出走表と保存予想の実フィールドだけで決める(重複艇の矛盾は空)。
+  const who=conflict?{registration:''}:resolveRacerIdentity({entry,snapshot});
+  return {n,name:identity?.player_name||identity?.racer_name||'出走選手未取得',registration:who.registration,scratch,finishes,rank:officialRank,rate,points,
     forecastRuns,attention,reason,top3,wins,mean:normal.length?normal.reduce((a,b)=>a+b,0)/normal.length:Infinity,
     emptyLabel:conflict?'選手情報が一致しません':Number(race.series_day)===1?'初日・成績待ち':'今節成績待ち'};
 }
