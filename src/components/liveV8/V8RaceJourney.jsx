@@ -157,7 +157,10 @@ export default function V8RaceJourney({race,onForecastSnapshots,onReloadSaved}) 
   // Share the already-loaded saved records with the entry table; no second V8 read.
   // 展開データ(第5タブ)も同じ読取結果から渡す(追加取得なし)。
   const methodBlocks=data?.actual_course_methods;
-  useEffect(()=>{onForecastSnapshots?.({race_id:race?.id,baseline,final,methods:methodBlocks||[]});},[onForecastSnapshots,race?.id,baseline,final,methodBlocks]);
+  // 研究室実測(確定結果の累計)は保存時点の集計と別の出典・別の母数として渡す。
+  const labMethodBlocks=data?.lab_actual_course_methods;
+  const labMethodStatus=data?.lab_method_status||null;
+  useEffect(()=>{onForecastSnapshots?.({race_id:race?.id,baseline,final,methods:methodBlocks||[],labMethods:labMethodBlocks||[],labStatus:labMethodStatus});},[onForecastSnapshots,race?.id,baseline,final,methodBlocks,labMethodBlocks,labMethodStatus]);
   const currentRace=(data?.races || []).find(row=>row.id===race?.id || (row.race_key && row.race_key===race?.race_key)) || race;
   const ambiguous=(data?.ambiguous_race_keys || []).includes(currentRace?.race_key);
   const deadlineAt=timeMs(currentRace?.deadline);

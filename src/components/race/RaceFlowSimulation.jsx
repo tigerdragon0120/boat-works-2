@@ -42,7 +42,7 @@ export default function RaceFlowSimulation({race,entries=[],snapshots,activePred
       </select>:<p className="p-3 text-sm">出走艇・進入と展開予想がそろうと再生できます。</p>)}
       {(tab===1||(tab===2&&s))&&<FlowPlayer key={context+tab+s?.key} slit={tab===1} scenario={s} data={data}/>}
       {/* 第5タブ: 保存済み予想の検証済み実進入から作る独自集計(事前/展示後の切替を共有)。 */}
-      {tab===4&&<RaceMethodPanel race={race} entries={entries} forecast={f} blocks={snapshots?.methods||[]}/>}
+      {tab===4&&<RaceMethodPanel race={race} entries={entries} forecast={f} blocks={snapshots?.methods||[]} labBlocks={snapshots?.labMethods||[]} labStatus={snapshots?.labStatus||null}/>}
     </div>
     <QualifyingMeetPanel race={race} entries={entries} forecast={f} tab={tab}/>
     {children&&<details className="border-t border-slate-200"><summary className="cursor-pointer px-3 py-3 text-sm font-bold text-sky-800">詳しい出走表・展示・枠番過去10走</summary>{children}</details>}

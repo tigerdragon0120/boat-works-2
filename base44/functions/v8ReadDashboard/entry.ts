@@ -7,7 +7,7 @@ import {SETTLEMENT_REVISION} from '../../shared/v8Settlement.js';
 import {selectDisplayOddsSnapshot} from '../../shared/v8DisplayOdds.js';
 import {buildV9HistoricalRows} from '../../shared/v9HistoricalResearch.js';
 import {readForecastReferences,readForecastBody} from '../../shared/v8ForecastReadStore.js';
-import {buildActualCourseMethodStats} from '../../shared/v8ActualCourseMethod.js';
+import {buildActualCourseMethodStats,buildLabCourseMethodStats} from '../../shared/v8ActualCourseMethod.js';
 
 const compactRace=(r:any)=>({id:r.id,race_key:r.race_key,race_date:r.race_date,venue_code:r.venue_code,venue_name:r.venue_name||r.venue,race_number:r.race_number,deadline:r.deadline,status:r.status,exhibition_ready:r.exhibition_ready,is_womens:r.is_womens,series_name:r.series_name});
 // Verification consumes an index of immutable predictions, not the boat/source
@@ -266,12 +266,32 @@ export default async function(req:Request):Promise<Response>{
         actualCourseMethods=[];
       }
     }
+    // 研究室実測(表示専用): 確定結果の累計から参照コースの1着率だけを別出典として補う。
+    // 対象6人の登録番号で1回だけ絞り込み、失敗しても予想・オッズ・出走表の出力は変えない。
+    let labCourseMethods:any[]=[];let labMethodStatus:any={source:'RACER_LAB_STAT',status:'SKIPPED'};
+    if(mode==='race'){
+      const raceBodies=[...new Set<string>([...selected.keys(),...replaySelected.keys()])].map(id=>bodies.get(id)).filter(Boolean);
+      const registrations=[...new Set<string>(raceBodies.flatMap((body:any)=>(body?.racer_evidence?.boats||[])
+        .map((boat:any)=>String(boat?.registration_number??'').trim()).filter((reg:string)=>/^\d{4}$/.test(reg))))].sort();
+      if(registrations.length){
+        try{
+          const stats=await readV8Rows(sr.RacerLabStat,{registration_number:{$in:registrations}},
+            {budget:Math.min(budget,Date.now()+8000),maxPages:1});
+          labMethodStatus={source:'RACER_LAB_STAT',status:stats.length?'READY':'NO_DATA',rows:stats.length};
+          labCourseMethods=raceBodies.map((body:any)=>buildLabCourseMethodStats({forecast:body,stats})).filter(Boolean);
+        }catch(error:any){
+          labMethodStatus={source:'RACER_LAB_STAT',status:'READ_FAILED',message:String(error?.message||error).slice(0,80)};
+          labCourseMethods=[];
+        }
+      }
+    }
     phase='BUILD_RESPONSE';
     const publicForecast=(f:any)=>({...publicOverview('V8RaceForecast',f),effective_status:currentDecision(f,racesById.get(f.race_id),now)});
     const publicVerification=(v:any)=>publicOverview('V8ForecastVerification',v);
     const payload={ok:true,mode,generated_at:new Date(now).toISOString(),race_date:dates[0]||races[0]?.race_date,
       races:races.map(compactRace),forecasts:[...selected.values()].map(row=>publicForecast(bodyOf(row))),
       ...(mode==='race'?{display_odds:displayOdds,actual_course_methods:actualCourseMethods,
+        lab_actual_course_methods:labCourseMethods,lab_method_status:labMethodStatus,
         saved_display_odds:(()=>{
           // Last verified V9 price reference, separate from current snapshot.
           // The forecast's server creation time is the proof of availability,

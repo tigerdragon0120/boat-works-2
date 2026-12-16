@@ -22,7 +22,7 @@ test('既存4タブを残したまま第5タブを追加する', () => {
 });
 
 test('第5タブは表示中の予想(事前/展示後)を共有し、同じ読取結果だけを使う', () => {
-  assert.match(simulation, /\{tab===4&&<RaceMethodPanel race=\{race\} entries=\{entries\} forecast=\{f\} blocks=\{snapshots\?\.methods\|\|\[\]\}\/>\}/);
+  assert.match(simulation, /\{tab===4&&<RaceMethodPanel race=\{race\} entries=\{entries\} forecast=\{f\} blocks=\{snapshots\?\.methods\|\|\[\]\} labBlocks=\{snapshots\?\.labMethods\|\|\[\]\} labStatus=\{snapshots\?\.labStatus\|\|null\}\/>\}/);
   assert.match(simulation, /const f=\(pre\?snapshots\?\.baseline:snapshots\?\.final\)\|\|snapshots\?\.baseline;/, '事前/展示後の切替を共有');
   assert.match(journey, /methods:methodBlocks\|\|\[\]/);
   assert.match(journey, /const methodBlocks=data\?\.actual_course_methods;/);
@@ -52,8 +52,14 @@ test('新しい外部取得・全履歴走査・個別APIを追加しない', ()
   }
   const block = dashboard.slice(dashboard.indexOf('展開データ(表示専用)'), dashboard.indexOf("phase='BUILD_RESPONSE'"));
   assert.match(block, /buildActualCourseMethodStats\(body\)/);
-  assert.doesNotMatch(block, /await |readV8Rows|\.filter\(\{/, '追加のDB読み取りをしない');
+  // 追加の読み取りは研究室実測の1回だけ(対象6人の登録番号で絞る)。全履歴走査・外部取得はしない。
+  assert.equal((block.match(/readV8Rows\(/g) || []).length, 1, 'DB読み取りは1回だけ');
+  assert.match(block, /readV8Rows\(sr\.RacerLabStat,\{registration_number:\{\$in:registrations\}\}/);
+  assert.doesNotMatch(block, /V8PatternEvidence|RacerRaceHistory|RaceResult|fetch\(|functions\.invoke/, '全履歴走査・外部取得をしない');
   assert.match(dashboard, /actual_course_methods:actualCourseMethods/);
+  assert.match(dashboard, /lab_actual_course_methods:labCourseMethods/);
+  assert.match(dashboard, /lab_method_status:labMethodStatus/);
+  assert.match(journey, /labMethods:labMethodBlocks\|\|\[\]/, '研究室実測も同じ読取結果から渡す');
 });
 
 test('予想モデル・買い目・展示再取得・公開設定を変更しない', () => {

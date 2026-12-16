@@ -48,6 +48,65 @@ function usableRecords(value, {registration, forecast, at}) {
   return {records: kept, excluded};
 }
 
+export const LAB_METHOD_REVISION = 'LAB_COURSE_METHOD_1';
+export const LAB_STAT_SOURCE = 'RACER_LAB_STAT';
+
+/**
+ * 研究室実測(確定結果の累計)から、参照コースの1着率だけを別出典として補う。
+ * 保存集計にはコース別の決まり手内訳が無いため、決まり手と逃がしは作らない(未取得として明示)。
+ * 保存予想時点の集計とは母数も期間も違うので、同じ表の同じ行に混ぜない。
+ */
+export function buildLabCourseMethodStats({forecast, stats = [], readError = null} = {}) {
+  if (!forecast?.id || !forecast?.race_key) return null;
+  const boats = Array.isArray(forecast?.racer_evidence?.boats) ? forecast.racer_evidence.boats : [];
+  if (!boats.length) return null;
+  const byReg = new Map();
+  for (const row of Array.isArray(stats) ? stats : []) {
+    const reg = digits(row?.registration_number);
+    if (reg) byReg.set(reg, row);
+  }
+  const rows = boats.map(boat => {
+    const registration = digits(boat?.registration_number);
+    const course = rank(boat?.selected_course) ? boat.selected_course : null;
+    const row = {
+      boat_number: rank(boat?.boat_number) ? boat.boat_number : null,
+      registration_number: registration || null,
+      course, course_basis: boat?.selected_course_basis || null,
+      source: LAB_STAT_SOURCE, status: null, reason: null,
+      window_from: null, window_to: null, as_of: null, records: 0, excluded: 0,
+      sample: null, first: null, method_known: null, wins: null, losses: null, escape: null,
+    };
+    if (readError) return fail(row, 'LAB_READ_FAILED');
+    if (!/^\d{4}$/.test(registration)) return fail(row, 'IDENTITY_MISMATCH');
+    const stat = byReg.get(registration);
+    if (!stat) return fail(row, 'LAB_NO_STAT');
+    row.window_from = day(stat.period_from) ? stat.period_from : null;
+    row.window_to = day(stat.period_to) ? stat.period_to : null;
+    row.as_of = typeof stat.built_at === 'string' ? stat.built_at : null;
+    if (!course) return fail(row, 'NO_COURSE');
+    const bucket = stat?.counters?.course?.[String(course)] || null;
+    const runs = Number(bucket?.runs) || 0;
+    row.records = runs;
+    row.sample = runs;
+    row.first = Number(bucket?.wins) || 0;
+    if (!runs) return fail(row, 'LAB_NO_COURSE_RECORDS');
+    row.status = 'LAB_READY';
+    return row;
+  });
+  return {
+    revision: LAB_METHOD_REVISION,
+    source: LAB_STAT_SOURCE,
+    forecast_id: forecast.id,
+    forecast_revision: forecast.revision || null,
+    race_id: forecast.race_id || null,
+    race_key: forecast.race_key,
+    race_date: forecast.race_date,
+    stage: forecast.stage || null,
+    generated_at: forecast.generated_at || null,
+    boats: rows,
+  };
+}
+
 /**
  * 1予想ぶんの展開データ。艇ごとに「参照コース」(予想が使った進入)の内訳だけを返す。
  * 率は表示側で母数から計算し、ここでは件数だけを持つ(0件と未取得を区別できるようにする)。
