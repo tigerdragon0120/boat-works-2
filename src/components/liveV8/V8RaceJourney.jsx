@@ -155,7 +155,9 @@ export default function V8RaceJourney({race,onForecastSnapshots,onReloadSaved}) 
   const journey=useMemo(()=>selectV9LiveJourney({forecasts:data?.forecasts,replayForecasts:data?.replay_forecasts,baseMode,raceId:race?.id}),[data?.forecasts,data?.replay_forecasts,baseMode,race?.id]);
   const {dayBefore,pre,final,linked,baseline,legacy:legacyRecords}=journey;
   // Share the already-loaded saved records with the entry table; no second V8 read.
-  useEffect(()=>{onForecastSnapshots?.({race_id:race?.id,baseline,final});},[onForecastSnapshots,race?.id,baseline,final]);
+  // 展開データ(第5タブ)も同じ読取結果から渡す(追加取得なし)。
+  const methodBlocks=data?.actual_course_methods;
+  useEffect(()=>{onForecastSnapshots?.({race_id:race?.id,baseline,final,methods:methodBlocks||[]});},[onForecastSnapshots,race?.id,baseline,final,methodBlocks]);
   const currentRace=(data?.races || []).find(row=>row.id===race?.id || (row.race_key && row.race_key===race?.race_key)) || race;
   const ambiguous=(data?.ambiguous_race_keys || []).includes(currentRace?.race_key);
   const deadlineAt=timeMs(currentRace?.deadline);

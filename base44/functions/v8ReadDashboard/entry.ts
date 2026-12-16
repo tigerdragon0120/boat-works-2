@@ -7,6 +7,7 @@ import {SETTLEMENT_REVISION} from '../../shared/v8Settlement.js';
 import {selectDisplayOddsSnapshot} from '../../shared/v8DisplayOdds.js';
 import {buildV9HistoricalRows} from '../../shared/v9HistoricalResearch.js';
 import {readForecastReferences,readForecastBody} from '../../shared/v8ForecastReadStore.js';
+import {buildActualCourseMethodStats} from '../../shared/v8ActualCourseMethod.js';
 
 const compactRace=(r:any)=>({id:r.id,race_key:r.race_key,race_date:r.race_date,venue_code:r.venue_code,venue_name:r.venue_name||r.venue,race_number:r.race_number,deadline:r.deadline,status:r.status,exhibition_ready:r.exhibition_ready,is_womens:r.is_womens,series_name:r.series_name});
 // Verification consumes an index of immutable predictions, not the boat/source
@@ -252,12 +253,25 @@ export default async function(req:Request):Promise<Response>{
     const captured=new Set([...latest,...replayLatest].map(r=>r.race_key));
     phase='BUILD_PROGRESS';
     const progress=buildRaceProgress({races,forecasts:[...selected.values()],replayForecasts:[...replaySelected.values()],verifications:verified,replayVerifications:replayVerified,now,preferModelRevision});
+    // 展開データ(表示専用): 保存済み予想に付随する検証済み実進入の内訳を数える。
+    // 追加の取得はせず、既に読み込んだ予想本文だけを使う。失敗しても他の出力は変えない。
+    let actualCourseMethods:any[]=[];
+    if(mode==='race'){
+      try{
+        actualCourseMethods=[...new Set<string>([...selected.keys(),...replaySelected.keys()])]
+          .map(id=>bodies.get(id)).filter(Boolean)
+          .map((body:any)=>buildActualCourseMethodStats(body)).filter(Boolean);
+      }catch(error:any){
+        console.warn('[ACTUAL_COURSE_METHODS]',String(error?.message||error).slice(0,120));
+        actualCourseMethods=[];
+      }
+    }
     phase='BUILD_RESPONSE';
     const publicForecast=(f:any)=>({...publicOverview('V8RaceForecast',f),effective_status:currentDecision(f,racesById.get(f.race_id),now)});
     const publicVerification=(v:any)=>publicOverview('V8ForecastVerification',v);
     const payload={ok:true,mode,generated_at:new Date(now).toISOString(),race_date:dates[0]||races[0]?.race_date,
       races:races.map(compactRace),forecasts:[...selected.values()].map(row=>publicForecast(bodyOf(row))),
-      ...(mode==='race'?{display_odds:displayOdds,
+      ...(mode==='race'?{display_odds:displayOdds,actual_course_methods:actualCourseMethods,
         saved_display_odds:(()=>{
           // Last verified V9 price reference, separate from current snapshot.
           // The forecast's server creation time is the proof of availability,
