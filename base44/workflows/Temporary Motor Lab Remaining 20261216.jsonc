@@ -1,0 +1,56 @@
+{
+  "name": "Temporary Motor Lab Remaining 20261216",
+  "description": "Only remaining three venues, two per run, archive after use.",
+  "trigger": {
+    "condition": null,
+    "config": {
+      "trigger_type": "scheduled",
+      "events": [],
+      "schedule_mode": "one_time",
+      "cron_expression": null,
+      "one_time_date": "2026-12-31T15:00:00Z",
+      "timezone": "Asia/Tokyo",
+      "interval_value": null,
+      "interval_unit": null,
+      "interval_anchor": null,
+      "ends_type": "never",
+      "ends_on_date": null,
+      "ends_after_count": null
+    }
+  },
+  "definition": {
+    "document": {
+      "dsl": "1.0.0",
+      "name": "motor_recovery_remaining_20261216",
+      "version": "1.0.0",
+      "namespace": "base44"
+    },
+    "do": [
+      {
+        "rebuild": {
+          "call": "invoke_backend_function",
+          "with": {
+            "function_name": "motorLabAggregate",
+            "args": {
+              "action": "rebuild",
+              "dates": [
+                "2026-12-16"
+              ],
+              "venue_codes": [
+                "18",
+                "22",
+                "24"
+              ],
+              "meet_limit": 2,
+              "budget_ms": 45000
+            }
+          },
+          "then": "end",
+          "x-base44": {
+            "title": "\u5fb3\u5c71\u30fb\u798f\u5ca1\u30fb\u5927\u6751\u306e\u5fa9\u65e7"
+          }
+        }
+      }
+    ]
+  }
+}
