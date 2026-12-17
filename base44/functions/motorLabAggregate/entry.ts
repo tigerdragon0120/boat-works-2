@@ -1,14 +1,14 @@
 // モーター研究室の参照表(MotorLabMeet / MotorLabStat)を開催・日単位の実処理キューで更新する。
-//  - その日に走った開催を実処理し、完了台帳(MotorLabDay)に1日1行で残す
-//  - 完了は「対象日終了・全レース確定・全開催の実処理成功・書込確認済み」の時だけ。
-//    NO_SAMPLE / 未完 / 読取失敗 / 予算切れ / スキップ / 重複拒否は完了にしない
-//  - 開催カーソルは実処理できた開催の次を指す(選択数では進めない)
-//  - 既存行の読取失敗を [] として扱わない(重複作成の原因)。重複行は書かずに拒否として残す
-//  - 削除は集計が確定した時だけ。未確認では消さない
-//  - 開催は 場+開始日+シリーズ名 で検証。開始日が無い日別暫定は当日だけを範囲とし、推測で結合しない
-//  - 研究専用の節間評価(MeetConditionResearch)は確定前日までの保存結果・気象だけから作り、
-//    予想用の校正・activation・保存済み予想には書き込まない
-//  - 外部取得・全履歴走査・予想ロジックの変更はしない
+//  - その日に走った開催を実処理し、日×開催の受領書(per_meet_receipts)を MotorLabDay に置換保存する
+//  - 完了は「対象日終了・レースあり・全開催の受領書がqualified」の時だけ。
+//    NO_SAMPLE / 未確定 / 欠損 / 重複 / 拒否 / 読取失敗 / 予算切れ は完了キーにしない
+//  - 小さなバッチで分けても、日別の件数・研究行・ハッシュは受領書の合算で残す
+//  - 既存集計の実測最大日より古い対象日は、累積行(MotorLabStat/MotorLabMeet)を上書きせず
+//    日別参照と研究評価だけを書く(過去のrebuildで新しい累積を巻き戻さない)
+//  - 既存行の読取失敗を [] として扱わない。重複行は書かずに拒否として残す
+//  - 削除は行わない(未確認の削除・巻き戻しを避ける)
+//  - 研究専用の節間評価(MeetConditionResearch)は確定前日までの保存結果・気象だけから作る
+//  - 予想用の校正・activation・保存済み予想には書き込まない
 import {createClientFromRequest} from 'npm:@base44/sdk@0.8.60';
 import {readV8Rows, jstDate} from '../../shared/v8Repository.js';
 import {acquireLock, releaseLock} from '../../shared/concurrencyLock.js';
@@ -17,7 +17,7 @@ import {
   motorDayHash, motorDayOutcome, stableHash32,
 } from '../../shared/motorLab.js';
 import {shiftDate as shift, clampNumber as clamp, sanitizeDates, readByRaceIds, RATE_HINT} from '../../shared/labWindow.ts';
-import {MEET_RESEARCH_REVISION, buildResearchRows, researchCoverage} from '../../shared/meetResearch.js';
+import {MEET_RESEARCH_REVISION, buildResearchRows, researchCoverage, researchCutoff} from '../../shared/meetResearch.js';
 
 const RACE_FIELDS = ['id', 'race_key', 'race_date', 'venue_code', 'venue_name', 'race_number', 'series_name',
   'series_start_date', 'series_end_date', 'water_temp', 'wind_dir', 'status'];
@@ -26,16 +26,40 @@ const ENTRY_FIELDS = ['race_id', 'boat_number', 'registration_number', 'register
   'player_class', 'grade_class', 'motor_number', 'motor_2rate', 'motor_3rate', 'motor_f2_rate', 'motor_f3_rate',
   'exhibition_time', 'exhibition_st'];
 const STAT_FIELDS = ['id', 'motor_number', 'stats', 'official', 'data_status', 'revision', 'built_at'];
-const MEET_FIELDS = ['id', 'meet_row_key', 'status', 'content_hash'];
-const DAY_FIELDS = ['id', 'race_date', 'status', 'reason', 'revision', 'content_hash', 'meets_expected', 'meets_processed',
-  'meet_keys', 'pending_meets', 'slots', 'research_rows', 'research_status', 'applied_at', 'checked_at'];
+const MEET_FIELDS = ['id', 'meet_row_key', 'status', 'content_hash', 'measured_to', 'motor_count'];
+const DAY_FIELDS = ['id', 'race_date', 'status', 'reason', 'revision', 'content_hash', 'meet_keys', 'per_meet_receipts',
+  'meets_expected', 'meets_processed', 'pending_meets', 'slots', 'valid_finishes', 'races_pending', 'blocking_issues',
+  'reference_only_meets', 'research_rows', 'research_status', 'applied_at', 'checked_at'];
 const RESEARCH_FIELDS = ['id', 'research_key', 'status', 'races_observed', 'measured_to', 'revision', 'built_at'];
 const WX_FIELDS = ['race_id', 'race_key', 'kind', 'wind_speed', 'wave_height', 'water_temp', 'air_temp', 'wind_dir', 'quality', 'observed_at'];
 const WRITE_CHUNK = 200;
+// 完了を止める欠損・重複。結合できない艇の除外(出走表欠損など)は記録だけして止めない。
+const BLOCKING_ISSUES = new Set(['RESULT_MISSING', 'RESULT_BOATS_MISSING', 'DUPLICATE_AMBIGUOUS']);
 
 const countWritten = (value: any) => (Array.isArray(value) ? value.length
   : Array.isArray(value?.items) ? value.items.length : null);
 const dateList = (values: any[]) => [...new Set(values.filter((v) => typeof v === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(v)))].sort();
+const stableJson = (value: any): string => {
+  if (Array.isArray(value)) return `[${value.map(stableJson).join(',')}]`;
+  if (value && typeof value === 'object') {
+    return `{${Object.keys(value).sort().map((key) => `${JSON.stringify(key)}:${stableJson(value[key])}`).join(',')}}`;
+  }
+  return JSON.stringify(value ?? null);
+};
+
+/** 結果の確定判定。公式確定・対象Race整合・期待艇との実結合まで確認する。 */
+function resultState(race: any, result: any, entryKeys: Set<string>) {
+  if (!result || String(result.race_id) !== String(race.id)) return {resolved: false, reason: 'RESULT_MISSING'};
+  const status = String(result.result_status || '').toUpperCase();
+  if (result.is_finished !== true && status !== 'RESULT_FINAL') return {resolved: false, reason: 'RESULT_NOT_FINAL'};
+  const boats = Array.isArray(result.boats) ? result.boats : [];
+  if (boats.length < 4) return {resolved: false, reason: 'BOATS_INSUFFICIENT'};
+  // 期待艇(出走表)と実際に結合できる艇が4艇以上あることを確定の条件にする。
+  // 欠場・返還・失格は結果側の状態であり、結合できていれば欠損として扱わない。
+  const joined = boats.filter((boat: any) => entryKeys.has(`${race.id}|${Number(boat?.boat_number)}`)).length;
+  if (joined < 4) return {resolved: false, reason: 'ENTRY_NOT_JOINED'};
+  return {resolved: true, reason: null};
+}
 
 /** 1開催ぶんを実処理する。読取失敗・書込未確認は例外で止め、日を完了にしない。 */
 async function processMeet({sr, meet, date, budget, force}: any) {
@@ -50,12 +74,14 @@ async function processMeet({sr, meet, date, budget, force}: any) {
     {budget, maxPages: 6, sort: 'race_date', fields: RACE_FIELDS});
   const races = windowRaces.filter((race: any) => meetIdentity(race).meet_key === meet.meet_key);
   const dayRaces = races.filter((race: any) => race.race_date === date);
-  if (!races.length) {
-    return {meet_key: meet.meet_key, venue_code: meet.venue_code, status: 'NO_RACES', write_ok: false, reason: 'NO_RACES',
-      rejected: 0, removed: 0, updated: 0, created: 0, slots: 0, motors: 0,
-      research: {status: 'NOT_APPLICABLE', rows: 0},
-      day: {date, races: dayRaces.length, resolved: 0, pending: dayRaces.length, slots: 0, hash: null}};
-  }
+  const baseReceipt = {
+    meet_key: meet.meet_key, venue_code: meet.venue_code, venue_name: meet.venue_name || null,
+    meet_identity: meet.meet_identity, reference_only: false, qualified: false, reason: 'NO_RACES',
+    slots: 0, valid: 0, races: dayRaces.length, pending: dayRaces.length, research_rows: 0,
+    research_status: 'NOT_APPLICABLE', hash: null, updated: 0, created: 0, motors: 0, blocking_issues: 0,
+    checked_at: new Date().toISOString(),
+  };
+  if (!races.length) return {receipt: baseReceipt};
 
   const ids = races.map((race: any) => String(race.id));
   const [results, entries] = await Promise.all([
@@ -63,21 +89,31 @@ async function processMeet({sr, meet, date, budget, force}: any) {
     readByRaceIds(sr.RaceEntry, ids, ENTRY_FIELDS, budget, 8),
   ]);
   const resultByRace = new Map(results.map((row: any) => [String(row.race_id), row]));
-  const resolvedOf = (race: any) => {
-    const result: any = resultByRace.get(String(race.id));
-    return !!result && Array.isArray(result.boats) && result.boats.length >= 4;
-  };
-  const dayResolved = dayRaces.filter(resolvedOf).length;
+  const entryKeys = new Set(entries.map((row: any) => `${String(row.race_id)}|${Number(row.boat_number)}`));
+  const states = new Map<string, any>(dayRaces.map((race: any) => [String(race.id), resultState(race, resultByRace.get(String(race.id)), entryKeys)]));
+  const resolvedStates = [...states.values()].filter((state) => state.resolved);
+  const dayResolved = resolvedStates.length;
+  const pendingReasons = [...new Set([...states.values()].filter((state) => !state.resolved).map((state) => state.reason))];
+
   const {slots, issues, pending} = buildSlots({races, entries, results});
   const meetSlots = slots.filter((slot: any) => slot.meet_key === meet.meet_key);
   const daySlots = meetSlots.filter((slot: any) => slot.race_date === date);
+  const blockingIssues = issues.filter((issue: any) => BLOCKING_ISSUES.has(String(issue.reason)));
   const agg: any = aggregateMotors({slots: meetSlots, issues, meetMeta: {}});
   const builtAt = new Date().toISOString();
-  const hash = motorDayHash(meetSlots);
+  const dayHash = motorDayHash(daySlots);
 
-  // 既存行の読取は握りつぶさない(読めないまま作成すると重複行になる)。
+  // 既存の累積行(開催×モーター)を先に読む。読取失敗は握りつぶさない(重複作成の原因)。
   const existing = await readV8Rows(sr.MotorLabStat, {meet_key: meet.meet_key},
     {budget: Math.min(budget, Date.now() + 12000), maxPages: 4, fields: STAT_FIELDS});
+  const priorMeetRows = await readV8Rows(sr.MotorLabMeet, {meet_key: meet.meet_key},
+    {budget: Math.min(budget, Date.now() + 8000), maxPages: 1, fields: MEET_FIELDS});
+  // 同じ開催・同じ日の行が複数あるとどちらを正とするか決められない。書かずに未完了として残す。
+  if (priorMeetRows.length > 1) throw new Error('DUPLICATE_MEET_ROW');
+  const priorMeet: any = priorMeetRows[0] || null;
+  // 過去日の再実行で、より新しい実測を持つ累積行を巻き戻さない。日別参照と研究だけを書く。
+  const referenceOnly = !!priorMeet?.measured_to && String(priorMeet.measured_to) > String(date);
+
   const byMotor = new Map<number, any>();
   const duplicateMotors = new Set<number>();
   for (const row of existing) {
@@ -88,26 +124,27 @@ async function processMeet({sr, meet, date, budget, force}: any) {
   const updates: any[] = [];
   const creates: any[] = [];
   const rejected: any[] = [];
-  const written = new Set<number>();
-  for (const motor of agg.motors) {
-    const number = Number(motor.motor_number);
-    if (duplicateMotors.has(number)) { rejected.push({motor_number: number, reason: 'DUPLICATE_STAT_ROW'}); continue; }
-    const payload: any = {
-      ...motor,
-      data_status: motor.stats.runs > 0 ? 'READY' : 'NO_SAMPLE',
-      revision: MOTOR_LAB_REVISION,
-      built_at: builtAt,
-    };
-    const prior: any = byMotor.get(number);
-    if (prior?.id) {
-      // 実測と公式値・版が前回と同じなら書かない(読取・書込の負荷を抑える)。
-      const same = !force && prior.revision === MOTOR_LAB_REVISION
-        && JSON.stringify(prior.stats) === JSON.stringify(motor.stats)
-        && JSON.stringify(prior.official) === JSON.stringify(motor.official);
-      if (!same) { updates.push({id: prior.id, ...payload}); written.add(number); }
-    } else {
-      creates.push(payload);
-      written.add(number);
+  const expectedWritten = new Map<number, any>();
+  if (!referenceOnly) {
+    for (const motor of agg.motors) {
+      const number = Number(motor.motor_number);
+      if (duplicateMotors.has(number)) { rejected.push({motor_number: number, reason: 'DUPLICATE_STAT_ROW'}); continue; }
+      const payload: any = {
+        ...motor,
+        data_status: motor.stats.runs > 0 ? 'READY' : 'NO_SAMPLE',
+        revision: MOTOR_LAB_REVISION,
+        built_at: builtAt,
+      };
+      const prior: any = byMotor.get(number);
+      if (prior?.id) {
+        const same = !force && prior.revision === MOTOR_LAB_REVISION
+          && JSON.stringify(prior.stats) === JSON.stringify(motor.stats)
+          && JSON.stringify(prior.official) === JSON.stringify(motor.official);
+        if (!same) { updates.push({id: prior.id, ...payload}); expectedWritten.set(number, payload); }
+      } else {
+        creates.push(payload);
+        expectedWritten.set(number, payload);
+      }
     }
   }
   const writeStats = async (rows: any[], kind: 'bulkUpdate' | 'bulkCreate') => {
@@ -121,53 +158,46 @@ async function processMeet({sr, meet, date, budget, force}: any) {
     }
     return unknown;
   };
-  const unknownStats = (await writeStats(updates, 'bulkUpdate')) || (await writeStats(creates, 'bulkCreate'));
-  // 戻り値が件数を返さない実装では、書いたモーターを読み戻して照合する。
-  if (unknownStats && written.size) {
+  // 更新と作成は必ず両方を実行する(短絡評価で作成が飛ばないようにする)。
+  const unknownUpdates = await writeStats(updates, 'bulkUpdate');
+  const unknownCreates = await writeStats(creates, 'bulkCreate');
+  // 戻り値が件数を返さない実装では、書いたモーターを読み戻して内容まで照合する。
+  if ((unknownUpdates || unknownCreates) && expectedWritten.size) {
     const verify = await readV8Rows(sr.MotorLabStat, {meet_key: meet.meet_key},
-      {budget: Math.min(budget, Date.now() + 12000), maxPages: 4, fields: ['motor_number', 'built_at', 'revision']});
-    for (const number of written) {
+      {budget: Math.min(budget, Date.now() + 12000), maxPages: 4, fields: ['motor_number', 'stats', 'official', 'revision', 'built_at']});
+    for (const [number, expected] of expectedWritten) {
       const row: any = verify.find((item: any) => Number(item.motor_number) === number);
-      if (!row || row.built_at !== builtAt || row.revision !== MOTOR_LAB_REVISION) throw new Error('WRITE_NOT_CONFIRMED');
+      if (!row || row.revision !== MOTOR_LAB_REVISION
+        || stableJson(row.stats) !== stableJson(expected.stats)
+        || stableJson(row.official) !== stableJson(expected.official)) {
+        throw new Error('WRITE_NOT_CONFIRMED');
+      }
     }
   }
-
-  // 削除は「全レース確定・結合問題なし・実測あり・重複拒否なし」の時だけ。未確認では消さない。
+  // 削除は行わない(未確認の削除・過去日の巻き戻しを避ける)。件数だけ残す。
   const keep = new Set(agg.motors.map((motor: any) => Number(motor.motor_number)));
-  const staleIds = existing.filter((row: any) => !keep.has(Number(row.motor_number))).map((row: any) => row.id);
-  const canRemove = races.every(resolvedOf) && pending.length === 0 && meetSlots.length > 0 && rejected.length === 0;
-  const removable = canRemove ? staleIds : [];
-  if (removable.length) {
-    await sr.MotorLabStat.deleteMany({id: {$in: removable}});
-    const still = await readV8Rows(sr.MotorLabStat, {id: {$in: removable}},
-      {budget: Math.min(budget, Date.now() + 8000), maxPages: 1, fields: ['id']});
-    if (still.length) throw new Error('WRITE_NOT_CONFIRMED');
-  }
+  const staleRows = existing.filter((row: any) => !keep.has(Number(row.motor_number))).length;
 
-  const meetRow: any = meetSummaryRow({
-    venueCode: meet.venue_code, venueName: meet.venue_name, meetKey: meet.meet_key, meetStart: meet.meet_start,
-    identity: meet.meet_identity, seriesName: meet.series_name,
-    slots: meetSlots, motors: agg.motors, raceDates: races.map((race: any) => race.race_date),
-    issues, pendingCount: pending.length, builtAt,
-  });
-  meetRow.status = agg.motors.length ? (issues.length || pending.length ? 'PARTIAL' : 'READY') : 'NO_SAMPLE';
-  meetRow.revision = MOTOR_LAB_REVISION;
-  meetRow.content_hash = hash;
-  meetRow.time_median = agg.meet.time_median ?? null;
-  meetRow.short_lap_suspects = agg.meet.short_lap_suspects || [];
-  meetRow.abnormal_time_races = agg.meet.abnormal_time_races || [];
-  meetRow.meet_avg_finish = agg.meet.meet_avg_finish ?? null;
-
-  // 研究専用の節間評価(確定前日までの保存結果・気象だけを使う)。
+  // 研究専用の節間評価。気象観測はv9の純関数が配列を期待するため、race_id ごとに配列で渡す。
   let research: any = {status: 'NOT_APPLICABLE', rows: 0, coverage: null, error: null};
   if (daySlots.length) {
-    const observationsByRace = new Map<string, any>();
+    const cutoffMs = Date.parse(researchCutoff(date));
+    const observationsByRace = new Map<string, any[]>();
     try {
       const wxRows = await readV8Rows(sr.V7WeatherObservation, {race_date: {$gte: start, $lte: shift(date, -1)}, kind: 'RESULT_ACTUAL'},
         {budget: Math.min(budget, Date.now() + 8000), maxPages: 4, fields: WX_FIELDS});
       for (const row of wxRows) {
         const key = String(row.race_id || '');
-        if (key) observationsByRace.set(key, row);
+        if (!key) continue;
+        // 評価時点より後に観測された値は使わない(訂正は新しい観測として残す)。
+        const at = Date.parse(String(row.observed_at || ''));
+        if (Number.isFinite(at) && at > cutoffMs) continue;
+        const list = observationsByRace.get(key) || [];
+        list.push(row);
+        observationsByRace.set(key, list);
+      }
+      for (const list of observationsByRace.values()) {
+        list.sort((a: any, b: any) => (Date.parse(String(b.observed_at || '')) || 0) - (Date.parse(String(a.observed_at || '')) || 0));
       }
     } catch {
       // 気象が読めない時は環境補正なしで評価する(値を補間しない)。
@@ -215,74 +245,108 @@ async function processMeet({sr, meet, date, budget, force}: any) {
       research = {status: 'UNCONFIRMED', rows: 0, coverage: built.coverage, error: message.slice(0, 120)};
     }
   }
-  meetRow.research_rows = research.rows;
-  meetRow.research_status = research.status;
 
-  const priorMeet = await readV8Rows(sr.MotorLabMeet, {meet_row_key: meetRow.meet_row_key},
-    {budget: Math.min(budget, Date.now() + 8000), maxPages: 1, fields: MEET_FIELDS});
-  // 同じ開催の行が複数あるとどちらを更新するか決められない。書かずに未完了として残す。
-  if (priorMeet.length > 1) throw new Error('DUPLICATE_MEET_ROW');
-  const saved: any = priorMeet[0]?.id
-    ? await sr.MotorLabMeet.update(priorMeet[0].id, meetRow)
-    : await sr.MotorLabMeet.create(meetRow);
-  if (!saved?.id || (saved.content_hash != null && saved.content_hash !== hash)
-    || (saved.status != null && saved.status !== meetRow.status)) throw new Error('WRITE_NOT_CONFIRMED');
+  let meetStatus = 'NO_SAMPLE';
+  if (!referenceOnly) {
+    const meetRow: any = meetSummaryRow({
+      venueCode: meet.venue_code, venueName: meet.venue_name, meetKey: meet.meet_key, meetStart: meet.meet_start,
+      identity: meet.meet_identity, seriesName: meet.series_name,
+      slots: meetSlots, motors: agg.motors, raceDates: races.map((race: any) => race.race_date),
+      issues, pendingCount: pending.length, builtAt,
+    });
+    meetRow.status = agg.motors.length ? (issues.length || pending.length ? 'PARTIAL' : 'READY') : 'NO_SAMPLE';
+    meetRow.revision = MOTOR_LAB_REVISION;
+    meetRow.content_hash = motorDayHash(meetSlots);
+    meetRow.time_median = agg.meet.time_median ?? null;
+    meetRow.short_lap_suspects = agg.meet.short_lap_suspects || [];
+    meetRow.abnormal_time_races = agg.meet.abnormal_time_races || [];
+    meetRow.meet_avg_finish = agg.meet.meet_avg_finish ?? null;
+    meetRow.research_rows = research.rows;
+    meetRow.research_status = research.status;
+    const saved: any = priorMeet?.id
+      ? await sr.MotorLabMeet.update(priorMeet.id, meetRow)
+      : await sr.MotorLabMeet.create(meetRow);
+    if (!saved?.id || (saved.content_hash != null && saved.content_hash !== meetRow.content_hash)
+      || (saved.status != null && saved.status !== meetRow.status)) throw new Error('WRITE_NOT_CONFIRMED');
+    meetStatus = meetRow.status;
+  } else {
+    meetStatus = 'REFERENCE_ONLY';
+  }
 
+  const qualified = referenceOnly
+    ? research.status !== 'UNCONFIRMED'
+    : rejected.length === 0 && research.status !== 'UNCONFIRMED' && daySlots.length > 0
+      && (dayRaces.length - dayResolved) === 0 && blockingIssues.length === 0;
+  const reason = qualified ? (referenceOnly ? 'REFERENCE_ONLY' : null)
+    : rejected.length ? 'MOTOR_WRITE_REJECTED'
+      : research.status === 'UNCONFIRMED' ? 'RESEARCH_UNCONFIRMED'
+        : blockingIssues.length ? 'DATA_INCOMPLETE'
+          : !daySlots.length ? 'NO_SAMPLE'
+            : 'RACES_PENDING';
   return {
-    meet_key: meet.meet_key, venue_code: meet.venue_code, venue_name: meet.venue_name,
-    meet_identity: meet.meet_identity, status: meetRow.status,
-    // 重複拒否・研究評価の書込未確認がある開催は「実処理できた」と数えない。
-    write_ok: rejected.length === 0 && research.status !== 'UNCONFIRMED',
-    rejected: rejected.length, rejected_rows: rejected.slice(0, 5),
-    removed: removable.length, removal_skipped: !canRemove && staleIds.length > 0,
-    updated: updates.length, created: creates.length,
-    slots: meetSlots.length, motors: agg.motors.length, issues: issues.length,
-    research: {status: research.status, rows: research.rows,
-      measured_from: research.coverage?.measured_from || null, measured_to: research.coverage?.measured_to || null,
-      capped: research.coverage?.capped === true, error: research.error},
-    day: {date, races: dayRaces.length, resolved: dayResolved, pending: dayRaces.length - dayResolved,
+    receipt: {
+      meet_key: meet.meet_key, venue_code: meet.venue_code, venue_name: meet.venue_name || null,
+      meet_identity: meet.meet_identity, status: meetStatus, reference_only: referenceOnly,
+      qualified, reason,
       slots: daySlots.length, valid: daySlots.filter((slot: any) => slot.finish != null).length,
-      hash: motorDayHash(daySlots)},
+      races: dayRaces.length, pending: dayRaces.length - dayResolved, pending_reasons: pendingReasons,
+      research_rows: research.rows, research_status: research.status,
+      research_measured_from: research.coverage?.measured_from || null,
+      research_measured_to: research.coverage?.measured_to || null,
+      hash: dayHash, updated: updates.length, created: creates.length, motors: agg.motors.length,
+      rejected: rejected.length, rejected_rows: rejected.slice(0, 5), blocking_issues: blockingIssues.length,
+      stale_rows: staleRows, checked_at: builtAt,
+    },
   };
 }
 
-/** 日別の完了台帳を保存する(1日1行。重複行がある日は書かない)。 */
-async function saveDay({sr, date, outcome, hash, meets, results, races, budget, prevRows, previouslyProcessed}: any) {
+/** 日別の完了台帳を保存する(1日1行)。受領書は対象開催だけ置換し、他は引き継いで合算する。 */
+async function saveDay({sr, date, outcome, meetKeys, receipts, races, prevRows, budget}: any) {
   const priorRows = prevRows === undefined
     ? await readV8Rows(sr.MotorLabDay, {race_date: date},
       {budget: Math.min(budget, Date.now() + 8000), maxPages: 1, fields: DAY_FIELDS})
     : prevRows;
   if (priorRows.length > 1) return {status: 'PARTIAL', reason: 'DUPLICATE_DAY_ROW', id: null};
   const prior: any = priorRows[0] || null;
+  const keepPrior = !!prior && String(prior.revision || '') === MOTOR_LAB_REVISION
+    && prior.per_meet_receipts && typeof prior.per_meet_receipts === 'object';
+  const merged: any = {};
+  for (const key of meetKeys) {
+    const next = receipts.find((receipt: any) => receipt.meet_key === key);
+    // 再確認で不合格になった開催は、以前の合格受領書を残さず降格する。
+    if (next) merged[key] = next;
+    else if (keepPrior && prior.per_meet_receipts[key]) merged[key] = prior.per_meet_receipts[key];
+  }
+  const values = meetKeys.map((key: string) => merged[key]).filter(Boolean);
+  const confirmed = values.filter((receipt: any) => receipt.qualified);
   const status = outcome.complete ? 'APPLIED' : 'PARTIAL';
-  const research = results.map((row: any) => row.research).filter(Boolean);
-  const confirmed = new Set<string>([...(previouslyProcessed || []),
-    ...results.filter((row: any) => row.write_ok).map((row: any) => row.meet_key)]);
   const now = new Date().toISOString();
   const payload: any = {
     race_date: date,
     revision: MOTOR_LAB_REVISION,
     status,
     reason: outcome.reason,
-    content_hash: hash,
+    per_meet_receipts: merged,
+    content_hash: stableHash32(meetKeys.map((key: string) => `${key}:${merged[key]?.hash || ''}`).sort().join(';')),
     previous_hash: prior?.content_hash || null,
-    meet_keys: meets.map((meet: any) => meet.meet_key),
-    meets_expected: meets.length,
-    meets_processed: confirmed.size,
-    pending_meets: meets.map((meet: any) => meet.meet_key)
-      .filter((key: string) => !confirmed.has(key)),
+    meet_keys: meetKeys,
+    meets_expected: meetKeys.length,
+    meets_processed: confirmed.length,
+    pending_meets: meetKeys.filter((key: string) => !merged[key]?.qualified),
+    reference_only_meets: values.filter((receipt: any) => receipt.reference_only).length,
     races: races.length,
-    races_pending: results.reduce((sum: number, row: any) => sum + (row.day?.pending || 0), 0),
-    slots: results.reduce((sum: number, row: any) => sum + (row.day?.slots || 0), 0),
-    valid_finishes: results.reduce((sum: number, row: any) => sum + (row.day?.valid || 0), 0),
-    motors_written: results.reduce((sum: number, row: any) => sum + (row.updated || 0) + (row.created || 0), 0),
-    research_rows: research.reduce((sum: number, row: any) => sum + (row.rows || 0), 0),
-    research_status: !research.length ? 'NOT_APPLICABLE'
-      : research.some((row: any) => row.status === 'UNCONFIRMED') ? 'UNCONFIRMED' : 'CONFIRMED',
-    research_measured_from: dateList(research.map((row: any) => row.measured_from))[0] || null,
-    research_measured_to: dateList(research.map((row: any) => row.measured_to)).at(-1) || null,
-    measured_from: results.some((row: any) => (row.day?.slots || 0) > 0) ? date : null,
-    measured_to: results.some((row: any) => (row.day?.slots || 0) > 0) ? date : null,
+    races_pending: values.reduce((sum: number, receipt: any) => sum + (Number(receipt.pending) || 0), 0),
+    slots: values.reduce((sum: number, receipt: any) => sum + (Number(receipt.slots) || 0), 0),
+    valid_finishes: values.reduce((sum: number, receipt: any) => sum + (Number(receipt.valid) || 0), 0),
+    blocking_issues: values.reduce((sum: number, receipt: any) => sum + (Number(receipt.blocking_issues) || 0), 0),
+    motors_written: values.reduce((sum: number, receipt: any) => sum + (Number(receipt.updated) || 0) + (Number(receipt.created) || 0), 0),
+    research_rows: values.reduce((sum: number, receipt: any) => sum + (Number(receipt.research_rows) || 0), 0),
+    research_status: !values.length ? 'NOT_APPLICABLE'
+      : values.some((receipt: any) => receipt.research_status === 'UNCONFIRMED') ? 'UNCONFIRMED' : 'CONFIRMED',
+    research_measured_from: dateList(values.map((receipt: any) => receipt.research_measured_from))[0] || null,
+    research_measured_to: dateList(values.map((receipt: any) => receipt.research_measured_to)).at(-1) || null,
+    measured_from: values.some((receipt: any) => (Number(receipt.slots) || 0) > 0) ? date : null,
+    measured_to: values.some((receipt: any) => (Number(receipt.slots) || 0) > 0) ? date : null,
     checked_at: now,
     applied_at: outcome.complete ? now : (prior?.applied_at || null),
   };
@@ -295,14 +359,17 @@ async function saveDay({sr, date, outcome, hash, meets, results, races, budget, 
 async function applyDate({sr, date, budget, force, today, meetLimit, cursor}: any) {
   const races = await readV8Rows(sr.Race, {race_date: date},
     {budget, maxPages: 5, fields: RACE_FIELDS});
-  // 前回の完了台帳。既に確認済みの開催は「未処理」に数え直さない(小バッチで分割実行できるようにする)。
+  // 前回の台帳(受領書)を引き継ぎ、小さなバッチでも日単位で完了できるようにする。
   const prevRows = await readV8Rows(sr.MotorLabDay, {race_date: date},
     {budget: Math.min(budget, Date.now() + 8000), maxPages: 1, fields: DAY_FIELDS});
+  const prevDay: any = prevRows.length === 1 && String(prevRows[0].revision || '') === MOTOR_LAB_REVISION ? prevRows[0] : null;
+  const prevReceipts: any = prevDay?.per_meet_receipts && typeof prevDay.per_meet_receipts === 'object' ? prevDay.per_meet_receipts : {};
+
   if (!races.length) {
     const outcome = motorDayOutcome({date, today, races: 0});
-    const day = await saveDay({sr, date, outcome, hash: motorDayHash([]), meets: [], results: [], races, budget, prevRows});
-    return {date, status: day.status, complete: outcome.complete, reason: outcome.reason,
-      races: 0, meets: 0, meets_processed: 0, pending_meets: [], next_cursor: 0, slots: 0, research_rows: 0};
+    const day = await saveDay({sr, date, outcome, meetKeys: [], receipts: [], races, prevRows, budget});
+    return {date, status: day.status, complete: false, reason: outcome.reason, races: 0, meets: 0,
+      meets_processed: 0, pending_meets: [], next_cursor: 0, slots: 0, research_rows: 0};
   }
 
   const meetMap = new Map<string, any>();
@@ -320,19 +387,17 @@ async function applyDate({sr, date, budget, force, today, meetLimit, cursor}: an
     });
   }
   const ordered = [...meetMap.values()].sort((a: any, b: any) => String(a.meet_key).localeCompare(String(b.meet_key)));
-  const prevDay: any = prevRows.length === 1 && String(prevRows[0].revision || '') === MOTOR_LAB_REVISION ? prevRows[0] : null;
-  const prevPending = new Set<string>(prevDay && Array.isArray(prevDay.pending_meets) ? prevDay.pending_meets : []);
-  const previouslyProcessed = (prevDay && Array.isArray(prevDay.meet_keys) ? prevDay.meet_keys : [])
-    .filter((key: string) => !prevPending.has(key) && ordered.some((meet: any) => meet.meet_key === key));
+  const meetKeys = ordered.map((meet: any) => meet.meet_key);
   const startIndex = ordered.length ? (Number(cursor) || 0) % ordered.length : 0;
   const rotated = [...ordered.slice(startIndex), ...ordered.slice(0, startIndex)];
   const picked = rotated.slice(0, meetLimit);
-  const results: any[] = [];
+  const receipts: any[] = [];
   let stopped: string | null = null;
   for (const meet of picked) {
     if (Date.now() > budget - 14000) { stopped = 'TIME_BUDGET'; break; }
     try {
-      results.push(await processMeet({sr, meet, date, budget, force}));
+      const result: any = await processMeet({sr, meet, date, budget, force});
+      receipts.push(result.receipt);
     } catch (error: any) {
       const message = String(error?.message || error);
       if (message === 'BUDGET') { stopped = 'TIME_BUDGET'; break; }
@@ -344,27 +409,23 @@ async function applyDate({sr, date, budget, force, today, meetLimit, cursor}: an
     }
   }
 
-  const confirmedKeys = new Set<string>([...previouslyProcessed,
-    ...results.filter((row: any) => row.write_ok).map((row: any) => row.meet_key)]);
-  const pendingMeets = ordered.map((meet: any) => meet.meet_key).filter((key: string) => !confirmedKeys.has(key));
-  const slots = results.reduce((sum: number, row: any) => sum + (row.day?.slots || 0), 0);
-  const rejected = results.reduce((sum: number, row: any) => sum + (row.rejected || 0), 0);
-  const outcome = motorDayOutcome({
-    date, today, races: races.length, meets: ordered.length, meetsProcessed: confirmedKeys.size,
-    pendingMeets: pendingMeets.length,
-    pendingRaces: results.reduce((sum: number, row: any) => sum + (row.day?.pending || 0), 0),
-    slots, rejected, stopped, writeConfirmed: true,
-    researchUnconfirmed: results.some((row: any) => row.research?.status === 'UNCONFIRMED'),
-  });
-  const hash = stableHash32(results.map((row: any) => row.day?.hash || '').sort().join(';'));
-  const day = await saveDay({sr, date, outcome, hash, meets: ordered, results, races, budget, prevRows, previouslyProcessed});
-  // 開催カーソルは「実処理できた開催の次」を指す(選択数では進めない)。
-  const firstPending = ordered.findIndex((meet: any) => !confirmedKeys.has(meet.meet_key));
+  // 今回の受領書と前回の受領書を合わせて日を判定する。
+  const mergedView: any = {};
+  for (const key of meetKeys) if (prevReceipts[key]) mergedView[key] = prevReceipts[key];
+  for (const receipt of receipts) mergedView[receipt.meet_key] = receipt;
+  let outcome = motorDayOutcome({date, today, races: races.length, meetKeys, receipts: mergedView});
+  if (stopped && !outcome.complete) outcome = {complete: false, reason: stopped};
+  const day = await saveDay({sr, date, outcome, meetKeys, receipts, races, prevRows, budget});
+  const confirmed = meetKeys.filter((key: string) => mergedView[key]?.qualified);
+  // 開催カーソルは「受領書がqualifiedになった開催の次」を指す(選択数では進めない)。
+  const firstPending = meetKeys.findIndex((key: string) => !mergedView[key]?.qualified);
   return {
     date, status: day.status, complete: outcome.complete, reason: outcome.reason,
-    races: races.length, meets: ordered.length, meets_processed: confirmedKeys.size,
-    pending_meets: pendingMeets.slice(0, 24), next_cursor: firstPending >= 0 ? firstPending : 0,
-    slots, research_rows: results.reduce((sum: number, row: any) => sum + (row.research?.rows || 0), 0),
+    races: races.length, meets: meetKeys.length, meets_processed: confirmed.length,
+    pending_meets: meetKeys.filter((key: string) => !mergedView[key]?.qualified).slice(0, 24),
+    next_cursor: firstPending >= 0 ? firstPending : 0,
+    slots: meetKeys.reduce((sum: number, key: string) => sum + (Number(mergedView[key]?.slots) || 0), 0),
+    research_rows: meetKeys.reduce((sum: number, key: string) => sum + (Number(mergedView[key]?.research_rows) || 0), 0),
     stopped,
   };
 }
@@ -384,6 +445,7 @@ async function planDates({sr, dates, budget, today}: any) {
     const dayRows = await readV8Rows(sr.MotorLabDay, {race_date: date},
       {budget: Math.min(budget, Date.now() + 6000), maxPages: 1, fields: DAY_FIELDS});
     const day: any = dayRows.length === 1 ? dayRows[0] : null;
+    const receipts: any = day?.per_meet_receipts && typeof day.per_meet_receipts === 'object' ? day.per_meet_receipts : {};
     const meetRows = meetKeys.length
       ? await readV8Rows(sr.MotorLabMeet, {meet_key: {$in: meetKeys.slice(0, 24)}},
         {budget: Math.min(budget, Date.now() + 8000), maxPages: 2,
@@ -402,8 +464,16 @@ async function planDates({sr, dates, budget, today}: any) {
       day_rows: dayRows.length,
       day: day ? {status: day.status, reason: day.reason || null, revision: day.revision || null,
         meets_expected: day.meets_expected ?? null, meets_processed: day.meets_processed ?? null,
-        slots: day.slots ?? null, research_rows: day.research_rows ?? null,
-        research_status: day.research_status || null, checked_at: day.checked_at || null} : null,
+        slots: day.slots ?? null, valid_finishes: day.valid_finishes ?? null, races_pending: day.races_pending ?? null,
+        blocking_issues: day.blocking_issues ?? null, reference_only_meets: day.reference_only_meets ?? null,
+        research_rows: day.research_rows ?? null, research_status: day.research_status || null,
+        checked_at: day.checked_at || null} : null,
+      receipts: meetKeys.map((key) => {
+        const receipt = receipts[key];
+        return {meet_key: key, qualified: receipt?.qualified === true, reason: receipt?.reason || null,
+          slots: receipt?.slots ?? null, pending: receipt?.pending ?? null, research_rows: receipt?.research_rows ?? null,
+          reference_only: receipt?.reference_only === true};
+      }),
       meets: meetRows.map((row: any) => ({meet_key: row.meet_key, identity: row.meet_identity || null,
         status: row.status || null, measured_from: row.measured_from || null, measured_to: row.measured_to || null,
         measured_races: row.measured_races ?? null, motor_count: row.motor_count ?? null,
@@ -445,9 +515,11 @@ async function audit({sr, budget, ctrl, today}: any) {
   return {
     audited_at: new Date().toISOString(),
     last_date: ctrl?.last_date || null,
+    last_checked_date: ctrl?.last_checked_date || null,
     first_date: ctrl?.first_date || null,
     meet_cursor: ctrl?.meet_cursor ?? null,
     processed_dates: [...processed].sort().slice(-14),
+    skipped_dates: Array.isArray(ctrl?.skipped_dates) ? ctrl.skipped_dates : [],
     unprocessed_dates: Array.isArray(ctrl?.unprocessed_dates) ? ctrl.unprocessed_dates : [],
     pending_meets: Array.isArray(ctrl?.pending_meets) ? ctrl.pending_meets.slice(0, 24) : [],
     recent,
@@ -498,6 +570,7 @@ export default async function (req: Request): Promise<Response> {
       {budget: Math.min(budget, Date.now() + 8000), maxPages: 1});
     const ctrl: any = control[0] || null;
     const processed: string[] = Array.isArray(ctrl?.processed_dates) ? ctrl.processed_dates : [];
+    const checkedCursor: string | null = ctrl?.last_checked_date || ctrl?.last_date || null;
 
     let dates: string[] = [];
     let cursorNext: string | null = null;
@@ -506,7 +579,7 @@ export default async function (req: Request): Promise<Response> {
       const yesterday = shift(today, -1);
       // 昨日・一昨日の確定結果を毎回優先して再確認する(後着・訂正を拾う)。
       const recheck = [yesterday, shift(today, -2)];
-      const from: string = body?.from_date || (ctrl?.last_date ? shift(ctrl.last_date, 1) : shift(today, -maxDays));
+      const from: string = body?.from_date || (checkedCursor ? shift(checkedCursor, 1) : shift(today, -maxDays));
       const gap: string[] = [];
       for (let d = from; d <= yesterday && gap.length < maxDays; d = shift(d, 1)) gap.push(d);
       // 未完了の日は古い順に先頭2日までを優先して再開する(滞留させない)。
@@ -537,7 +610,7 @@ export default async function (req: Request): Promise<Response> {
     const summary: any = {
       ok: true, action, revision: MOTOR_LAB_REVISION, dates: dates.length, per_date: [],
       completed_dates: [], incomplete_dates: [], meets: 0, meets_skipped: 0,
-      slots: 0, research_rows: 0, motors_updated: 0, motors_created: 0,
+      slots: 0, research_rows: 0,
     };
     const dayResults: any[] = [];
     let stopped: string | null = null;
@@ -583,11 +656,15 @@ export default async function (req: Request): Promise<Response> {
     const completed = summary.completed_dates;
     const demoted = dates.filter((date) => processed.includes(date) && !completed.includes(date));
     const processedDates = [...new Set([...processed.filter((date) => !demoted.includes(date)), ...completed])].sort();
-    // カーソルは完了した最終日まで。誤って飛んだカーソルは確定日まで戻す。
     const latest = processedDates.slice().sort().at(-1) || null;
     let lastDate: string | null = ctrl?.last_date || null;
+    // 誤って飛んだカーソルは確定日まで戻す。
     if (lastDate && latest && lastDate > latest) lastDate = latest;
     if (latest && (!lastDate || latest > lastDate)) lastDate = latest;
+    // 判定済みの最終日(レース0件の日も含む)。last_date(完了)とは区別する。
+    const checkedDates = dateList([...dates]);
+    const lastChecked = checkedDates.at(-1) || checkedCursor || null;
+    const skippedNew = summary.incomplete_dates.filter((row: any) => row.reason === 'NO_RACES').map((row: any) => row.date);
     const pendingMeets = dayResults
       .filter((row: any) => !row.complete)
       .flatMap((row: any) => row.pending_meets.map((key: string) => ({date: row.date, meet_key: key, reason: row.reason || null})))
@@ -601,8 +678,10 @@ export default async function (req: Request): Promise<Response> {
       built_at: new Date().toISOString(),
       last_summary: summary,
       processed_dates: processedDates.slice(-200),
+      skipped_dates: [...new Set([...(Array.isArray(ctrl?.skipped_dates) ? ctrl.skipped_dates : []), ...skippedNew])]
+        .filter((date) => !completed.includes(date)).sort().slice(-400),
       unprocessed_dates: [...new Set([...(Array.isArray(ctrl?.unprocessed_dates) ? ctrl.unprocessed_dates : []),
-        ...summary.incomplete_dates.map((row: any) => row.date)])]
+        ...summary.incomplete_dates.filter((row: any) => row.reason !== 'NO_RACES').map((row: any) => row.date)])]
         .filter((date) => !completed.includes(date)).sort().slice(-400),
       pending_meets: pendingMeets,
       meet_cursor: lastDay ? lastDay.next_cursor : (Number(ctrl?.meet_cursor) || 0),
@@ -612,10 +691,12 @@ export default async function (req: Request): Promise<Response> {
     };
     if (action === 'backfill') {
       payload.last_date = ctrl?.last_date || lastDate;
+      payload.last_checked_date = lastChecked;
       payload.first_date = [ctrl?.first_date, ...completed].filter(Boolean).sort()[0] || null;
       payload.backfill_cursor = cursorNext ?? ctrl?.backfill_cursor ?? null;
     } else {
       payload.last_date = lastDate;
+      payload.last_checked_date = lastChecked;
       payload.first_date = [ctrl?.first_date, ...completed].filter(Boolean).sort()[0] || null;
       payload.backfill_cursor = ctrl?.backfill_cursor || null;
     }

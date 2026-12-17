@@ -429,24 +429,20 @@ export function motorDayHash(slots = []) {
 }
 
 /**
- * 日次の完了判定。NO_SAMPLE・未完・読取失敗・予算切れ・スキップ・重複拒否は完了にしない。
- * 対象日のレースが0件と確認できた時だけ「確定非開催」として完了にする。
+ * 日次の完了判定。日×開催の受領書(per_meet_receipts)だけで決める。
+ *  - 対象日終了・レースあり・全開催の受領書が揃う・全受領書がqualified、の4条件のみ
+ *  - NO_SAMPLE / 未確定 / 欠損 / 重複 / 拒否 / 読取失敗 / 予算切れ はqualifiedにしない
+ *  - レースが0件の日は「非開催」と確定できないため完了にしない(NO_RACES)
  */
-export function motorDayOutcome({
-  date, today, races = 0, meets = 0, meetsProcessed = 0, pendingMeets = 0,
-  pendingRaces = 0, slots = 0, rejected = 0, stopped = null, writeConfirmed = true,
-  researchUnconfirmed = false,
-} = {}) {
+export function motorDayOutcome({date, today, races = 0, meetKeys = [], receipts = {}} = {}) {
   if (String(date) >= String(today)) return {complete: false, reason: 'DAY_NOT_ENDED'};
-  if (!races) return {complete: true, reason: 'CONFIRMED_NON_HELD'};
-  if (stopped) return {complete: false, reason: stopped};
-  // 重複行などで書けなかった開催は、スキップより具体的な理由として先に示す。
-  if (rejected > 0) return {complete: false, reason: 'MOTOR_WRITE_REJECTED'};
-  if (pendingMeets > 0) return {complete: false, reason: 'MEET_PENDING'};
-  if (meetsProcessed < meets) return {complete: false, reason: 'MEET_UNPROCESSED'};
-  if (pendingRaces > 0) return {complete: false, reason: 'RACES_PENDING'};
-  if (!slots) return {complete: false, reason: 'NO_SAMPLE'};
-  if (!writeConfirmed) return {complete: false, reason: 'WRITE_UNCONFIRMED'};
-  if (researchUnconfirmed) return {complete: false, reason: 'RESEARCH_UNCONFIRMED'};
+  if (!races) return {complete: false, reason: 'NO_RACES'};
+  const missing = meetKeys.filter((key) => !receipts[key]);
+  if (missing.length) return {complete: false, reason: 'MEET_UNPROCESSED'};
+  const failed = meetKeys.map((key) => receipts[key]).filter((receipt) => !receipt?.qualified);
+  if (failed.length) {
+    const reasons = [...new Set(failed.map((receipt) => String(receipt?.reason || 'INCOMPLETE')))];
+    return {complete: false, reason: reasons[0]};
+  }
   return {complete: true, reason: null};
 }

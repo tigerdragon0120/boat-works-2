@@ -80,6 +80,8 @@ export function buildResearchRows({
         future_excluded: true,
         no_imputation: true,
         observed_races: built.coverage?.completed_races ?? null,
+        // 同一開催で最後に結果が確定した時刻(対象日より後の結果は含めない)。
+        result_finished_at: profile.provenance?.last_result_at || null,
         result_ids: (profile.provenance?.result_ids || []).slice(0, 24),
       },
       built_at: builtAt,

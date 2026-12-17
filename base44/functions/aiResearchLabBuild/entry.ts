@@ -7,6 +7,7 @@
 import {createClientFromRequest} from 'npm:@base44/sdk@0.8.60';
 import {readV8Rows, jstDate} from '../../shared/v8Repository.js';
 import {shiftDate, RATE_HINT} from '../../shared/labWindow.ts';
+import {meetIdentity, MOTOR_LAB_REVISION} from '../../shared/motorLab.js';
 import {acquireLock, releaseLock} from '../../shared/concurrencyLock.js';
 import {
   AI_LAB_DEFINITION_VERSION, venueCourseFindings, environmentFindings, racerFindings,
@@ -87,7 +88,8 @@ export default async function (req: Request): Promise<Response> {
     ]);
 
     const raceRows = await softRead('RACE', () => readV8Rows(sr.Race, {race_date: reportDate},
-      {budget: Math.min(budget, Date.now() + 12000), maxPages: 5, fields: ['race_key', 'venue_code', 'race_number', 'status']}));
+      {budget: Math.min(budget, Date.now() + 12000), maxPages: 5,
+        fields: ['race_key', 'race_date', 'venue_code', 'race_number', 'series_name', 'series_start_date', 'status']}));
     const weatherRows = await softRead('WEATHER', () => readV8Rows(sr.V7WeatherObservation, {race_date: reportDate, kind: 'RESULT_ACTUAL'},
       {budget: Math.min(budget, Date.now() + 10000), maxPages: 8, fields: ['race_key', 'quality']}));
     const meetRows = await softRead('MOTOR_MEET', () => readV8Rows(sr.MotorLabMeet, {},
@@ -99,13 +101,23 @@ export default async function (req: Request): Promise<Response> {
       {budget: Math.min(budget, Date.now() + 14000), maxPages: 6,
         fields: ['research_key', 'registration_number', 'racer_name', 'venue_code', 'race_date', 'condition_score', 'confidence',
           'status', 'races_observed', 'races_scored', 'raw', 'adjusted', 'measured_from', 'measured_to', 'as_of', 'revision', 'meet_key', 'meet_identity']}));
+    // モーター研究室の日別完了台帳(受領書)。開催ごとに処理済みか・研究行があるかを判定する。
+    const motorDayRows = await softRead('MOTOR_DAY', () => readV8Rows(sr.MotorLabDay, {race_date: reportDate},
+      {budget: Math.min(budget, Date.now() + 6000), maxPages: 1,
+        fields: ['race_date', 'status', 'revision', 'meet_keys', 'per_meet_receipts', 'meets_expected', 'meets_processed',
+          'slots', 'research_rows', 'research_status', 'reason', 'checked_at']}));
+    const motorDay: any = motorDayRows?.length === 1 ? motorDayRows[0] : null;
 
-    // 対象日に開催された節だけを対象にする(開催をまたがない)。先頭6件で打ち切らず、全場を範囲に記録する。
+    // 対象日のRaceから求めた開催キーで全場を判定する(取得件数では判定しない)。
     const MEET_CAP = 24;
-    const activeMeetsAll = (meetRows || []).filter((meet: any) => Array.isArray(meet.race_dates) && meet.race_dates.includes(reportDate));
-    const activeMeets = activeMeetsAll.slice(0, MEET_CAP);
-    const meetsCapped = Math.max(0, activeMeetsAll.length - activeMeets.length);
-    const meetKeys = activeMeets.map((meet: any) => String(meet.meet_key)).filter(Boolean);
+    const expectedMeetKeys = [...new Set((raceRows || []).map((race: any) => meetIdentity(race).meet_key))].sort();
+    const expectedVenues = [...new Set((raceRows || []).map((race: any) => String(race.venue_code || '').padStart(2, '0')))].sort();
+    const targetMeetKeys = expectedMeetKeys.slice(0, MEET_CAP);
+    const meetsCapped = Math.max(0, expectedMeetKeys.length - targetMeetKeys.length);
+    const meetByKey = new Map((meetRows || []).map((meet: any) => [String(meet.meet_key), meet]));
+    const activeMeets = targetMeetKeys.map((key: string) => meetByKey.get(key)).filter(Boolean);
+    const meetsMissing = targetMeetKeys.filter((key: string) => !meetByKey.has(key)).length;
+    const meetKeys = targetMeetKeys;
     const motorRows = meetKeys.length
       ? (await softRead('MOTOR_STAT', () => readV8Rows(sr.MotorLabStat, {meet_key: {$in: meetKeys}},
         {budget: Math.min(budget, Date.now() + 14000), maxPages: 6,
@@ -177,24 +189,38 @@ export default async function (req: Request): Promise<Response> {
       unavailable.ENVIRONMENT = unavailable.VENUE;
     }
     if (!racerGate.ok) unavailable.RACER = `${racerGate.reason}。対象日時点の累積は未取得で、履歴検証の対象外です。`;
-    // 対象日の実測が全開催で揃っている時だけMOTORを比較する(開催予定日や一部の場で代用しない)。
-    const motorCoveredMeets = activeMeets.filter((meet: any) => String(meet?.measured_to || '') >= reportDate).length;
-    const motorReady = motorGate.ok && activeMeets.length > 0 && motorRows.length > 0
-      && motorCoveredMeets === activeMeets.length && meetsCapped === 0;
+    // 対象日のRaceから求めた開催キーと日別の完了台帳で、全場が実測済みかを判定する。
+    const motorCoveredMeets = targetMeetKeys.filter((key: string) => {
+      const meet: any = meetByKey.get(key);
+      return !!meet && String(meet.measured_to || '') >= reportDate && Number(meet.motor_count || 0) > 0;
+    }).length;
+    const motorDayKeys = new Set<string>(Array.isArray(motorDay?.meet_keys) ? motorDay.meet_keys : []);
+    const motorDayComplete = !!motorDay && motorDay.status === 'APPLIED'
+      && String(motorDay.revision || '') === MOTOR_LAB_REVISION
+      && expectedMeetKeys.every((key: string) => motorDayKeys.has(key));
+    const motorReady = motorGate.ok && expectedMeetKeys.length > 0 && motorRows.length > 0
+      && motorCoveredMeets === targetMeetKeys.length && meetsCapped === 0 && meetsMissing === 0 && motorDayComplete;
     // 研究用の節間評価は、対象日より前の実測だけで作られたREADY行がある時だけ使う。
     const meetReadyRows = (conditionRows || []).filter((row: any) => row?.status === 'READY'
       && !!row?.measured_to && String(row.measured_to) < reportDate).length;
     const meetReady = meetGate.ok && meetReadyRows > 0 && !!meetMaxDate && String(meetMaxDate) < reportDate;
+    // 初日開催は前日サンプル0が正常。受領書があり研究行0=確定したサンプル不足、受領書なし=未取得として分ける。
+    const receipts: any = motorDay?.per_meet_receipts && typeof motorDay.per_meet_receipts === 'object' ? motorDay.per_meet_receipts : {};
+    const meetKeysWithReceipt = expectedMeetKeys.filter((key: string) => !!receipts[key]);
+    const venuesInsufficient = meetKeysWithReceipt.filter((key: string) => Number(receipts[key]?.research_rows || 0) === 0).length;
+    const venuesUnavailable = expectedMeetKeys.length - meetKeysWithReceipt.length;
     if (!motorReady) {
       unavailable.MOTOR = !motorGate.ok
         ? `${motorGate.reason}。対象日時点の開催内集計は未取得で、履歴検証の対象外です。`
-        : `対象日(${reportDate})の実測が揃っていない開催があります（実測${motorCoveredMeets}/${activeMeets.length}開催・実測最終日${motorMaxDate || '未取得'}${meetsCapped ? `・未読取${meetsCapped}開催` : ''}）。履歴検証の対象外です。`;
+        : `対象日(${reportDate})の実測が揃っていない開催があります（実測${motorCoveredMeets}/${targetMeetKeys.length}開催・実測最終日${motorMaxDate || '未取得'}${meetsCapped ? `・未読取${meetsCapped}開催` : ''}${meetsMissing ? `・行なし${meetsMissing}開催` : ''}${motorDayComplete ? '' : `・日別台帳${motorDay?.status || '未作成'}`}）。履歴検証の対象外です。`;
     }
     if (!meetReady) {
       unavailable.MEET = !meetGate.ok
         ? `${meetGate.reason}。対象日時点の節間評価は未取得です。`
         : !meetReadyRows
-          ? `対象日(${reportDate})の研究用節間評価に参照できる行がありません（実走サンプル不足）。`
+          ? venuesUnavailable
+            ? `対象日(${reportDate})の研究用節間評価が未取得です（受領書なし${venuesUnavailable}開催）。`
+            : `対象日(${reportDate})の研究用節間評価は全開催で実走サンプル不足です（初日など前日サンプル0の${venuesInsufficient}開催は正常）。`
           : `研究用節間評価が対象日以降の実測を含みます（${meetMaxDate}）。対象日より前の実測だけで作られた行のみ使います。`;
     }
     for (const [key, reason] of Object.entries(unavailable)) missing.push(`${key}: ${reason}`);
@@ -242,15 +268,22 @@ export default async function (req: Request): Promise<Response> {
       meet_condition_ready_rows: conditionRows ? meetReadyRows : null,
       meet_condition_measured_from: meetMinDate,
       meet_condition_measured_to: meetMaxDate,
-      motor_scope: activeMeets.length ? `MotorLabStat(${activeMeets.length}開催)` : null,
-      motor_rows: activeMeets.length ? motorRows.length : null,
-      motor_meets: activeMeets.length,
-      motor_meets_expected: activeMeetsAll.length,
+      meet_condition_venues_expected: expectedVenues.length,
+      meet_condition_venues_with_receipt: meetKeysWithReceipt.length,
+      meet_condition_venues_insufficient: venuesInsufficient,
+      meet_condition_venues_unavailable: venuesUnavailable,
+      motor_scope: targetMeetKeys.length ? `MotorLabStat(${targetMeetKeys.length}開催)` : null,
+      motor_rows: targetMeetKeys.length ? motorRows.length : null,
+      motor_meets: targetMeetKeys.length,
+      motor_meets_expected: expectedMeetKeys.length,
       motor_meets_covered: motorCoveredMeets,
       motor_meets_capped: meetsCapped,
+      motor_meets_missing_rows: meetsMissing,
+      motor_day_status: motorDay?.status || null,
+      motor_day_processed: motorDay?.meets_processed ?? null,
       motor_measured_from: motorMinDate,
       motor_measured_to: motorMaxDate,
-      motor_venues: [...new Set(activeMeets.map((meet: any) => String(meet?.venue_code || '')).filter(Boolean))].sort(),
+      motor_venues: expectedVenues,
       lab_updates: {
         venue_lab_built_at: venueBuiltAt,
         racer_lab_built_at: racerBuild?.built_at || null,
@@ -282,18 +315,22 @@ export default async function (req: Request): Promise<Response> {
         status: racerBuild?.status || null, as_of_ok: racerGate.ok, max_measured_date: racerMaxDate,
       },
       motor_lab: {
-        // 対象日に走った全開催の実測が揃っていることを前提とする(開催予定日では代用しない)。
+        // 対象日のRaceから求めた全開催が実測済みで、日別台帳もAPPLIEDであることを前提とする。
         ready: motorReady,
         last_date: motorBuild?.last_date || null, built_at: motorBuild?.built_at || null, status: motorBuild?.status || null,
-        meets: activeMeets.length, meets_expected: activeMeetsAll.length, meets_covered: motorCoveredMeets,
-        meets_capped: meetsCapped, motors: motorRows.length,
+        meets: targetMeetKeys.length, meets_expected: expectedMeetKeys.length, meets_covered: motorCoveredMeets,
+        meets_capped: meetsCapped, meets_missing_rows: meetsMissing, motors: motorRows.length,
+        day_status: motorDay?.status || null, day_complete: motorDayComplete,
         as_of_ok: motorGate.ok, max_measured_date: motorMaxDate,
       },
       meet_condition: {
         // 研究専用の参照表(対象日より前の実測のみ)。予想用の校正・activationとは別系統。
         ready: meetReady, source: 'MeetConditionResearch',
         rows: (conditionRows || []).length, ready_rows: meetReadyRows,
-        venues: [...new Set((conditionRows || []).map((row: any) => String(row?.venue_code || '')).filter(Boolean))].sort(),
+        venues: expectedVenues,
+        venues_with_receipt: meetKeysWithReceipt.length,
+        venues_insufficient: venuesInsufficient,
+        venues_unavailable: venuesUnavailable,
         measured_from: meetMinDate, measured_to: meetMaxDate, as_of_ok: meetGate.ok,
       },
       venue_lab: {
