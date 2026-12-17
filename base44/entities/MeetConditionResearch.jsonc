@@ -1,0 +1,170 @@
+{
+  "name": "MeetConditionResearch",
+  "type": "object",
+  "description": "\u7814\u7a76\u5c02\u7528\u306e\u7bc0\u9593\u30b3\u30f3\u30c7\u30a3\u30b7\u30e7\u30f3\u53c2\u7167\u8868(\u5bfe\u8c61\u65e5\u00d7\u5834\u00d7\u9078\u624b\u30671\u884c)\u3002\u5bfe\u8c61\u65e5D\u306e\u8a55\u4fa1\u306f\u78ba\u5b9a\u6e08\u307f\u306e\u524d\u65e5\u307e\u3067(D-1 23:59:59 JST)\u306e\u4fdd\u5b58\u7d50\u679c\u30fb\u6c17\u8c61\u3060\u3051\u3092\u4f7f\u3044\u3001\u5bfe\u8c61\u65e5\u4ee5\u964d\u306e\u5b9f\u6e2c\u306f\u542b\u3081\u306a\u3044\u3002\u4e88\u60f3\u7528\u306e\u6821\u6b63\u30fbactivation\u30fb\u4fdd\u5b58\u6e08\u307f\u4e88\u60f3\u306b\u306f\u66f8\u304d\u8fbc\u307e\u305a\u3001AI\u30c7\u30fc\u30bf\u7814\u7a76\u5ba4\u306e\u53c2\u7167\u306b\u3060\u3051\u4f7f\u3046\u3002\u6bcd\u6570\u304c\u8db3\u308a\u306a\u3044\u884c\u306fINSUFFICIENT\u3068\u3057\u3066\u6b8b\u3059(0\u3068\u6df7\u540c\u3057\u306a\u3044)\u3002",
+  "properties": {
+    "research_key": {
+      "type": "string",
+      "description": "race_date|venue_code|registration_number\u30021\u5bfe\u8c61\u65e51\u58341\u9078\u624b\u30671\u884c"
+    },
+    "race_date": {
+      "type": "string",
+      "format": "date",
+      "description": "\u8a55\u4fa1\u306e\u5bfe\u8c61\u65e5(\u3053\u306e\u65e5\u4ee5\u964d\u306e\u5b9f\u6e2c\u306f\u4f7f\u308f\u306a\u3044)"
+    },
+    "venue_code": {
+      "type": "string"
+    },
+    "venue_name": {
+      "type": "string"
+    },
+    "registration_number": {
+      "type": "string"
+    },
+    "racer_name": {
+      "type": "string"
+    },
+    "meet_key": {
+      "type": "string",
+      "description": "\u540c\u4e00\u958b\u50ac\u306e\u8b58\u5225\u5b50(\u5834+\u958b\u59cb\u65e5+\u30b7\u30ea\u30fc\u30ba\u540d)\u3002\u65e5\u5225\u66ab\u5b9a\u306f\u5f53\u65e5\u306e\u307f"
+    },
+    "meet_identity": {
+      "type": "string",
+      "enum": [
+        "VERIFIED",
+        "DATE_ONLY",
+        "DATE_ONLY_NO_SERIES"
+      ],
+      "enumColors": [
+        "green",
+        "yellow",
+        "red"
+      ],
+      "description": "VERIFIED\u4ee5\u5916\u306f\u958b\u59cb\u65e5\u304c\u672a\u53d6\u5f97\u306e\u65e5\u5225\u66ab\u5b9a\u3002\u540c\u4e00\u7bc0\u3068\u63a8\u6e2c\u3057\u3066\u7d50\u5408\u3057\u306a\u3044"
+    },
+    "series_name": {
+      "type": "string"
+    },
+    "meet_start": {
+      "type": "string",
+      "format": "date"
+    },
+    "revision": {
+      "type": "string"
+    },
+    "as_of": {
+      "type": "string",
+      "format": "date-time",
+      "description": "\u8a55\u4fa1\u306b\u4f7f\u3063\u305f\u60c5\u5831\u306e\u5229\u7528\u53ef\u80fd\u6642\u70b9(\u524d\u65e523:59:59 JST)"
+    },
+    "cutoff": {
+      "type": "string",
+      "format": "date-time",
+      "description": "\u7d50\u679c\u306e\u78ba\u5b9a\u6642\u523b\u30ab\u30c3\u30c8\u30aa\u30d5\u3002\u3053\u308c\u3088\u308a\u5f8c\u306b\u78ba\u5b9a\u3057\u305f\u7d50\u679c\u306f\u4f7f\u308f\u306a\u3044"
+    },
+    "measured_from": {
+      "type": "string",
+      "format": "date"
+    },
+    "measured_to": {
+      "type": "string",
+      "format": "date",
+      "description": "\u8a55\u4fa1\u306b\u4f7f\u3063\u305f\u5b9f\u6e2c\u306e\u6700\u7d42\u65e5(\u5bfe\u8c61\u65e5\u3088\u308a\u524d)"
+    },
+    "races_observed": {
+      "type": "number",
+      "description": "\u8a55\u4fa1\u306b\u4f7f\u3063\u305f\u5b9f\u8d70\u6570(\u78ba\u5b9a\u6e08\u307f\u306e\u307f)"
+    },
+    "races_scored": {
+      "type": "number",
+      "description": "\u30b3\u30fc\u30b9\u5225\u671f\u5f85\u7740\u9806\u3092\u7b97\u51fa\u3067\u304d\u305f\u8d70\u6570"
+    },
+    "last_race_number": {
+      "type": "number"
+    },
+    "raw": {
+      "type": "object",
+      "additionalProperties": true,
+      "description": "\u74b0\u5883\u88dc\u6b63\u306a\u3057\u306e\u8a55\u4fa1(\u30b3\u30fc\u30b9\u5225\u671f\u5f85\u7740\u9806\u3068\u306e\u5dee\u30fb\u5e73\u5747\u7740\u9806\u30fbST\u5e73\u5747/\u3070\u3089\u3064\u304d\u30fb\u5c55\u793a\u5e73\u5747\u30fb1\u7740/3\u7740\u5185\u6570)"
+    },
+    "adjusted": {
+      "type": "object",
+      "additionalProperties": true,
+      "description": "\u74b0\u5883\u88dc\u6b63\u3042\u308a\u306e\u8a55\u4fa1\u3002\u5e2f\u306e\u6bcd\u6570\u304c\u8db3\u308a\u306a\u3044\u6642\u306fapplied=false(\u88dc\u6b63\u3057\u306a\u3044)"
+    },
+    "environment": {
+      "type": "object",
+      "additionalProperties": true,
+      "description": "\u3053\u306e\u958b\u50ac\u3067\u89b3\u6e2c\u3067\u304d\u305f\u74b0\u5883\u6761\u4ef6\u306e\u7bc4\u56f2\u3068\u3001\u6bd4\u8f03\u53ef\u80fd\u306a\u30ec\u30fc\u30b9\u6570\u30fb\u672a\u53d6\u5f97\u9805\u76ee"
+    },
+    "motor_trend": {
+      "type": "object",
+      "additionalProperties": true
+    },
+    "start_stability": {
+      "type": "object",
+      "additionalProperties": true
+    },
+    "condition_score": {
+      "type": "number",
+      "description": "\u7bc0\u9593\u30b3\u30f3\u30c7\u30a3\u30b7\u30e7\u30f3\u7dcf\u5408\u50240-100\u3002\u7b97\u51fa\u4e0d\u80fd\u306fnull"
+    },
+    "confidence": {
+      "type": "number"
+    },
+    "status": {
+      "type": "string",
+      "enum": [
+        "READY",
+        "INSUFFICIENT"
+      ],
+      "enumColors": [
+        "green",
+        "gray"
+      ],
+      "description": "READY=\u53c2\u7167\u306b\u4f7f\u3048\u308b / INSUFFICIENT=\u5b9f\u8d70\u30b5\u30f3\u30d7\u30eb\u4e0d\u8db3"
+    },
+    "evidence": {
+      "type": "array",
+      "items": {
+        "type": "object"
+      },
+      "description": "\u6839\u62e0\u306b\u3057\u305f\u5404\u30ec\u30fc\u30b9(\u65e5\u4ed8\u30fbR\u30fb\u7740\u9806\u30fb\u9032\u5165\u30fbST\u30fb\u5c55\u793a\u30fb\u74b0\u5883)\u3002\u5bfe\u8c61\u65e5\u4ee5\u964d\u306f\u542b\u3081\u306a\u3044"
+    },
+    "provenance": {
+      "type": "object",
+      "additionalProperties": true,
+      "description": "\u53c2\u7167\u3057\u305f\u7d50\u679cID\u30fb\u30ab\u30c3\u30c8\u30aa\u30d5\u30fb\u672a\u6765\u60c5\u5831\u9664\u5916\u30fb\u88dc\u9593\u306a\u3057\u306e\u78ba\u8a8d"
+    },
+    "built_at": {
+      "type": "string",
+      "format": "date-time"
+    }
+  },
+  "required": [
+    "research_key",
+    "race_date",
+    "venue_code",
+    "registration_number",
+    "revision",
+    "as_of"
+  ],
+  "rls": {
+    "read": {},
+    "create": {
+      "user_condition": {
+        "role": "admin"
+      }
+    },
+    "update": {
+      "user_condition": {
+        "role": "admin"
+      }
+    },
+    "delete": {
+      "user_condition": {
+        "role": "admin"
+      }
+    }
+  }
+}

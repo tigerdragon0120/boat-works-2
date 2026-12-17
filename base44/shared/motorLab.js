@@ -398,6 +398,11 @@ export function meetSummaryRow({ venueCode, venueName, meetKey, meetStart, ident
     identity_level: 'PROVISIONAL_MEET',
     race_dates: [...new Set(raceDates)].sort(),
     race_count: new Set(slots.map((slot) => slot.race_key)).size,
+    // 実測の範囲。開催予定日(race_dates)ではなく「着順が確定した走」の日付だけを持つ。
+    measured_dates: [...new Set(valid.map((slot) => slot.race_date).filter(Boolean))].sort(),
+    measured_from: [...new Set(valid.map((slot) => slot.race_date).filter(Boolean))].sort()[0] || null,
+    measured_to: [...new Set(valid.map((slot) => slot.race_date).filter(Boolean))].sort().at(-1) || null,
+    measured_races: new Set(valid.map((slot) => slot.race_key)).size,
     slot_count: slots.length,
     motor_count: motors.length,
     valid_finishes: valid.length,
@@ -409,4 +414,39 @@ export function meetSummaryRow({ venueCode, venueName, meetKey, meetStart, ident
     issues: issues.slice(0, 20),
     built_at: builtAt,
   };
+}
+
+/** 文字列の安定ハッシュ(日別ハッシュの合成などに使う)。 */
+export const stableHash32 = (text) => hash32(String(text ?? ''));
+
+/** その日の実測(レース×艇×モーター×着順×ST×照合水準)のハッシュ。後着・訂正で変わる。 */
+export function motorDayHash(slots = []) {
+  const parts = (slots || []).map((slot) => [
+    slot.race_key, slot.boat_number, slot.motor_number, slot.finish,
+    slot.st, slot.no_finish ? 'NF' : 'F', slot.verification,
+  ].join('|')).sort();
+  return hash32(parts.join(';'));
+}
+
+/**
+ * 日次の完了判定。NO_SAMPLE・未完・読取失敗・予算切れ・スキップ・重複拒否は完了にしない。
+ * 対象日のレースが0件と確認できた時だけ「確定非開催」として完了にする。
+ */
+export function motorDayOutcome({
+  date, today, races = 0, meets = 0, meetsProcessed = 0, pendingMeets = 0,
+  pendingRaces = 0, slots = 0, rejected = 0, stopped = null, writeConfirmed = true,
+  researchUnconfirmed = false,
+} = {}) {
+  if (String(date) >= String(today)) return {complete: false, reason: 'DAY_NOT_ENDED'};
+  if (!races) return {complete: true, reason: 'CONFIRMED_NON_HELD'};
+  if (stopped) return {complete: false, reason: stopped};
+  // 重複行などで書けなかった開催は、スキップより具体的な理由として先に示す。
+  if (rejected > 0) return {complete: false, reason: 'MOTOR_WRITE_REJECTED'};
+  if (pendingMeets > 0) return {complete: false, reason: 'MEET_PENDING'};
+  if (meetsProcessed < meets) return {complete: false, reason: 'MEET_UNPROCESSED'};
+  if (pendingRaces > 0) return {complete: false, reason: 'RACES_PENDING'};
+  if (!slots) return {complete: false, reason: 'NO_SAMPLE'};
+  if (!writeConfirmed) return {complete: false, reason: 'WRITE_UNCONFIRMED'};
+  if (researchUnconfirmed) return {complete: false, reason: 'RESEARCH_UNCONFIRMED'};
+  return {complete: true, reason: null};
 }

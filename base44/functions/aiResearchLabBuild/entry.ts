@@ -81,7 +81,7 @@ export default async function (req: Request): Promise<Response> {
       softRead('PREREQ:RACER', () => readV8Rows(sr.RacerLabBuild, {name: 'default'}, {budget: Math.min(budget, Date.now() + 6000), maxPages: 1,
         fields: ['last_date', 'first_date', 'status', 'built_at', 'last_audit', 'processed_dates']})),
       softRead('PREREQ:MOTOR', () => readV8Rows(sr.MotorLabBuild, {name: 'default'}, {budget: Math.min(budget, Date.now() + 6000), maxPages: 1,
-        fields: ['last_date', 'first_date', 'status', 'built_at', 'processed_dates', 'motor_count', 'meet_count']})),
+        fields: ['last_date', 'first_date', 'status', 'built_at', 'processed_dates', 'unprocessed_dates', 'pending_meets', 'motor_count', 'meet_count']})),
       softRead('RACER_DAY', () => readV8Rows(sr.RacerLabDay, {race_date: reportDate}, {budget: Math.min(budget, Date.now() + 6000), maxPages: 1,
         fields: ['race_date', 'status', 'race_count', 'history_rows', 'unique_rows', 'dedup_removed', 'racers', 'racer_count', 'weather_joined', 'weather_missing', 'applied_at', 'revision']})),
     ]);
@@ -92,13 +92,19 @@ export default async function (req: Request): Promise<Response> {
       {budget: Math.min(budget, Date.now() + 10000), maxPages: 8, fields: ['race_key', 'quality']}));
     const meetRows = await softRead('MOTOR_MEET', () => readV8Rows(sr.MotorLabMeet, {},
       {budget: Math.min(budget, Date.now() + 10000), maxPages: 3, sort: '-meet_start',
-        fields: ['meet_row_key', 'venue_code', 'venue_name', 'meet_key', 'meet_start', 'race_dates', 'period_key', 'identity_level', 'status', 'motor_count', 'slot_count', 'race_count', 'meet_avg_finish', 'built_at', 'revision']}));
-    const conditionRows = await softRead('MEET_CONDITION', () => readV8Rows(sr.V9MeetCondition, {race_date: reportDate},
+        fields: ['meet_row_key', 'venue_code', 'venue_name', 'meet_key', 'meet_start', 'race_dates', 'measured_from', 'measured_to',
+          'measured_races', 'period_key', 'identity_level', 'status', 'motor_count', 'slot_count', 'race_count', 'meet_avg_finish', 'built_at', 'revision']}));
+    // 節間評価は研究専用の参照表だけを読む(予想用の校正・activationとは別系統)。
+    const conditionRows = await softRead('MEET_CONDITION', () => readV8Rows(sr.MeetConditionResearch, {race_date: reportDate},
       {budget: Math.min(budget, Date.now() + 14000), maxPages: 6,
-        fields: ['condition_key', 'registration_number', 'racer_name', 'venue_code', 'race_date', 'condition_score', 'confidence', 'status', 'races_observed', 'raw', 'adjusted', 'revision']}));
+        fields: ['research_key', 'registration_number', 'racer_name', 'venue_code', 'race_date', 'condition_score', 'confidence',
+          'status', 'races_observed', 'races_scored', 'raw', 'adjusted', 'measured_from', 'measured_to', 'as_of', 'revision', 'meet_key', 'meet_identity']}));
 
-    // 対象日に開催された節だけを対象にする(開催をまたがない)。
-    const activeMeets = (meetRows || []).filter((meet: any) => Array.isArray(meet.race_dates) && meet.race_dates.includes(reportDate)).slice(0, 6);
+    // 対象日に開催された節だけを対象にする(開催をまたがない)。先頭6件で打ち切らず、全場を範囲に記録する。
+    const MEET_CAP = 24;
+    const activeMeetsAll = (meetRows || []).filter((meet: any) => Array.isArray(meet.race_dates) && meet.race_dates.includes(reportDate));
+    const activeMeets = activeMeetsAll.slice(0, MEET_CAP);
+    const meetsCapped = Math.max(0, activeMeetsAll.length - activeMeets.length);
     const meetKeys = activeMeets.map((meet: any) => String(meet.meet_key)).filter(Boolean);
     const motorRows = meetKeys.length
       ? (await softRead('MOTOR_STAT', () => readV8Rows(sr.MotorLabStat, {meet_key: {$in: meetKeys}},
@@ -148,11 +154,14 @@ export default async function (req: Request): Promise<Response> {
     const racerHash = stableHash(racerStatRows.map((row: any) => [
       row?.registration_number, row?.period_to, row?.counters?.runs, row?.counters?.wins,
     ].join(',')).sort().join(';'));
-    const motorMaxDate = maxOf(activeMeets.flatMap((meet: any) => (Array.isArray(meet?.race_dates) ? meet.race_dates : [])));
+    // 実測の最終日。開催予定日(race_dates)ではなく、着順が確定した走の日付だけを使う。
+    const motorMaxDate = maxOf(activeMeets.map((meet: any) => meet?.measured_to));
+    const motorMinDate = minOf(activeMeets.map((meet: any) => meet?.measured_from));
     const motorHash = stableHash(motorRows.map((row: any) => [
       row?.motor_key, row?.stats?.runs, row?.stats?.avg_finish, row?.relative?.diff,
     ].join(',')).sort().join(';'));
-    const meetMaxDate = maxOf((conditionRows || []).map((row: any) => row?.race_date));
+    const meetMaxDate = maxOf((conditionRows || []).map((row: any) => row?.measured_to));
+    const meetMinDate = minOf((conditionRows || []).map((row: any) => row?.measured_from));
     const meetHash = stableHash((conditionRows || []).map((row: any) => [
       row?.condition_key, row?.condition_score, row?.races_observed, row?.raw?.wins,
     ].join(',')).sort().join(';'));
@@ -168,16 +177,34 @@ export default async function (req: Request): Promise<Response> {
       unavailable.ENVIRONMENT = unavailable.VENUE;
     }
     if (!racerGate.ok) unavailable.RACER = `${racerGate.reason}。対象日時点の累積は未取得で、履歴検証の対象外です。`;
-    if (!motorGate.ok) unavailable.MOTOR = `${motorGate.reason}。対象日時点の開催内集計は未取得で、履歴検証の対象外です。`;
-    if (!meetGate.ok) unavailable.MEET = `${meetGate.reason}。対象日時点の節間評価は未取得です。`;
+    // 対象日の実測が全開催で揃っている時だけMOTORを比較する(開催予定日や一部の場で代用しない)。
+    const motorCoveredMeets = activeMeets.filter((meet: any) => String(meet?.measured_to || '') >= reportDate).length;
+    const motorReady = motorGate.ok && activeMeets.length > 0 && motorRows.length > 0
+      && motorCoveredMeets === activeMeets.length && meetsCapped === 0;
+    // 研究用の節間評価は、対象日より前の実測だけで作られたREADY行がある時だけ使う。
+    const meetReadyRows = (conditionRows || []).filter((row: any) => row?.status === 'READY'
+      && !!row?.measured_to && String(row.measured_to) < reportDate).length;
+    const meetReady = meetGate.ok && meetReadyRows > 0 && !!meetMaxDate && String(meetMaxDate) < reportDate;
+    if (!motorReady) {
+      unavailable.MOTOR = !motorGate.ok
+        ? `${motorGate.reason}。対象日時点の開催内集計は未取得で、履歴検証の対象外です。`
+        : `対象日(${reportDate})の実測が揃っていない開催があります（実測${motorCoveredMeets}/${activeMeets.length}開催・実測最終日${motorMaxDate || '未取得'}${meetsCapped ? `・未読取${meetsCapped}開催` : ''}）。履歴検証の対象外です。`;
+    }
+    if (!meetReady) {
+      unavailable.MEET = !meetGate.ok
+        ? `${meetGate.reason}。対象日時点の節間評価は未取得です。`
+        : !meetReadyRows
+          ? `対象日(${reportDate})の研究用節間評価に参照できる行がありません（実走サンプル不足）。`
+          : `研究用節間評価が対象日以降の実測を含みます（${meetMaxDate}）。対象日より前の実測だけで作られた行のみ使います。`;
+    }
     for (const [key, reason] of Object.entries(unavailable)) missing.push(`${key}: ${reason}`);
 
     const findings: any[] = [
       ...(venueGate.ok ? buildCategory('VENUE', () => venueCourseFindings(venueRows || [], venuePeriod)) : []),
       ...(venueGate.ok ? buildCategory('ENVIRONMENT', () => environmentFindings(venueRows || [], venuePeriod)) : []),
       ...(racerGate.ok ? buildCategory('RACER', () => racerFindings(racerStatRows, datePeriod)) : []),
-      ...(motorGate.ok ? buildCategory('MOTOR', () => motorObservations(activeMeets, motorRows, datePeriod)) : []),
-      ...(meetGate.ok ? buildCategory('MEET', () => meetFindings(conditionRows || [], datePeriod)) : []),
+      ...(motorReady ? buildCategory('MOTOR', () => motorObservations(activeMeets, motorRows, datePeriod)) : []),
+      ...(meetReady ? buildCategory('MEET', () => meetFindings(conditionRows || [], datePeriod)) : []),
     ];
 
     // 蓄積件数は実測。読めなかった項目は null(0件ではない)として残す。
@@ -210,11 +237,20 @@ export default async function (req: Request): Promise<Response> {
       weather_scope: weatherRows ? `V7WeatherObservation kind=RESULT_ACTUAL(${reportDate})` : null,
       weather_rows: weatherRows ? weatherRows.length : null,
       weather_unique_races: weatherRows ? weatherKeys.size : null,
-      meet_condition_scope: conditionRows ? `V9MeetCondition(${reportDate})` : null,
+      meet_condition_scope: conditionRows ? `MeetConditionResearch(${reportDate})` : null,
       meet_condition_rows: conditionRows ? conditionRows.length : null,
+      meet_condition_ready_rows: conditionRows ? meetReadyRows : null,
+      meet_condition_measured_from: meetMinDate,
+      meet_condition_measured_to: meetMaxDate,
       motor_scope: activeMeets.length ? `MotorLabStat(${activeMeets.length}開催)` : null,
       motor_rows: activeMeets.length ? motorRows.length : null,
       motor_meets: activeMeets.length,
+      motor_meets_expected: activeMeetsAll.length,
+      motor_meets_covered: motorCoveredMeets,
+      motor_meets_capped: meetsCapped,
+      motor_measured_from: motorMinDate,
+      motor_measured_to: motorMaxDate,
+      motor_venues: [...new Set(activeMeets.map((meet: any) => String(meet?.venue_code || '')).filter(Boolean))].sort(),
       lab_updates: {
         venue_lab_built_at: venueBuiltAt,
         racer_lab_built_at: racerBuild?.built_at || null,
@@ -246,10 +282,19 @@ export default async function (req: Request): Promise<Response> {
         status: racerBuild?.status || null, as_of_ok: racerGate.ok, max_measured_date: racerMaxDate,
       },
       motor_lab: {
-        // 開催×モーターの実測が対象日に存在し、かつ対象日時点の開催内集計であることを前提とする。
-        ready: activeMeets.length > 0 && motorRows.length > 0 && motorGate.ok,
+        // 対象日に走った全開催の実測が揃っていることを前提とする(開催予定日では代用しない)。
+        ready: motorReady,
         last_date: motorBuild?.last_date || null, built_at: motorBuild?.built_at || null, status: motorBuild?.status || null,
-        meets: activeMeets.length, motors: motorRows.length, as_of_ok: motorGate.ok, max_measured_date: motorMaxDate,
+        meets: activeMeets.length, meets_expected: activeMeetsAll.length, meets_covered: motorCoveredMeets,
+        meets_capped: meetsCapped, motors: motorRows.length,
+        as_of_ok: motorGate.ok, max_measured_date: motorMaxDate,
+      },
+      meet_condition: {
+        // 研究専用の参照表(対象日より前の実測のみ)。予想用の校正・activationとは別系統。
+        ready: meetReady, source: 'MeetConditionResearch',
+        rows: (conditionRows || []).length, ready_rows: meetReadyRows,
+        venues: [...new Set((conditionRows || []).map((row: any) => String(row?.venue_code || '')).filter(Boolean))].sort(),
+        measured_from: meetMinDate, measured_to: meetMaxDate, as_of_ok: meetGate.ok,
       },
       venue_lab: {
         ready: venueGate.ok && (venueRows || []).some((row: any) => row?.data_status === 'READY'),
@@ -373,8 +418,8 @@ export default async function (req: Request): Promise<Response> {
       snapshots: {
         venue_lab: {source: 'VenueLabStat', content_hash: venueHash, period_from: venueFirstDate, period_to: venueMaxDate, max_measured_date: venueMaxDate, built_at: venueBuiltAt, as_of_ok: venueGate.ok, note: venueGate.reason},
         racer_lab: {source: 'RacerLabStat', content_hash: racerHash, period_from: racerFirstDate, period_to: racerMaxDate, max_measured_date: racerMaxDate, built_at: racerBuild?.built_at || null, as_of_ok: racerGate.ok, note: racerGate.reason},
-        motor_lab: {source: 'MotorLabStat', content_hash: motorHash, period_from: reportDate, period_to: motorMaxDate, max_measured_date: motorMaxDate, built_at: motorMeetBuiltAt, as_of_ok: motorGate.ok, note: motorGate.reason},
-        meet_condition: {source: 'V9MeetCondition', content_hash: meetHash, period_from: reportDate, period_to: meetMaxDate, max_measured_date: meetMaxDate, as_of_ok: meetGate.ok, note: meetGate.reason},
+        motor_lab: {source: 'MotorLabStat', content_hash: motorHash, period_from: motorMinDate, period_to: motorMaxDate, max_measured_date: motorMaxDate, built_at: motorMeetBuiltAt, as_of_ok: motorGate.ok, note: unavailable.MOTOR || motorGate.reason},
+        meet_condition: {source: 'MeetConditionResearch', content_hash: meetHash, period_from: meetMinDate, period_to: meetMaxDate, max_measured_date: meetMaxDate, as_of_ok: meetGate.ok, note: unavailable.MEET || meetGate.reason},
         accumulation: {source: 'Race/V7WeatherObservation/RacerLabDay', content_hash: null, period_from: reportDate, period_to: reportDate, max_measured_date: reportDate, as_of_ok: true, note: null},
       },
       period: {...datePeriod, venue_snapshot: venuePeriod, as_of_rows: {

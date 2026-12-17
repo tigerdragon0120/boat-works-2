@@ -1,0 +1,147 @@
+{
+  "name": "MotorLabDay",
+  "type": "object",
+  "description": "\u30e2\u30fc\u30bf\u30fc\u7814\u7a76\u5ba4\u306e\u65e5\u5225\u5b8c\u4e86\u53f0\u5e33(1\u65e51\u884c)\u3002\u305d\u306e\u65e5\u306b\u8d70\u3063\u305f\u958b\u50ac\u3092\u3059\u3079\u3066\u5b9f\u51e6\u7406\u3057\u3001\u66f8\u8fbc\u307e\u3067\u78ba\u8a8d\u3067\u304d\u305f\u6642\u3060\u3051APPLIED\u306b\u3059\u308b\u3002NO_SAMPLE\u30fb\u672a\u5b8c\u30fb\u8aad\u53d6\u5931\u6557\u30fb\u4e88\u7b97\u5207\u308c\u30fb\u30b9\u30ad\u30c3\u30d7\u30fb\u91cd\u8907\u62d2\u5426\u306fPARTIAL\u3068\u3057\u3066\u7406\u7531\u3092\u6b8b\u3059\u3002\u4e88\u60f3\u30fbBUY\u5224\u5b9a\u30fb\u6821\u6b63\u30fbactivation\u30fb\u4fdd\u5b58\u6e08\u307f\u4e88\u60f3\u306b\u306f\u66f8\u304d\u8fbc\u307e\u306a\u3044\u3002",
+  "properties": {
+    "race_date": {
+      "type": "string",
+      "format": "date",
+      "description": "\u5bfe\u8c61\u65e5(1\u65e51\u884c)"
+    },
+    "revision": {
+      "type": "string",
+      "description": "\u96c6\u8a08\u65b9\u5f0f\u306e\u7248\u3002\u7248\u304c\u5909\u308f\u3063\u305f\u884c\u306f\u518d\u8a08\u7b97\u5bfe\u8c61"
+    },
+    "status": {
+      "type": "string",
+      "enum": [
+        "APPLIED",
+        "PARTIAL"
+      ],
+      "enumColors": [
+        "green",
+        "yellow"
+      ],
+      "description": "APPLIED=\u305d\u306e\u65e5\u306e\u5168\u958b\u50ac\u3092\u5b9f\u51e6\u7406\u3057\u66f8\u8fbc\u3082\u78ba\u8a8d\u6e08\u307f / PARTIAL=\u672a\u5b8c\u4e86(\u7406\u7531\u3092reason\u306b\u4fdd\u6301)"
+    },
+    "reason": {
+      "type": "string",
+      "description": "\u5b8c\u4e86\u306b\u3057\u306a\u304b\u3063\u305f\u7406\u7531(DAY_NOT_ENDED/RACES_PENDING/NO_SAMPLE/MEET_PENDING/TIME_BUDGET/READ_INCOMPLETE/WRITE_UNCONFIRMED/MOTOR_WRITE_REJECTED/DUPLICATE_DAY_ROW\u306a\u3069)\u3002\u5b8c\u4e86\u6642\u306fnull"
+    },
+    "content_hash": {
+      "type": "string",
+      "description": "\u305d\u306e\u65e5\u306e\u5b9f\u6e2c(\u30ec\u30fc\u30b9\u00d7\u8247\u00d7\u30e2\u30fc\u30bf\u30fc\u00d7\u7740\u9806\u00d7ST\u00d7\u7167\u5408\u6c34\u6e96)\u306e\u30cf\u30c3\u30b7\u30e5\u3002\u5f8c\u7740\u30fb\u8a02\u6b63\u3067\u5909\u308f\u308b"
+    },
+    "previous_hash": {
+      "type": "string"
+    },
+    "meet_keys": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "description": "\u305d\u306e\u65e5\u306b\u8d70\u3063\u305f\u958b\u50ac\u30ad\u30fc(\u5834+\u958b\u59cb\u65e5+\u30b7\u30ea\u30fc\u30ba\u540d\u3067\u691c\u8a3c\u6e08\u307f\u3002\u958b\u59cb\u65e5\u304c\u7121\u3044\u65e5\u5225\u66ab\u5b9a\u3082\u542b\u3080)"
+    },
+    "meets_expected": {
+      "type": "number"
+    },
+    "meets_processed": {
+      "type": "number",
+      "description": "\u66f8\u8fbc\u307e\u3067\u78ba\u8a8d\u3067\u304d\u305f\u958b\u50ac\u6570"
+    },
+    "pending_meets": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "description": "\u672a\u51e6\u7406\u30fb\u672a\u78ba\u8a8d\u306e\u958b\u50ac\u30ad\u30fc\u3002\u6b21\u56de\u306f\u3053\u3053\u304b\u3089\u518d\u958b\u3059\u308b"
+    },
+    "races": {
+      "type": "number",
+      "description": "\u305d\u306e\u65e5\u306eRace\u884c\u6570"
+    },
+    "races_pending": {
+      "type": "number",
+      "description": "\u7d50\u679c\u304c\u78ba\u5b9a\u3057\u3066\u3044\u306a\u3044\u30ec\u30fc\u30b9\u6570(\u6b20\u640d\u3067\u306f\u306a\u3044)"
+    },
+    "slots": {
+      "type": "number",
+      "description": "\u305d\u306e\u65e5\u306e\u7167\u5408\u6e08\u307f\u8247\u5225\u30b9\u30ed\u30c3\u30c8\u6570"
+    },
+    "valid_finishes": {
+      "type": "number"
+    },
+    "motors_written": {
+      "type": "number"
+    },
+    "research_rows": {
+      "type": "number",
+      "description": "\u7814\u7a76\u5c02\u7528\u306e\u7bc0\u9593\u8a55\u4fa1\u3068\u3057\u3066\u4fdd\u5b58\u3057\u305f\u884c\u6570"
+    },
+    "research_status": {
+      "type": "string",
+      "enum": [
+        "CONFIRMED",
+        "UNCONFIRMED",
+        "NOT_APPLICABLE"
+      ],
+      "enumColors": [
+        "green",
+        "red",
+        "gray"
+      ],
+      "description": "\u7814\u7a76\u7528\u7bc0\u9593\u8a55\u4fa1\u306e\u66f8\u8fbc\u78ba\u8a8d\u72b6\u614b\u3002UNCONFIRMED\u306f\u5b8c\u4e86\u306b\u3057\u306a\u3044"
+    },
+    "research_measured_from": {
+      "type": "string",
+      "format": "date"
+    },
+    "research_measured_to": {
+      "type": "string",
+      "format": "date",
+      "description": "\u7814\u7a76\u7528\u8a55\u4fa1\u304c\u4f7f\u3063\u305f\u5b9f\u6e2c\u306e\u6700\u7d42\u65e5(\u5bfe\u8c61\u65e5\u3088\u308a\u524d)"
+    },
+    "measured_from": {
+      "type": "string",
+      "format": "date"
+    },
+    "measured_to": {
+      "type": "string",
+      "format": "date"
+    },
+    "checked_at": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "applied_at": {
+      "type": "string",
+      "format": "date-time"
+    }
+  },
+  "required": [
+    "race_date",
+    "revision"
+  ],
+  "rls": {
+    "read": {
+      "user_condition": {
+        "role": "admin"
+      }
+    },
+    "create": {
+      "user_condition": {
+        "role": "admin"
+      }
+    },
+    "update": {
+      "user_condition": {
+        "role": "admin"
+      }
+    },
+    "delete": {
+      "user_condition": {
+        "role": "admin"
+      }
+    }
+  }
+}
