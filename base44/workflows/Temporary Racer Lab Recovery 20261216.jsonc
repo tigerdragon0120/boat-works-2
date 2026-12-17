@@ -1,0 +1,50 @@
+{
+  "name": "Temporary Racer Lab Recovery 20261216",
+  "description": "One date only; manually run and archive immediately.",
+  "trigger": {
+    "condition": null,
+    "config": {
+      "trigger_type": "scheduled",
+      "events": [],
+      "schedule_mode": "one_time",
+      "cron_expression": null,
+      "one_time_date": "2026-12-31T15:00:00Z",
+      "timezone": "Asia/Tokyo",
+      "interval_value": null,
+      "interval_unit": null,
+      "interval_anchor": null,
+      "ends_type": "never",
+      "ends_on_date": null,
+      "ends_after_count": null
+    }
+  },
+  "definition": {
+    "document": {
+      "dsl": "1.0.0",
+      "name": "racer_lab_recovery_20261216",
+      "version": "1.0.0",
+      "namespace": "base44"
+    },
+    "do": [
+      {
+        "rebuild": {
+          "call": "invoke_backend_function",
+          "with": {
+            "function_name": "racerLabAggregate",
+            "args": {
+              "action": "rebuild",
+              "dates": [
+                "2026-12-16"
+              ],
+              "budget_ms": 55000
+            }
+          },
+          "then": "end",
+          "x-base44": {
+            "title": "12\u670816\u65e5\u5206\u306e\u307f\u5fa9\u65e7"
+          }
+        }
+      }
+    ]
+  }
+}
