@@ -1,0 +1,54 @@
+{
+  "name": "Temporary Motor Lab Miyajima 20261216",
+  "description": "Single venue only; manual run and archive.",
+  "trigger": {
+    "condition": null,
+    "config": {
+      "trigger_type": "scheduled",
+      "events": [],
+      "schedule_mode": "one_time",
+      "cron_expression": null,
+      "one_time_date": "2026-12-31T15:00:00Z",
+      "timezone": "Asia/Tokyo",
+      "interval_value": null,
+      "interval_unit": null,
+      "interval_anchor": null,
+      "ends_type": "never",
+      "ends_on_date": null,
+      "ends_after_count": null
+    }
+  },
+  "definition": {
+    "document": {
+      "dsl": "1.0.0",
+      "name": "motor_recovery_miyajima_20261216",
+      "version": "1.0.0",
+      "namespace": "base44"
+    },
+    "do": [
+      {
+        "rebuild": {
+          "call": "invoke_backend_function",
+          "with": {
+            "function_name": "motorLabAggregate",
+            "args": {
+              "action": "rebuild",
+              "dates": [
+                "2026-12-16"
+              ],
+              "venue_codes": [
+                "17"
+              ],
+              "meet_limit": 1,
+              "budget_ms": 45000
+            }
+          },
+          "then": "end",
+          "x-base44": {
+            "title": "\u5bae\u5cf6\u306e\u307f\u5fa9\u65e7\u30fb\u6bb5\u968e\u8a3a\u65ad"
+          }
+        }
+      }
+    ]
+  }
+}
