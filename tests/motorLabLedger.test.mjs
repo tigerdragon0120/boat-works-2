@@ -382,8 +382,10 @@ test('重複したモーター行がある開催は書かずに拒否し、完�
 test('結果が未確定の開催は完了にせず、削除もしない', async () => {
   const part = venueDay('01', YESTERDAY, YESTERDAY, 2);
   const meetKey = meetKeyOf(part.races[0]);
+  // 2R目はまだ発走前(結果未確定)。欠損ではなく「未確定」として扱う。
+  const races = [part.races[0], {...part.races[1], status: 'before'}];
   const out = await run({action: 'rebuild', dates: [YESTERDAY]}, {
-    Race: part.races,
+    Race: races,
     RaceEntry: part.entries,
     RaceResult: [result(part.races[0])],
     MotorLabStat: [{id: 's-9', meet_key: meetKey, motor_number: 99, stats: {runs: 1}, official: {}}],
