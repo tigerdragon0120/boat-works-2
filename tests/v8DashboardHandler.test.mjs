@@ -41,12 +41,12 @@ function providerProjection(row,fields){
   return visit(row,'');
 }
 
-async function exercise(t,{body={mode:'race',race_id:race.id},raceRows=[race],forecasts=[forecast()],verifications=[],external=[],results=[],odds=[],oddsReadError=null,failRaceCursor=false,failEntityCursor=null,failEntities=[],raceReadErrors=[],raceLookupError=null,mockReadTimers=false,admin=false,repositoryOverrides={},projectFields=false}={}){
+async function exercise(t,{body={mode:'race',race_id:race.id},raceRows=[race],forecasts=[forecast()],verifications=[],external=[],results=[],odds=[],oddsReadError=null,failRaceCursor=false,failEntityCursor=null,failEntities=[],raceReadErrors=[],raceLookupError=null,mockReadTimers=false,admin=false,repositoryOverrides={},projectFields=false,labStats=[]}={}){
   t.mock.timers.enable({apis:mockReadTimers?['Date','setTimeout']:['Date'],now:NOW});
   t.mock.method(console,'error',()=>{});
   t.mock.method(console,'info',()=>{});
   const calls=[];
-  const rowsByEntity={Race:raceRows,V8RaceForecast:forecasts,V8ForecastReadModel:[],V8ExternalPrediction:external,V8ForecastVerification:verifications,V8TheoryTrial:[],RaceResult:results,OddsSnapshot:odds};
+  const rowsByEntity={Race:raceRows,V8RaceForecast:forecasts,V8ForecastReadModel:[],V8ExternalPrediction:external,V8ForecastVerification:verifications,V8TheoryTrial:[],RaceResult:results,OddsSnapshot:odds,RacerLabStat:labStats};
   const sr={};
   for(const [name,rows] of Object.entries(rowsByEntity)){
     sr[name]={
@@ -67,7 +67,9 @@ async function exercise(t,{body={mode:'race',race_id:race.id},raceRows=[race],fo
       },
     };
   }
-  const client={auth:{me:async()=>admin?{role:'admin'}:null},asServiceRole:{entities:sr}};
+  // ハンドラは公開エンティティを呼び出し元トークン(client.entities)で読む。
+  // ハーネス側のsrだけを渡すと client.entities が無く、全モードがREAD_INCOMPLETEになる。
+  const client={auth:{me:async()=>admin?{role:'admin'}:null},entities:sr,asServiceRole:{entities:sr}};
   const handler=factory(()=>client,...names.map(name=>repositoryOverrides[name]||repository[name]),utcMs,SETTLEMENT_REVISION,selectDisplayOddsSnapshot,buildV9HistoricalRows,readForecastReferences,readForecastBody,buildActualCourseMethodStats);
   const response=await handler(new Request('https://test.invalid/dashboard',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)}));
   return {response,body:await response.json(),calls};
@@ -109,7 +111,8 @@ test('race detail uses the same ambiguity hold as the day board',async(t)=>{
   assert.deepEqual(out.body.forecasts,[]);
   assert.deepEqual(out.body.buy_forecasts,[]);
   assert.equal(out.body.race_date,race.race_date);
-  assert.deepEqual(out.calls.find(call=>call.entity==='Race').query,{race_key:race.race_key});
+  // 同一キーの全行を確認する範囲は、日付+キーで絞る(キーだけの全期間走査にしない)。
+ assert.deepEqual(out.calls.find(call=>call.entity==='Race').query,{race_date:race.race_date,race_key:race.race_key});
   assert.equal(out.calls.some(call=>call.entity==='OddsSnapshot'),false);
 });
 

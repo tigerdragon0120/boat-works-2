@@ -45,8 +45,13 @@ export const emptyCounters = () => ({
   runs: 0, wins: 0, second: 0, third: 0, st_sum: 0, st_n: 0,
   absent: 0, disqualified: 0, no_finish: 0, returned: 0,
   weather_joined: 0, weather_missing: 0,
+  // 攻守の内訳(②)。母数(known)を必ず併記し、確認できた行だけで数える。
+  course_methods: {}, loss_cause: {}, loss_known: 0, escape_known: 0, escape_hits: 0,
   venue: {}, course: {}, frame: {}, methods: {}, wind: {}, wind_speed: {}, wave: {}, water: {},
 });
+
+/** レース識別子(日付|場|R)。寄与と勝者文脈の突合に使う。 */
+export const raceKeyOf = (row) => `${String(row?.race_date ?? '')}_${String(row?.venue_code ?? '').padStart(2, '0')}_${String(Number(row?.race_number) || 0).padStart(2, '0')}`;
 
 const bucket = () => ({ runs: 0, wins: 0, second: 0, third: 0, st_sum: 0, st_n: 0 });
 const bump = (row, finish, st) => {
@@ -80,8 +85,11 @@ export function dedupeHistory(rows = []) {
   return { rows: [...kept.values()], removed };
 }
 
-/** Merge one settled racer-race into counters. `weather` = same-race RESULT_ACTUAL row. */
-export function applyHistoryRow(counters, row, weather = null) {
+/**
+ * Merge one settled racer-race into counters. `weather` = same-race RESULT_ACTUAL row.
+ * `context` = 同一レースの勝者(実進入・決まり手)が1件に確定した時だけ渡す。
+ */
+export function applyHistoryRow(counters, row, weather = null, context = null) {
   const finish = num(row?.finish_order);
   if (row?.is_absent === true) { counters.absent += 1; return counters; }
   if (row?.is_disqualified === true) { counters.disqualified += 1; return counters; }
@@ -104,6 +112,29 @@ export function applyHistoryRow(counters, row, weather = null) {
   if (finish === 1) {
     const key = METHOD_KEYS[String(row?.winning_method || '').trim()] || 'UNKNOWN';
     counters.methods[key] = (counters.methods[key] || 0) + 1;
+  }
+
+  // 攻守の内訳(②)。勝者と決まり手が同一レースで1件に確定した時だけ数え、
+  // 欠損・重複・返還は分母に入れない(枠番での代用もしない)。
+  if (context && course != null && course >= 1 && course <= 6) {
+    counters.course_methods = counters.course_methods || {};
+    counters.loss_cause = counters.loss_cause || {};
+    const own = METHOD_KEYS[String(row?.winning_method || '').trim()] || null;
+    // 2〜6コースの自身の決まり手勝利(分母は決まり手が確認できた勝ち数)。
+    if (finish === 1 && own) {
+      const bucketRow = counters.course_methods[String(course)] || (counters.course_methods[String(course)] = {});
+      bucketRow[own] = (bucketRow[own] || 0) + 1;
+    }
+    // 1コース敗因(分母は勝者の決まり手が確認できた進入1の敗戦)。
+    if (course === 1 && finish !== 1 && context.winner_method) {
+      counters.loss_cause[context.winner_method] = (counters.loss_cause[context.winner_method] || 0) + 1;
+      counters.loss_known += 1;
+    }
+    // 2コース逃がし(分母は勝者の実進入と決まり手が確認できた実2コース出走)。
+    if (course === 2 && context.winner_course != null && context.winner_method) {
+      counters.escape_known += 1;
+      if (context.winner_course === 1 && context.winner_method === 'ESCAPE') counters.escape_hits += 1;
+    }
   }
 
   const windSpeed = num(weather?.wind_speed);
@@ -172,7 +203,7 @@ export function compactCounters(counters) {
 // 率が NaN(表示は「—」)になる。数える前に必ず既知のキーを0で補う。
 
 const COUNTER_KEYS = ['runs', 'wins', 'second', 'third', 'st_sum', 'st_n', 'absent', 'disqualified',
-  'no_finish', 'returned', 'weather_joined', 'weather_missing'];
+  'no_finish', 'returned', 'weather_joined', 'weather_missing', 'loss_known', 'escape_known', 'escape_hits'];
 const BUCKET_KEYS = ['runs', 'wins', 'second', 'third', 'st_sum', 'st_n'];
 
 const fillNumbers = (row, keys) => keys.reduce((acc, key) => {
@@ -184,6 +215,18 @@ const fillNumbers = (row, keys) => keys.reduce((acc, key) => {
 const fillBuckets = (map) => Object.entries(map && typeof map === 'object' ? map : {})
   .reduce((acc, [key, row]) => {
     if (row && typeof row === 'object') acc[key] = fillNumbers(row, BUCKET_KEYS);
+    return acc;
+  }, {});
+
+const fillMethodCounts = (map) => Object.entries(map && typeof map === 'object' ? map : {})
+  .reduce((acc, [key, value]) => {
+    const counts = Object.entries(value && typeof value === 'object' ? value : {})
+      .reduce((inner, [method, count]) => {
+        const parsed = toNumber(count);
+        if (parsed != null) inner[method] = parsed;
+        return inner;
+      }, {});
+    if (Object.keys(counts).length) acc[key] = counts;
     return acc;
   }, {});
 
@@ -205,6 +248,8 @@ export function normalizeCounters(counters) {
     wave: fillBuckets(counters?.wave),
     water: fillBuckets(counters?.water),
     methods,
+    course_methods: fillMethodCounts(counters?.course_methods),
+    loss_cause: fillMethodCounts({all: counters?.loss_cause}).all || {},
   };
 }
 
@@ -227,11 +272,17 @@ export function checkCounters(counters) {
   }
   const methodWins = Object.values(c.methods || {}).reduce((sum, value) => sum + (Number(value) || 0), 0);
   if (methodWins > c.wins) reasons.push('決まり手の合計が勝ち数を超過');
+  for (const [course, row] of Object.entries(c.course_methods || {})) {
+    const wins = Object.values(row || {}).reduce((sum, value) => sum + (Number(value) || 0), 0);
+    if (wins > (c.course?.[course]?.wins || 0)) reasons.push(`コース${course}の決まり手が勝ち数を超過`);
+  }
+  if (c.escape_hits > c.escape_known) reasons.push('2コース逃がしの件数が母数を超過');
+  if (c.loss_known > (c.course?.['1']?.runs || 0)) reasons.push('1コース敗因の母数が進入1の出走数を超過');
   return { consistent: reasons.length === 0, reasons: reasons.slice(0, 6) };
 }
 
-/** 1日分の確定内容ハッシュ。追加・訂正・取消のいずれでも値が変わる。 */
-export function dayContentHash(rows = []) {
+/** 1日分の確定内容ハッシュ。追加・訂正・取消・気象の後着のいずれでも値が変わる。 */
+export function dayContentHash(rows = [], weatherOf = null) {
   const parts = rows.map((row) => [
     String(row?.registration_number ?? '').trim(),
     String(row?.venue_code ?? '').padStart(2, '0'),
@@ -245,17 +296,53 @@ export function dayContentHash(rows = []) {
     row?.is_disqualified === true ? 'D' : '',
     String(row?.finish_status ?? ''),
   ].join(',')).sort();
-  return hash32(parts.join('|'));
+  if (typeof weatherOf !== 'function') return hash32(parts.join('|'));
+  // 気象の後着・訂正でも寄与が変わるため、結合に使った気象行を署名に含める。
+  const weather = rows.map((row) => {
+    const observed = weatherOf(row);
+    return observed
+      ? [raceKeyOf(row), observed.quality ?? '', observed.wind_icon_code ?? '', observed.wind_speed ?? '',
+        observed.wave_height ?? '', observed.water_temp ?? ''].join(',')
+      : [raceKeyOf(row), 'NO_WEATHER'].join(',');
+  }).sort();
+  return hash32(`${parts.join('|')}#${weather.join('|')}`);
+}
+
+/**
+ * 同一レースの勝者文脈。1着が1件だけ・実進入と決まり手が確認できた時だけ作る。
+ * 1着の重複・欠落は保留(null)とし、勝者を推測で選ばない。
+ */
+export function raceContexts(rows = []) {
+  const groups = new Map();
+  for (const row of rows) {
+    const key = raceKeyOf(row);
+    if (!key) continue;
+    const list = groups.get(key) || [];
+    list.push(row);
+    groups.set(key, list);
+  }
+  const out = new Map();
+  for (const [key, group] of groups) {
+    const winners = group.filter((row) => toNumber(row?.finish_order) === 1
+      && row?.is_absent !== true && row?.is_disqualified !== true && !isRefundRow(row));
+    if (winners.length !== 1) { out.set(key, null); continue; }
+    const winner = winners[0];
+    const course = toNumber(winner?.course);
+    const method = METHOD_KEYS[String(winner?.winning_method || '').trim()] || null;
+    out.set(key, course != null && course >= 1 && course <= 6 && method ? {winner_course: course, winner_method: method} : null);
+  }
+  return out;
 }
 
 /** 1日分の寄与を選手ごとに作る。 */
 export function dayContributions(rows = [], weatherOf = () => null) {
+  const contexts = raceContexts(rows);
   const out = new Map();
   for (const row of rows) {
     const reg = String(row?.registration_number ?? '').trim();
     if (!reg) continue;
     const target = out.get(reg) || emptyCounters();
-    applyHistoryRow(target, row, weatherOf(row));
+    applyHistoryRow(target, row, weatherOf(row), contexts.get(raceKeyOf(row)) || null);
     out.set(reg, target);
   }
   return out;

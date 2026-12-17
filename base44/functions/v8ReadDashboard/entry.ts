@@ -179,7 +179,7 @@ export default async function(req:Request):Promise<Response>{
     const wantExternal=admin&&mode!=='day'&&(mode!=='race'||body.tabs==='external');
     const indexOnly=mode!=='verification';
     const [raw,externalRaw,verificationRaw,theories,displayOdds]=await Promise.all([
-      indexOnly?readForecastReferences(publicEntities,dates,{budget,raceId:mode==='race'?body.race_id:null})
+      indexOnly?readForecastReferences(publicEntities,dates,{budget,raceId:mode==='race'?body.race_id:null,allowArchive:true})
         .then(rows=>mode==='race'?rows.filter(row=>row.race_id===body.race_id):rows)
         :readEntity('V8RaceForecast',query,{budget,maxPages:24}),
       wantExternal?(mode==='race'?readOptional('V8ExternalPrediction',query,{budget:Math.min(budget,Date.now()+8000),maxPages:30}):readEntity('V8ExternalPrediction',query,{budget,maxPages:30})):Promise.resolve([]),

@@ -20,7 +20,10 @@ export async function readForecastReferences(sr,dates,{budget=Date.now()+25000,r
       bySource.set(row.source_forecast_id,row);
     }
     const count=repair||verify?await sr.V8RaceForecast.count(query):bySource.size;
-    const needsRepair=!Number.isInteger(count)||count<0||valid.length!==references.length||bySource.size!==count;
+    // 参照表が空(投影の後追い待ち・受領書の書込失敗)でも画面を空にしない。
+    // 明示的に許された経路だけ、正本を投影して読む(全件本文の読取はしない)。
+    const emptyProjection=allowArchive&&!repair&&!references.length;
+    const needsRepair=emptyProjection||!Number.isInteger(count)||count<0||valid.length!==references.length||bySource.size!==count;
     const needsUpgrade=repair&&references.some(row=>!validForecastProjection(row,'capture'));
     if(!needsRepair&&!needsUpgrade){
       output.push(...[...bySource.values()].map(row=>normalizeForecastClocks(view==='capture'?row.capture_index:row.forecast)));continue;
@@ -39,7 +42,8 @@ export async function readForecastReferences(sr,dates,{budget=Date.now()+25000,r
       return Array.isArray(page?.items)?{...page,items:page.items.map(row=>captureOnly?normalizeForecastClocks(projectCaptureIndex(row)):projectForecast(row))}:page;
     }};
     const source=await readV8Rows(reader,query,{budget,maxPages:160,pageSize:50,fields});
-    if(source.length!==count)throw new Error('FORECAST_SOURCE_COUNT_MISMATCH');
+    // 投影経由の読取は件数の正本が無い。厳密一致は再構築(repair)のときだけ検査する。
+    if(repair&&source.length!==count)throw new Error('FORECAST_SOURCE_COUNT_MISMATCH');
     if(repair){
       const existing=new Map(references.map(row=>[row.source_forecast_id,row]));
       const inserts=[],updates=[];

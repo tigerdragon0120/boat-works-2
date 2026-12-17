@@ -72,7 +72,14 @@ export async function runV8CompleteRaceResearch(client,options={}){
       catch(error){summary.errors.push({phase:'RESEARCH',reason:String(error?.message||'RESEARCH_TABLE_FAILED').slice(0,120)});}
     }
     const complete=researchDayComplete(progress.coverage,races);
-    const update={status:complete?'COMPLETE':'PARTIAL',coverage:progress.coverage,recovery_cursor:summary.recovery?.next_cursor??day.recovery_cursor??0,replay_cursor:summary.forecasts?.next_cursor??day.replay_cursor??0,input_failures:summary.recovery?.failures||[],last_summary:{...summary,pending:summary.pending.slice(0,200)},last_error:summary.errors.map((row)=>row.phase+':'+row.reason).join(' / ').slice(0,500)};
+    // 被覆(結果の確定)と研究表の完読は別の台帳。保留単位が残る日は
+    // 被覆が揃っていても研究側は未完了として区別して残す(再試行の無限化はしない)。
+    const researchLedger=summary.research?{
+      state:summary.research.blocked_units?'BLOCKED':summary.research.failed_units?'PENDING':summary.research.sweep_complete?'FINALIZED':'PENDING',
+      blocked_units:Number(summary.research.blocked_units||0),failed_units:Number(summary.research.failed_units||0),
+      sweep_complete:summary.research.sweep_complete===true,cursor:summary.research.cursor||null,
+    }:null;
+    const update={status:complete?'COMPLETE':'PARTIAL',coverage:progress.coverage,recovery_cursor:summary.recovery?.next_cursor??day.recovery_cursor??0,replay_cursor:summary.forecasts?.next_cursor??day.replay_cursor??0,input_failures:summary.recovery?.failures||[],last_summary:{...summary,pending:summary.pending.slice(0,200),research_ledger:researchLedger},last_error:summary.errors.map((row)=>row.phase+':'+row.reason).join(' / ').slice(0,500)};
     if(complete)update.completed_at=day.status==='COMPLETE'&&day.completed_at?day.completed_at:new Date().toISOString();
     await sr.V8ResearchDay.update(day.id,update);
     return {...summary,status:update.status,duration_ms:Date.now()-started,completed_at:new Date().toISOString()};

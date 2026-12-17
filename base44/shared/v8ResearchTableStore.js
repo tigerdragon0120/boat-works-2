@@ -121,6 +121,26 @@ const EXISTING_FIELDS=['id','research_key','research_version_key','coverage','bu
 const RACE_FIELDS=['id','race_key','race_date','venue_code','venue_name','venue','race_number','deadline','status'];
 const BATCH_RACES=4;
 const WRITE_RESERVE_MS=2000;
+// 同じ失敗を無限に繰り返さない。上限に達した単位は理由つきで保留し、
+// 日次の完読(最終スイープ)は進めるが、日の状態はPARTIALのまま残す。
+const MAX_UNIT_ATTEMPTS=6;
+
+/**
+ * 失敗の記録。上限に達した単位は保留(blocked)へ移し、自動再試行の対象から外す。
+ * 保留は理由と時刻を残すため、日の完読を止めずに「未取得のまま確定」を区別できる。
+ */
+export function recordUnitFailure(failures,blocked,key,{race_key=null,stage=null,reason,now=Date.now(),maxAttempts=MAX_UNIT_ATTEMPTS}={}){
+  const prior=failures.get(key),attempts=(Number(prior?.attempts)||0)+1;
+  const record={key,race_key,stage,reason,attempts,
+    next_retry_at:new Date(now+Math.min(300000,15000*Math.pow(2,Math.min(attempts-1,4)))).toISOString()};
+  if(attempts>=maxAttempts){
+    failures.delete(key);
+    blocked.set(key,{...record,blocked_at:new Date(now).toISOString(),blocked_reason:reason});
+    return {attempts,blocked:true};
+  }
+  failures.set(key,record);
+  return {attempts,blocked:false};
+}
 const finite=value=>typeof value==='number'&&Number.isFinite(value);
 const timestamp=value=>{
   if(typeof value!=='string'||!/^\d{4}-\d{2}-\d{2}T/.test(value))return null;
@@ -238,6 +258,12 @@ async function buildResearchRowsUnlocked(sr,date,options={}){
   const visitedKeys=new Set();
   const failures=new Map((Array.isArray(previous.failed_units)?previous.failed_units:[])
     .filter(item=>item?.key&&units.some(unit=>unitKey(unit)===item.key)).map(item=>[item.key,item]));
+  // 保留(blocked)は明示的な再試行指示があるまで自動では触らない。
+  const blocked=new Map((options.retry_blocked===true?[]:(Array.isArray(previous.blocked_units)?previous.blocked_units:[]))
+    .filter(item=>item?.key&&units.some(unit=>unitKey(unit)===item.key)).map(item=>[item.key,item]));
+  if(options.retry_blocked===true&&Array.isArray(previous.blocked_units)&&previous.blocked_units.length){
+    summary.retried_blocked=previous.blocked_units.length;
+  }
   const seenKeys=new Map();
   if(!state&&!dryRun){
     try{
@@ -253,12 +279,17 @@ async function buildResearchRowsUnlocked(sr,date,options={}){
     if(index===0)cycles++;
   };
   const fail=(unit,reason)=>{
-    const key=unitKey(unit),prior=failures.get(key),attempts=(Number(prior?.attempts)||0)+1;
-    failures.set(key,{key,race_key:unit.race.race_key,stage:unit.stage,reason,attempts,
-      next_retry_at:new Date(Date.now()+Math.min(300000,15000*Math.pow(2,Math.min(attempts-1,4)))).toISOString()});
+    const key=unitKey(unit);
+    const outcome=recordUnitFailure(failures,blocked,key,{race_key:unit.race.race_key,stage:unit.stage,reason});
+    if(outcome.blocked)summary.blocked=(summary.blocked||0)+1;
     summary.errors++;summary.ok=false;
   };
-  const due=unit=>{const at=timestamp(failures.get(unitKey(unit))?.next_retry_at);return at==null||at<=Date.now();};
+  const due=unit=>{
+    const key=unitKey(unit);
+    if(blocked.has(key))return false;
+    const at=timestamp(failures.get(key)?.next_retry_at);
+    return at==null||at<=Date.now();
+  };
   while(readBatches<maxBatches&&visited<units.length&&Date.now()<readBudget&&(summary.created+(summary.dry_run_count||0))<maxRows){
     if(!due(units[index])){advance();continue;}
     const batchStartVisited=visited;
@@ -371,6 +402,7 @@ async function buildResearchRowsUnlocked(sr,date,options={}){
   }
   summary.already=seenKeys.size;summary.already_with_result=[...seenKeys.values()].filter(Boolean).length;
   summary.failed_units=failures.size;
+  summary.blocked_units=blocked.size;
   summary.remaining=new Set([...units.filter(unit=>!visitedKeys.has(unitKey(unit))).map(unitKey),...failures.keys()]).size;
   if(failures.size)summary.ok=false;
   summary.sweep_complete=visited>=units.length;
@@ -378,6 +410,7 @@ async function buildResearchRowsUnlocked(sr,date,options={}){
   summary.deferred_by_read_budget=!summary.sweep_complete&&readBatches>=maxBatches;
   const cursor={revision:RESEARCH_TABLE_REVISION,next_race_key:units[index].race.race_key,next_stage:units[index].stage,
     cycles,batch_races:batchSize,updated_at:new Date().toISOString(),failed_units:[...failures.values()],
+    blocked_units:[...blocked.values()],
     ...(completedFor?{final_sweep_for:completedFor,final_sweep_target_cycle:finalTarget,
       finalized_for:cycles>=finalTarget&&!failures.size?completedFor:null}:{})};
   summary.cursor={next_race_key:cursor.next_race_key,next_stage:cursor.next_stage,cycles};

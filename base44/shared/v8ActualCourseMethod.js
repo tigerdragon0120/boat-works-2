@@ -48,12 +48,17 @@ function usableRecords(value, {registration, forecast, at}) {
   return {records: kept, excluded};
 }
 
-export const LAB_METHOD_REVISION = 'LAB_COURSE_METHOD_1';
+export const LAB_METHOD_REVISION = 'LAB_COURSE_METHOD_2';
 export const LAB_STAT_SOURCE = 'RACER_LAB_STAT';
+// 日別寄与のカウンタは決まり手キー(ESCAPE等)で保存する。表示列は日本語の3列。
+const LAB_METHOD_KEYS = {SASHI: '差し', MAKURI: 'まくり', MAKURISASHI: 'まくり差し'};
+const sumCounts = (map) => Object.values(map && typeof map === 'object' ? map : {})
+  .reduce((sum, value) => sum + (Number(value) || 0), 0);
 
 /**
- * 研究室実測(確定結果の累計)から、参照コースの1着率だけを別出典として補う。
- * 保存集計にはコース別の決まり手内訳が無いため、決まり手と逃がしは作らない(未取得として明示)。
+ * 研究室実測(確定結果の累計)から、参照コースの1着率と、日別寄与で確認できた
+ * 攻守の内訳(1コース敗因・2コース逃がし・2〜6コースの自身の決まり手勝利)を返す。
+ * 内訳が無い保存値(旧集計)では作らず、未取得として明示する。
  * 保存予想時点の集計とは母数も期間も違うので、同じ表の同じ行に混ぜない。
  */
 export function buildLabCourseMethodStats({forecast, stats = [], readError = null} = {}) {
@@ -84,12 +89,33 @@ export function buildLabCourseMethodStats({forecast, stats = [], readError = nul
     row.window_to = day(stat.period_to) ? stat.period_to : null;
     row.as_of = typeof stat.built_at === 'string' ? stat.built_at : null;
     if (!course) return fail(row, 'NO_COURSE');
-    const bucket = stat?.counters?.course?.[String(course)] || null;
+    const counters = stat?.counters || {};
+    const bucket = counters?.course?.[String(course)] || null;
     const runs = Number(bucket?.runs) || 0;
     row.records = runs;
     row.sample = runs;
     row.first = Number(bucket?.wins) || 0;
     if (!runs) return fail(row, 'LAB_NO_COURSE_RECORDS');
+    // 攻守の内訳は、母数(確認できた勝者・決まり手)がある時だけ作る。
+    if (course === 1) {
+      const known = Number(counters?.loss_known) || 0;
+      if (known > 0) {
+        row.method_known = known;
+        row.losses = methodCounts();
+        for (const [key, label] of Object.entries(LAB_METHOD_KEYS)) row.losses[label] = Number(counters?.loss_cause?.[key]) || 0;
+      }
+    } else {
+      const own = counters?.course_methods?.[String(course)] || null;
+      const known = sumCounts(own);
+      if (known > 0) {
+        row.method_known = known;
+        row.wins = methodCounts();
+        for (const [key, label] of Object.entries(LAB_METHOD_KEYS)) row.wins[label] = Number(own?.[key]) || 0;
+      }
+    }
+    if (course === 2 && Number(counters?.escape_known) > 0) {
+      row.escape = {hits: Number(counters?.escape_hits) || 0, denom: Number(counters?.escape_known) || 0};
+    }
     row.status = 'LAB_READY';
     return row;
   });
