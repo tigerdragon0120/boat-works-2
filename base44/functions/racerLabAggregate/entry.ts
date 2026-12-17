@@ -25,44 +25,75 @@ const raceKeyOf = (row: any) => `${row.race_date}_${String(row.venue_code).padSt
 // 台帳の件数は null を 0 に変換しない(未記録と0件を区別する)。
 const toCount = (value: any) => (value == null || value === '' || typeof value === 'boolean' ? null
   : Number.isFinite(Number(value)) ? Number(value) : null);
-const NO_LEDGER_REASON = (ledger: any) => ledger.duplicate ? 'LEDGER_DUPLICATE'
-  : !ledger.available ? 'LEDGER_UNREADABLE'
-  : !ledger.confirmed ? (ledger.row ? (ledger.status === 'COMPLETE' ? 'LEDGER_NO_COUNT' : 'LEDGER_NOT_COMPLETE') : 'NO_LEDGER')
-  : null;
+// 0以上の整数だけを「記録された件数」として認める。
+const isCount = (value: any) => Number.isInteger(value) && value >= 0;
+const LEDGER_KEY = (date: string) => `${date}|DAY`;
+
+/**
+ * 台帳1行の確定判定。日付一致・COMPLETE・実件数/レース数/欠損0の明示が揃った時だけ確定する。
+ * 集計の完了判定と監査の表示で同じ関数を使い、基準をずらさない。
+ */
+function ledgerState(row: any, date: string) {
+  const status = row?.status ? String(row.status) : null;
+  const expected = toCount(row?.history_unique);
+  const races = toCount(row?.races_total);
+  const missing = toCount(row?.missing_rows);
+  const dateOk = !!row && String(row.kind || '') === 'DAY' && String(row.audit_key || '') === LEDGER_KEY(date)
+    && String(row.race_date || '') === date;
+  const confirmed = dateOk && status === 'COMPLETE' && isCount(expected) && isCount(races) && missing === 0;
+  const reason = !row ? 'NO_LEDGER'
+    : !dateOk ? 'LEDGER_DATE_MISMATCH'
+    : status !== 'COMPLETE' ? 'LEDGER_NOT_COMPLETE'
+    : !isCount(expected) ? 'LEDGER_NO_COUNT'
+    : !isCount(races) ? 'LEDGER_NO_RACES'
+    : missing == null ? 'LEDGER_NO_MISSING'
+    : missing > 0 ? 'LEDGER_MISSING_ROWS' : null;
+  return {row, status, expected, races, missing, dateOk, confirmed, reason};
+}
 
 /**
  * 確定台帳(履歴の補完監査 DAY)を読む。完了判定の基準はこの実件数で、
  * 「行が無い」「読めない」「重複」「件数未記録」を完了と同じ扱いにしない。
  */
 async function readDayLedger(sr: any, date: string, budget: number) {
-  const rows = await readV8Rows(sr.RacerHistoryBackfillAudit, {audit_key: `${date}|DAY`},
+  const rows = await readV8Rows(sr.RacerHistoryBackfillAudit, {audit_key: LEDGER_KEY(date)},
     {budget: Math.min(budget, Date.now() + 8000), maxPages: 1,
       fields: ['audit_key', 'kind', 'race_date', 'status', 'history_unique', 'expected_slots', 'races_total', 'missing_rows', 'reason']})
     .catch(() => null);
-  if (rows == null) return {available: false, duplicate: false, confirmed: false, expected: null, races: null, missing: null, status: null, row: null};
-  const matching = rows.filter((item: any) => item.kind === 'DAY' && String(item.audit_key) === `${date}|DAY`);
+  if (rows == null) return {available: false, duplicate: false, ...ledgerState(null, date), reason: 'LEDGER_UNREADABLE'};
+  const matching = rows.filter((item: any) => item.kind === 'DAY' && String(item.audit_key) === LEDGER_KEY(date));
   // 同じ日の台帳が複数あると正が決められない。完了判定には使わない。
-  if (matching.length > 1) return {available: true, duplicate: true, confirmed: false, expected: null, races: null, missing: null, status: null, row: null};
-  const row: any = matching[0] || null;
-  const status = row?.status ? String(row.status) : null;
-  const expected = toCount(row?.history_unique);
-  const races = toCount(row?.races_total);
-  const missing = toCount(row?.missing_rows);
-  // 確定に使えるのは COMPLETE・実件数あり・欠損0 が揃った台帳だけ。
-  const confirmed = status === 'COMPLETE' && expected != null && races != null && !(missing != null && missing > 0);
-  return {available: true, duplicate: false, row, status, expected, races, missing, confirmed};
+  if (matching.length > 1) return {available: true, duplicate: true, ...ledgerState(null, date), reason: 'LEDGER_DUPLICATE'};
+  return {available: true, duplicate: false, ...ledgerState(matching[0] || null, date)};
 }
 
-/** 書込の戻り値が件数を返さない場合の確認(対象日の寄与が入ったかだけを見る)。 */
-async function confirmDayApplied(sr: any, date: string, regs: string[], present: boolean, budget: number) {
-  const sample = [...new Set(regs)].filter((reg) => /^\d{4}$/.test(reg)).slice(0, 5);
-  if (!sample.length) return;
-  const rows = await readV8Rows(sr.RacerLabStat, {registration_number: {$in: sample}},
-    {budget: Math.min(budget, Date.now() + 8000), maxPages: 1, fields: ['registration_number', 'days']});
-  const byReg = new Map(rows.map((row: any) => [String(row.registration_number), row]));
-  for (const reg of sample) {
-    const has = !!(byReg.get(reg)?.days && byReg.get(reg).days[date]);
-    if (has !== present) throw new Error('WRITE_NOT_CONFIRMED');
+// 日別寄与をキー順に依存せず比較する(書込内容の照合)。
+const stableJson = (value: any): string => {
+  if (Array.isArray(value)) return `[${value.map(stableJson).join(',')}]`;
+  if (value && typeof value === 'object') {
+    return `{${Object.keys(value).sort().map((key) => `${JSON.stringify(key)}:${stableJson(value[key])}`).join(',')}}`;
+  }
+  return JSON.stringify(value ?? null);
+};
+const dayEntry = (row: any, date: string) => (row?.days && Object.prototype.hasOwnProperty.call(row.days, date)
+  ? row.days[date] : null);
+
+/**
+ * 書込の戻り値が件数を返さない場合の確認。対象日に書いた全選手の日別寄与を
+ * 小バッチで読み戻し、内容が一致した時だけ書込済みとみなす(一部だけの確認では完了にしない)。
+ */
+async function confirmDayApplied(sr: any, date: string, expected: Map<string, any>, budget: number) {
+  const regs = [...expected.keys()].filter((reg) => /^\d{4}$/.test(reg)).sort();
+  for (let i = 0; i < regs.length; i += READ_CHUNK) {
+    const chunk = regs.slice(i, i + READ_CHUNK);
+    const rows = await readV8Rows(sr.RacerLabStat, {registration_number: {$in: chunk}},
+      {budget: Math.min(budget, Date.now() + 12000), maxPages: 2, fields: ['registration_number', 'days']});
+    const byReg = new Map(rows.map((row: any) => [String(row.registration_number), row]));
+    for (const reg of chunk) {
+      if (stableJson(dayEntry(byReg.get(reg), date)) !== stableJson(expected.get(reg) ?? null)) {
+        throw new Error('WRITE_NOT_CONFIRMED');
+      }
+    }
   }
 }
 
@@ -88,9 +119,8 @@ async function applyDate({sr, date, budget, force, today}: any) {
   // 確定非開催だけは、台帳が0件と確認できた時に限り完了として扱う。
   if (!unique.length) {
     // 非開催の確定は「台帳が COMPLETE・実件数0・レース0・欠損0・対象日終了」の時だけ。
-    const confirmedEmpty = ledger.confirmed && ledger.expected === 0 && ledger.races === 0
-      && !(ledger.missing > 0) && date < today;
-    const ledgerIssue = NO_LEDGER_REASON(ledger);
+    const confirmedEmpty = ledger.confirmed && ledger.expected === 0 && ledger.races === 0 && date < today;
+    const ledgerIssue = ledger.reason;
     const reason = confirmedEmpty ? 'CONFIRMED_NON_HELD'
       : !ledger.row && !ledger.duplicate ? 'NO_HISTORY_ROWS'
       : ledgerIssue || (date >= today ? 'DAY_NOT_ENDED' : 'LEDGER_EXPECTS_ROWS');
@@ -119,12 +149,15 @@ async function applyDate({sr, date, budget, force, today}: any) {
   // 台帳が無い旧履歴は暫定集計(PARTIAL)とし、APPLIED・完了にはしない。
   const dayEnded = date < today;
   let complete = dayEnded && ledger.confirmed === true && expected != null && counted === expected;
-  let ledgerReason = NO_LEDGER_REASON(ledger) || (expected == null ? 'LEDGER_NO_COUNT'
+  let ledgerReason = ledger.reason || (expected == null ? 'LEDGER_NO_COUNT'
     : !dayEnded ? 'DAY_NOT_ENDED' : counted < expected ? 'BELOW_LEDGER' : counted > expected ? 'OVER_LEDGER' : null);
   // 内容・版・実件数がすべて前回と同じなら、寄与は書き直さず状態だけ整える。
   const sameContent = !force && prior?.content_hash === hash
     && prior?.revision === RACER_LAB_REVISION && Number(prior?.unique_rows) === counted;
-  if (sameContent) {
+  // 暫定(PARTIAL)から完了(APPLIED)へは、前回の書込が確認済みの時だけ切り替える。
+  // 書込失敗・拒否が残っている日は、内容が同じでも書込からやり直して照合する。
+  const promoteOnly = complete === true && prior?.status !== 'APPLIED' && prior?.write_state !== 'CONFIRMED';
+  if (sameContent && !promoteOnly) {
     const desired = complete ? 'APPLIED' : 'PARTIAL';
     if (prior.status !== desired || prior.reason !== ledgerReason) {
       const saved: any = await sr.RacerLabDay.update(prior.id,
@@ -154,8 +187,8 @@ async function applyDate({sr, date, budget, force, today}: any) {
 
   const pendingUpdates: any[] = [];
   const pendingCreates: any[] = [];
-  const expectPresent: string[] = [];
-  const expectAbsent: string[] = [];
+  // 書込後に読み戻して照合する「対象日の寄与」(選手ごと)。null は寄与なし(取消)。
+  const expectedDay = new Map<string, any>();
   const createSeen = new Set<string>();
   for (let i = 0; i < affected.length; i += READ_CHUNK) {
     if (Date.now() > budget - 6000) throw new Error('BUDGET');
@@ -201,11 +234,11 @@ async function applyDate({sr, date, budget, force, today}: any) {
       if (!priorRow?.racer_name) needsName.push(reg);
       if (priorRow?.id) {
         updates.push({id: priorRow.id, registration_number: reg, ...payload});
-        (contribution ? expectPresent : expectAbsent).push(reg);
+        expectedDay.set(reg, contribution ? compactCounters(contribution) : null);
       } else if (!createSeen.has(reg)) {
         createSeen.add(reg);
         creates.push({registration_number: reg, ...payload});
-        if (contribution) expectPresent.push(reg);
+        expectedDay.set(reg, contribution ? compactCounters(contribution) : null);
       }
     }
     pendingUpdates.push(...updates);
@@ -232,13 +265,10 @@ async function applyDate({sr, date, budget, force, today}: any) {
     else if (count !== slice.length) throw new Error('WRITE_NOT_CONFIRMED');
     created += slice.length;
   }
-  // 戻り値が件数を返さない実装では、対象日の寄与が入ったことを読み戻して確認する。
-  if (unknownShape) {
-    await confirmDayApplied(sr, date, expectPresent, true, budget);
-    await confirmDayApplied(sr, date, expectAbsent, false, budget);
-  }
-  // 重複行などで書けなかった選手がいる日は、完了にしない。
-  if (rejected.some((row: any) => row.reason === 'DUPLICATE_STAT_ROW')) {
+  // 戻り値が件数を返さない実装では、対象日に書いた全選手の寄与を読み戻して内容まで照合する。
+  if (unknownShape) await confirmDayApplied(sr, date, expectedDay, budget);
+  // 書けなかった選手(重複行・不正な登録番号)がいる日は、完了にしない。
+  if (rejected.length) {
     complete = false;
     ledgerReason = 'RACER_WRITE_REJECTED';
   }
@@ -278,6 +308,8 @@ async function applyDate({sr, date, budget, force, today}: any) {
     revision_count: (Number(prior?.revision_count) || 0) + (prior ? 1 : 0),
     status: dayStatus,
     reason: ledgerReason,
+    // 書込の確認状態。拒否が残る日は REJECTED とし、暫定から完了へは切り替えない。
+    write_state: rejected.length ? 'REJECTED' : 'CONFIRMED',
     ledger_expected: expected,
     ledger_status: ledger.status,
     checked_at: builtAt,
@@ -349,20 +381,19 @@ async function audit(sr: any, budget: number, processed: string[]) {
   const today = jstDate();
   const recentStatus = recent.map((date) => {
     const day: any = dayByDate.get(date) || null;
-    const ledger: any = ledgerByDate.get(date) || null;
-    const expected = toCount(ledger?.history_unique);
-    const missing = toCount(ledger?.missing_rows);
-    const ledgerComplete = !!ledger && ledger.status === 'COMPLETE' && expected != null && !(missing != null && missing > 0);
+    // 集計側と同じ判定関数を使う(日付一致・COMPLETE・件数の明示・欠損0)。
+    const ledger = ledgerState(ledgerByDate.get(date) || null, date);
+    const expected = ledger.expected;
     // 版が違う日は、件数が合っていても今の集計として扱わない。
     const revisionOk = String(day?.revision || '') === RACER_LAB_REVISION;
     const applied = day?.status === 'APPLIED';
     const uniqueRows = Number(day?.unique_rows) || 0;
-    const complete = applied && revisionOk && ledgerComplete && date < today && uniqueRows === expected;
+    const complete = applied && revisionOk && ledger.confirmed && date < today && uniqueRows === expected;
     return {
       date, applied, revision_ok: revisionOk, unique_rows: uniqueRows, expected,
-      ledger_status: ledger?.status || null, ledger_duplicate: ledgerDuplicate.has(date), complete,
+      ledger_status: ledger.status, ledger_duplicate: ledgerDuplicate.has(date), complete,
       reason: !applied ? 'NO_APPLIED_DAY' : !revisionOk ? 'REVISION_MISMATCH'
-        : ledgerDuplicate.has(date) ? 'LEDGER_DUPLICATE' : !ledgerComplete ? 'NO_LEDGER'
+        : ledgerDuplicate.has(date) ? 'LEDGER_DUPLICATE' : !ledger.confirmed ? (ledger.reason || 'NO_LEDGER')
         : !(date < today) ? 'DAY_NOT_ENDED' : uniqueRows < expected ? 'BELOW_LEDGER'
         : uniqueRows > expected ? 'OVER_LEDGER' : null,
     };
@@ -389,6 +420,51 @@ async function audit(sr: any, budget: number, processed: string[]) {
   };
 }
 
+/**
+ * 対象日を限定した読取専用プラン。全履歴の監査はせず、その日の実件数と
+ * 台帳・現行 RacerLabDay の差だけを返す(復旧の1日目を独立に確認するため)。
+ */
+async function planDates(sr: any, dates: string[], budget: number, today: string) {
+  const out: any[] = [];
+  for (const date of dates) {
+    const [historyRows, confirmedRows, dayRows, ledger] = await Promise.all([
+      sr.RacerRaceHistory.count({race_date: date}).catch(() => null),
+      sr.RacerRaceHistory.count({race_date: date, finish_order: {$gte: 1}}).catch(() => null),
+      readV8Rows(sr.RacerLabDay, {race_date: date}, {budget: Math.min(budget, Date.now() + 8000), maxPages: 1,
+        fields: ['race_date', 'unique_rows', 'status', 'revision', 'content_hash', 'reason', 'write_state']}),
+      readDayLedger(sr, date, budget),
+    ]);
+    const ledgerView = {status: ledger.status, expected: ledger.expected, races: ledger.races, missing: ledger.missing,
+      confirmed: ledger.confirmed, reason: ledger.reason};
+    if (dayRows.length > 1) {
+      out.push({date, complete: false, reason: 'DUPLICATE_DAY_ROW', ledger: ledgerView,
+        history_rows: historyRows, history_confirmed_rows: confirmedRows, day: null, unique_rows: null,
+        expected: ledger.expected, diff: null, next: 'REBUILD_DAY_ROW'});
+      continue;
+    }
+    const day: any = dayRows[0] || null;
+    const revisionOk = String(day?.revision || '') === RACER_LAB_REVISION;
+    const uniqueRows = Number(day?.unique_rows) || 0;
+    const expected = ledger.expected;
+    const complete = !!day && day.status === 'APPLIED' && revisionOk && ledger.confirmed
+      && date < today && uniqueRows === expected;
+    out.push({
+      date, complete,
+      reason: !day ? 'NO_DAY_ROW' : day.status !== 'APPLIED' ? 'NO_APPLIED_DAY' : !revisionOk ? 'REVISION_MISMATCH'
+        : !ledger.confirmed ? (ledger.reason || 'NO_LEDGER') : !(date < today) ? 'DAY_NOT_ENDED'
+        : uniqueRows < expected ? 'BELOW_LEDGER' : uniqueRows > expected ? 'OVER_LEDGER' : null,
+      ledger: ledgerView,
+      history_rows: historyRows, history_confirmed_rows: confirmedRows,
+      day: day ? {status: day.status, revision: day.revision || null, unique_rows: uniqueRows,
+        content_hash: day.content_hash || null, reason: day.reason || null, write_state: day.write_state || null} : null,
+      unique_rows: day ? uniqueRows : null, expected,
+      diff: day && expected != null ? expected - uniqueRows : null,
+      next: complete ? 'NONE' : ledger.confirmed ? 'REBUILD' : 'WAIT_LEDGER',
+    });
+  }
+  return out;
+}
+
 export default async function (req: Request): Promise<Response> {
   const client = createClientFromRequest(req);
   let user: any = null;
@@ -402,22 +478,40 @@ export default async function (req: Request): Promise<Response> {
   const budget = Date.now() + Math.min(55000, Math.max(15000, Number(body?.budget_ms) || 48000));
   const today = jstDate();
   const action = String(body?.action || (Array.isArray(body?.dates) ? 'backfill' : 'incremental'));
+  // 読取専用の plan / dry_run はロック(ProcessLock)も取らず、一切書かない。
+  // 対象日を明示した plan は全履歴を監査せず、その日の実件数と台帳・現行行の差だけを返す。
+  if (action === 'plan' || body?.dry_run === true) {
+    try {
+      const targetDates = sanitizeDates(body?.dates).filter((date) => date <= today);
+      if (targetDates.length) {
+        return Response.json({ok: true, action: 'plan', dry_run: true, mode: 'dates',
+          dates: await planDates(sr, targetDates, budget, today)});
+      }
+      let processed: string[] = [];
+      try {
+        const control = await readV8Rows(sr.RacerLabBuild, {name: 'default'}, {budget: Math.min(budget, Date.now() + 8000), maxPages: 1});
+        processed = Array.isArray(control[0]?.processed_dates) ? control[0].processed_dates : [];
+      } catch { processed = []; }
+      const result = await audit(sr, budget, processed);
+      return Response.json({ok: true, action: 'plan', dry_run: true, mode: 'audit', ...result});
+    } catch (error: any) {
+      return Response.json({ok: false, action: 'plan', dry_run: true, error: 'PLAN_FAILED',
+        message: String(error?.message || error).slice(0, 200)}, {status: 503});
+    }
+  }
   let lock: any = null;
 
   try {
     lock = await acquireLock(client, 'RACER_LAB_AGGREGATE', 'racerLabAggregate', 300000);
     if (!lock) return Response.json({ok: true, skipped: 'locked', message: 'other run in progress'});
 
-    const control = await readV8Rows(sr.RacerLabBuild, {name: 'default'}, {budget: Math.min(budget, Date.now() + 8000), maxPages: 1}).catch(() => []);
+    // 制御行が読めない時に [] として扱うと、新規作成で二重の制御行ができる。読取失敗はそのまま止める。
+    const control = await readV8Rows(sr.RacerLabBuild, {name: 'default'}, {budget: Math.min(budget, Date.now() + 8000), maxPages: 1});
     const ctrl: any = control[0] || null;
     const processed: string[] = Array.isArray(ctrl?.processed_dates) ? ctrl.processed_dates : [];
 
-    if (action === 'audit' || action === 'plan') {
+    if (action === 'audit') {
       const result = await audit(sr, budget, processed);
-      // 読取専用の plan / dry_run は何も書かない(復旧前の現状確認に使う)。
-      if (action === 'plan' || body?.dry_run === true) {
-        return Response.json({ok: true, action: 'audit', dry_run: true, ...result});
-      }
       const payload: any = {
         revision: RACER_LAB_REVISION, last_audit: result, built_at: new Date().toISOString(),
         unprocessed_dates: result.unprocessed_dates || [],
@@ -432,6 +526,7 @@ export default async function (req: Request): Promise<Response> {
     // 対象日を決める。incremental(日次増分)と backfill/rebuild(過去遡り)を混ぜない。
     let dates: string[] = [];
     let cursorNext: string | null = null;
+    let backfillMode: string | null = null;
     if (action === 'incremental') {
       const maxDays = clamp(1, 4, Number(body?.max_days) || 2);
       // 後着・訂正・部分書込を拾うため、直近(recheck_days+1)日は必ず再照合する。
@@ -450,17 +545,28 @@ export default async function (req: Request): Promise<Response> {
       if (explicit.length) {
         dates = explicit.filter((d) => d <= today).slice(0, maxDates);
       } else {
-        // 未処理の日(実測で確認できた日だけ)を古い順に消化する。無ければ遡り完了。
-        const backlog: string[] = Array.isArray(ctrl?.unprocessed_dates) ? ctrl.unprocessed_dates : [];
-        dates = backlog.filter((d) => d <= today).slice(0, maxDates);
-        if (!dates.length) {
-          return Response.json({ok: true, skipped: 'BACKFILL_COMPLETE', message: '未処理の日はありません。先に audit を実行してください。'});
+        // 未集計(確定待ち)を古い順に小バッチで消化する。暫定集計済みで台帳待ちの日は混ぜない。
+        // 未集計が尽きた時だけ、台帳待ちの直近1日を様子見で再確認する(古い台帳なし日が後続を止めない)。
+        const backlog: string[] = (Array.isArray(ctrl?.unprocessed_dates) ? ctrl.unprocessed_dates : [])
+          .filter((d: string) => d <= today).sort();
+        if (backlog.length) {
+          dates = backlog.slice(0, maxDates);
+          cursorNext = backlog[maxDates] || null;
+        } else {
+          const awaiting: string[] = (Array.isArray(ctrl?.awaiting_ledger_dates) ? ctrl.awaiting_ledger_dates : [])
+            .filter((d: string) => d <= today).sort().reverse();
+          dates = awaiting.slice(0, 1);
+          if (!dates.length) {
+            return Response.json({ok: true, skipped: 'BACKFILL_COMPLETE', message: '未処理の日はありません。先に audit を実行してください。'});
+          }
+          backfillMode = 'awaiting_ledger';
         }
-        cursorNext = backlog[maxDates] || null;
       }
     } else if (action === 'rebuild') {
+      // 対象日を限定しない rebuild は不可(全履歴の一括再集計を防ぐ)。
       const explicit = sanitizeDates(body?.dates);
-      dates = (explicit.length ? explicit : processed.slice()).filter((d) => d <= today);
+      if (!explicit.length) return Response.json({ok: false, error: 'REBUILD_REQUIRES_DATES'}, {status: 400});
+      dates = explicit.filter((d) => d <= today);
       if (body?.limit) dates = dates.slice(0, clamp(1, 30, Number(body.limit)));
     } else {
       return Response.json({ok: false, error: 'INVALID_ACTION'}, {status: 400});
@@ -512,6 +618,8 @@ export default async function (req: Request): Promise<Response> {
         else incomplete.push({
           date, reason: result.reason || result.status, unique_rows: result.unique_rows || 0,
           expected: result.expected ?? null, ledger_status: result.ledger_status || null,
+          // 集計は書き終えたが台帳待ちの日(暫定)と、まだ集計していない日を分ける。
+          awaiting: result.needs_apply === true && result.complete !== true,
         });
       } catch (error: any) {
         const message = String(error?.message || error);
@@ -540,6 +648,7 @@ export default async function (req: Request): Promise<Response> {
       }
     }
 
+    if (backfillMode) summary.mode = backfillMode;
     summary.racers = changed.reduce((sum, item) => sum + (item.racers || 0), 0);
     summary.changed = changed.slice(0, 20);
     summary.completed_dates = completed;
@@ -547,6 +656,9 @@ export default async function (req: Request): Promise<Response> {
     summary.pending_dates = dates.filter((date) => !completed.includes(date));
     summary.elapsed_ms = Date.now() - started;
 
+    // 暫定集計済み(台帳待ち)と、まだ集計していない確定待ちを分けて持つ。
+    const awaitingNew = incomplete.filter((item: any) => item.awaiting === true).map((item: any) => item.date);
+    const pendingNew = incomplete.filter((item: any) => item.awaiting !== true).map((item: any) => item.date);
     const payload: any = {
       revision: RACER_LAB_REVISION,
       // 未完了日が残る実行は partial として記録する(完了件数と理由は last_summary に残す)。
@@ -573,16 +685,17 @@ export default async function (req: Request): Promise<Response> {
     } else if (action === 'backfill') {
       payload.first_date = [ctrl?.first_date, ...completed].filter(Boolean).sort()[0] || null;
       payload.last_date = ctrl?.last_date || null;
-      // 未完了の日があれば、その日から再開する(読み飛ばさない)。
-      payload.backfill_cursor = incomplete[0]?.date || cursorNext || ctrl?.backfill_cursor || null;
+      // 未集計の日があれば、その日から再開する(読み飛ばさない)。
+      payload.backfill_cursor = pendingNew[0] || cursorNext || ctrl?.backfill_cursor || null;
     } else {
       payload.first_date = [ctrl?.first_date, ...completed].filter(Boolean).sort()[0] || null;
       payload.last_date = ctrl?.last_date || null;
     }
     payload.processed_dates = processedDates;
-    payload.unprocessed_dates = [...new Set([...(Array.isArray(ctrl?.unprocessed_dates) ? ctrl.unprocessed_dates : []),
-      ...incomplete.map((item: any) => item.date)])]
-      .filter((d: string) => !completed.includes(d)).sort().slice(-400);
+    payload.unprocessed_dates = [...new Set([...(Array.isArray(ctrl?.unprocessed_dates) ? ctrl.unprocessed_dates : []), ...pendingNew])]
+      .filter((d: string) => !completed.includes(d) && !awaitingNew.includes(d)).sort().slice(-400);
+    payload.awaiting_ledger_dates = [...new Set([...(Array.isArray(ctrl?.awaiting_ledger_dates) ? ctrl.awaiting_ledger_dates : []), ...awaitingNew])]
+      .filter((d: string) => !completed.includes(d) && !payload.unprocessed_dates.includes(d)).sort().slice(-400);
     payload.measured_unique_rows = Math.max(0, (Number(ctrl?.measured_unique_rows) || 0) + uniqueDelta);
     if (ctrl?.id) await sr.RacerLabBuild.update(ctrl.id, payload);
     else await sr.RacerLabBuild.create({name: 'default', ...payload});

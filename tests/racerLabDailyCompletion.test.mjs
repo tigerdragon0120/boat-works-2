@@ -120,7 +120,9 @@ test('当日(未確定)は完了にせず、日付カーソルも穴の手前で
   const build = out.db.table('RacerLabBuild')[0];
   assert.equal(build.last_date, '2026-12-14', '完了していない日へは進めない');
   assert.deepEqual(build.processed_dates, ['2026-12-14']);
-  assert.deepEqual(build.unprocessed_dates, ['2026-12-15', '2026-12-16', '2026-12-17'], '未完了日は次回の対象として残す');
+  // 12/16 は暫定集計済み(台帳待ち)なので未集計キューではなく台帳待ちへ分ける。
+  assert.deepEqual(build.unprocessed_dates, ['2026-12-15', '2026-12-17'], '未集計の日は次回の対象として残す');
+  assert.deepEqual(build.awaiting_ledger_dates, ['2026-12-16'], '暫定集計済みは台帳待ちとして別に残す');
   assert.equal(build.status, 'partial');
   assert.equal(out.body.per_date.find(row => row.date === '2026-12-16').complete, false);
   assert.equal(out.body.per_date.find(row => row.date === '2026-12-17').complete, false);
@@ -290,7 +292,7 @@ test('誤完了日は処理済みから外し、カーソルも確定日まで�
   const build = out.db.table('RacerLabBuild')[0];
   assert.deepEqual(build.processed_dates, ['2026-12-15'], '台帳に届かない日は処理済みから外す');
   assert.equal(build.last_date, '2026-12-15', '飛んでいたカーソルは確定日まで戻す');
-  assert.ok(build.unprocessed_dates.includes('2026-12-16'), '未完了キューに戻す');
+  assert.ok(build.awaiting_ledger_dates.includes('2026-12-16'), '暫定集計済みとして台帳待ちキューに戻す');
 });
 
 test('古い穴があっても新しい確定日までカーソルを進める', async () => {
