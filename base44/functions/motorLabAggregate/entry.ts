@@ -241,7 +241,8 @@ async function processMeet({sr, meet, date, budget, force}: any) {
       measured_from: research.coverage?.measured_from || null, measured_to: research.coverage?.measured_to || null,
       capped: research.coverage?.capped === true, error: research.error},
     day: {date, races: dayRaces.length, resolved: dayResolved, pending: dayRaces.length - dayResolved,
-      slots: daySlots.length, hash: motorDayHash(daySlots)},
+      slots: daySlots.length, valid: daySlots.filter((slot: any) => slot.finish != null).length,
+      hash: motorDayHash(daySlots)},
   };
 }
 
@@ -273,7 +274,7 @@ async function saveDay({sr, date, outcome, hash, meets, results, races, budget, 
     races: races.length,
     races_pending: results.reduce((sum: number, row: any) => sum + (row.day?.pending || 0), 0),
     slots: results.reduce((sum: number, row: any) => sum + (row.day?.slots || 0), 0),
-    valid_finishes: results.reduce((sum: number, row: any) => sum + (row.day?.slots || 0), 0),
+    valid_finishes: results.reduce((sum: number, row: any) => sum + (row.day?.valid || 0), 0),
     motors_written: results.reduce((sum: number, row: any) => sum + (row.updated || 0) + (row.created || 0), 0),
     research_rows: research.reduce((sum: number, row: any) => sum + (row.rows || 0), 0),
     research_status: !research.length ? 'NOT_APPLICABLE'
@@ -508,9 +509,10 @@ export default async function (req: Request): Promise<Response> {
       const from: string = body?.from_date || (ctrl?.last_date ? shift(ctrl.last_date, 1) : shift(today, -maxDays));
       const gap: string[] = [];
       for (let d = from; d <= yesterday && gap.length < maxDays; d = shift(d, 1)) gap.push(d);
-      dates = [...new Set([...gap, ...recheck,
-        ...(Array.isArray(ctrl?.unprocessed_dates) ? ctrl.unprocessed_dates : [])])]
-        .filter((d) => d <= yesterday).sort().slice(-(maxDays + 4));
+      // 未完了の日は古い順に先頭2日までを優先して再開する(滞留させない)。
+      const pending = (Array.isArray(ctrl?.unprocessed_dates) ? ctrl.unprocessed_dates : [])
+        .filter((d: string) => d <= yesterday).sort().slice(0, 2);
+      dates = [...new Set([...pending, ...gap, ...recheck])].filter((d) => d <= yesterday).sort();
       if (!dates.length) return Response.json({ok: true, skipped: 'NO_NEW_DATES', last_date: ctrl?.last_date || null});
     } else if (action === 'backfill') {
       const explicit = sanitizeDates(body?.dates);

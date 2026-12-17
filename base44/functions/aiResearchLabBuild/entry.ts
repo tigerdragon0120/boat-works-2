@@ -163,7 +163,7 @@ export default async function (req: Request): Promise<Response> {
     const meetMaxDate = maxOf((conditionRows || []).map((row: any) => row?.measured_to));
     const meetMinDate = minOf((conditionRows || []).map((row: any) => row?.measured_from));
     const meetHash = stableHash((conditionRows || []).map((row: any) => [
-      row?.condition_key, row?.condition_score, row?.races_observed, row?.raw?.wins,
+      row?.research_key, row?.condition_score, row?.races_observed, row?.raw?.wins, row?.measured_to,
     ].join(',')).sort().join(';'));
 
     // 対象日時点のスナップショットが無いカテゴリは比較しない(後日の値で代用しない)。
