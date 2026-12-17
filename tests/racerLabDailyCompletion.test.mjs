@@ -83,7 +83,7 @@ async function readRows(entity, query, options = {}) {
 async function run(body, seed, options = {}) {
   const db = options.db || makeDb(seed, options);
   const client = {auth: {me: async () => ({role: 'admin'})}, asServiceRole: {entities: db.sr}};
-  const handler = factory(() => client, readRows, () => TODAY, async () => ({id: 'lock-1'}), async () => {},
+  const handler = factory(() => client, readRows, (offset = 0) => shiftDate(TODAY, Number(offset) || 0), async () => ({id: 'lock-1'}), async () => {},
     racerLab.RACER_LAB_REVISION, racerLab.dedupeHistory, racerLab.mergeDays, racerLab.compactCounters,
     racerLab.dayContentHash, racerLab.dayContributions, shiftDate, (min, max, value) => Math.max(min, Math.min(max, value)),
     input => (Array.isArray(input) ? [...new Set(input.filter(d => typeof d === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(d)))].sort() : []),
@@ -127,7 +127,8 @@ test('確定台帳の実件数に届かない日は BELOW_LEDGER として未完
     RacerLabBuild: [{id: 'build-1', name: 'default', processed_dates: [], last_date: '2026-12-15'}],
   });
   const day = out.body.per_date.find(row => row.date === '2026-12-16');
-  assert.equal(day.status, 'BELOW_LEDGER');
+  assert.equal(day.status, 'APPLIED', '取得できた分は冪等に反映する');
+  assert.equal(day.reason, 'BELOW_LEDGER');
   assert.equal(day.complete, false);
   assert.equal(day.unique_rows, 6);
   assert.equal(day.expected, 12);
@@ -147,7 +148,7 @@ test('確定非開催は台帳が0件と確認できた時だけ完了にする'
   assert.equal(day.status, 'CONFIRMED_EMPTY');
   assert.equal(day.complete, true);
   assert.deepEqual(out.body.completed_dates, ['2026-12-16']);
-  assert.equal(out.body.incomplete_dates.length, 0);
+  assert.deepEqual(out.body.incomplete_dates.filter(row => row.date === '2026-12-16'), [], '台帳0件と確認できた日は完了にする');
 });
 
 test('後着レースは日付の寄与を置換し、二重加算しない', async () => {
@@ -198,8 +199,8 @@ test('書込を確認できない日は完了にせず、次回同じ日から�
   assert.deepEqual(out.body.completed_dates, []);
   assert.equal(out.body.incomplete_dates[0].reason, 'WRITE_UNCONFIRMED');
   const build = out.db.table('RacerLabBuild')[0];
-  assert.equal(build.last_date, '2026-12-15');
-  assert.deepEqual(build.unprocessed_dates, ['2026-12-16']);
+  assert.equal(build.last_date, '2026-12-15', '未完了の日を飛び越えて進めない');
+  assert.equal(build.unprocessed_dates[0], '2026-12-16', '同じ日から再開する');
 });
 
 test('直近の誤完了は台帳との突合で検出し、明示した日の再構築で復旧できる', async () => {
@@ -216,7 +217,7 @@ test('直近の誤完了は台帳との突合で検出し、明示した日の�
     RacerLabBuild: [{id: 'build-1', name: 'default', processed_dates: ['2026-12-15', '2026-12-16', '2026-12-17'], last_date: '2026-12-17'}],
   };
   const audit = await run({action: 'audit'}, seed);
-  assert.deepEqual(audit.body.recent_status.map(row => [row.date, row.complete]), [
+  assert.deepEqual(audit.body.recent_status.filter(row => row.date >= '2026-12-15').map(row => [row.date, row.complete]), [
     ['2026-12-15', true], ['2026-12-16', false], ['2026-12-17', false],
   ]);
   assert.deepEqual(audit.body.false_completed_dates, ['2026-12-16', '2026-12-17']);

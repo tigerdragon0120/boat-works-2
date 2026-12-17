@@ -66,11 +66,12 @@ test('保存(0を落とす)と復元で攻守の内訳と母数が保たれる',
   ]);
   const compact = compactCounters(counters.get('2002'));
   assert.deepEqual(compact.course_methods, {2: {SASHI: 1}});
-  assert.equal(compact.escape_known, undefined, '0は保存しない');
+  assert.equal(compact.loss_known, undefined, '0は保存しない');
   const restored = normalizeCounters(compact);
   assert.deepEqual(restored.course_methods, {2: {SASHI: 1}});
-  assert.equal(restored.escape_known, 0, '復元で0に戻す');
-  assert.equal(restored.loss_known, 0);
+  assert.equal(restored.escape_known, 1, '実2コースを走ったので逃がしの母数に入る');
+  assert.equal(restored.escape_hits, 0);
+  assert.equal(restored.loss_known, 0, '復元で0に戻す');
   assert.equal(restored.runs, 1);
 });
 

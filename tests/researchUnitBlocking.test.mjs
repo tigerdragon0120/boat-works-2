@@ -42,7 +42,7 @@ test('再試行の待ち時間は倍々で伸び、単位ごとに独立して�
   assert.equal(failures.get(UNIT).attempts, 4);
 });
 
-test('保留の記録は理由を差し替えず、最後に失敗した理由を残す', () => {
+test('保留の記録は最後に失敗した理由を残す', () => {
   const failures = new Map();
   const blocked = new Map();
   for (let attempt = 0; attempt < 6; attempt += 1) {
