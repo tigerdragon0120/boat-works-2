@@ -156,7 +156,10 @@ export default function RaceMethodPanel({race, entries = [], forecast = null, bl
         {useLab ? (
           <>
             <li>出典：研究室実測（確定結果から作った選手別の累計・{shown.source === 'RACER_LAB_STAT' ? 'RacerLabStat' : shown.source}）。保存予想時点の集計とは別の母数です。</li>
-            <li>集計期間 {shown.period || '—'} ／ 集計日時 {clock(shown.asOf)}。この出典はコース別の決まり手を持たないため、差し・まくり・まく差・逃がしは「未取得」と表示します。</li>
+            <li>集計期間 {shown.period || '—'} ／ 集計日時 {clock(shown.asOf)}。分母は同じ実進入で勝者の実コース・決まり手を確認できた出走数です。旧分母で集計した選手は「未取得」と表示します。</li>
+            {items.some(item => item.model.includesTargetRace) && (
+              <li className="text-amber-700">この実測は対象レース当日以降の結果を含む最新の参考値です。予想時点の根拠には混ぜていません。</li>
+            )}
             {labStatus && labStatus.status && labStatus.status !== 'READY' && (
               <li className="text-amber-700">研究室実測の読取状態：{labStatus.status}{labStatus.message ? `（${labStatus.message}）` : ''}</li>
             )}

@@ -8,7 +8,9 @@
 //  - 公式値(勝率・得点率)は算出しない。ここは実測カウントだけを持つ
 import { VENUE_NAME } from './venueLab.js';
 
-export const RACER_LAB_REVISION = 'RACER_LAB_2';
+// RACER_LAB_3: 攻守の内訳の分母を「同じ実進入で勝者の実コース・決まり手を確認できた
+// 有効出走数」に変更した。旧分母(勝ち数・敗戦数)の累計は流用しない。
+export const RACER_LAB_REVISION = 'RACER_LAB_3';
 export const MIN_SAMPLE = 30;
 export const MIN_REFERENCE = 10;
 
@@ -47,6 +49,8 @@ export const emptyCounters = () => ({
   weather_joined: 0, weather_missing: 0,
   // 攻守の内訳(②)。母数(known)を必ず併記し、確認できた行だけで数える。
   course_methods: {}, loss_cause: {}, loss_known: 0, escape_known: 0, escape_hits: 0,
+  // コース別の分母(決まり手を確認できた有効出走数)。0件と未取得を区別するため必ず併記する。
+  course_method_known_runs: {},
   venue: {}, course: {}, frame: {}, methods: {}, wind: {}, wind_speed: {}, wave: {}, water: {},
 });
 
@@ -119,18 +123,23 @@ export function applyHistoryRow(counters, row, weather = null, context = null) {
   if (context && course != null && course >= 1 && course <= 6) {
     counters.course_methods = counters.course_methods || {};
     counters.loss_cause = counters.loss_cause || {};
+    counters.course_method_known_runs = counters.course_method_known_runs || {};
+    // 分母は「同じ実進入の有効出走のうち、勝者の実コースと決まり手が確認できた数」。
+    // 勝ち数・敗戦数ではないため、0勝のレースも分母に入る。
+    const knownKey = String(course);
+    counters.course_method_known_runs[knownKey] = (counters.course_method_known_runs[knownKey] || 0) + 1;
     const own = METHOD_KEYS[String(row?.winning_method || '').trim()] || null;
-    // 2〜6コースの自身の決まり手勝利(分母は決まり手が確認できた勝ち数)。
+    // 2〜6コースの自身の決まり手勝利(分母は上の確認済み出走数)。
     if (finish === 1 && own) {
       const bucketRow = counters.course_methods[String(course)] || (counters.course_methods[String(course)] = {});
       bucketRow[own] = (bucketRow[own] || 0) + 1;
     }
-    // 1コース敗因(分母は勝者の決まり手が確認できた進入1の敗戦)。
+    // 1コース敗因(分母は確認済み出走数。敗戦数だけを分母にしない)。
     if (course === 1 && finish !== 1 && context.winner_method) {
       counters.loss_cause[context.winner_method] = (counters.loss_cause[context.winner_method] || 0) + 1;
       counters.loss_known += 1;
     }
-    // 2コース逃がし(分母は勝者の実進入と決まり手が確認できた実2コース出走)。
+    // 2コース逃がし(分母は勝者の実進入と決まり手が確認できた実2コース出走数)。
     if (course === 2 && context.winner_course != null && context.winner_method) {
       counters.escape_known += 1;
       if (context.winner_course === 1 && context.winner_method === 'ESCAPE') counters.escape_hits += 1;
@@ -218,6 +227,13 @@ const fillBuckets = (map) => Object.entries(map && typeof map === 'object' ? map
     return acc;
   }, {});
 
+const fillNumericMap = (map) => Object.entries(map && typeof map === 'object' ? map : {})
+  .reduce((acc, [key, value]) => {
+    const parsed = toNumber(value);
+    if (parsed != null) acc[key] = parsed;
+    return acc;
+  }, {});
+
 const fillMethodCounts = (map) => Object.entries(map && typeof map === 'object' ? map : {})
   .reduce((acc, [key, value]) => {
     const counts = Object.entries(value && typeof value === 'object' ? value : {})
@@ -250,6 +266,7 @@ export function normalizeCounters(counters) {
     methods,
     course_methods: fillMethodCounts(counters?.course_methods),
     loss_cause: fillMethodCounts({all: counters?.loss_cause}).all || {},
+    course_method_known_runs: fillNumericMap(counters?.course_method_known_runs),
   };
 }
 
@@ -272,12 +289,14 @@ export function checkCounters(counters) {
   }
   const methodWins = Object.values(c.methods || {}).reduce((sum, value) => sum + (Number(value) || 0), 0);
   if (methodWins > c.wins) reasons.push('決まり手の合計が勝ち数を超過');
+  // 攻守の内訳は「確認できた有効出走数」を分母にする。分母を超える内訳は不整合。
+  const knownRuns = c.course_method_known_runs || {};
   for (const [course, row] of Object.entries(c.course_methods || {})) {
     const wins = Object.values(row || {}).reduce((sum, value) => sum + (Number(value) || 0), 0);
-    if (wins > (c.course?.[course]?.wins || 0)) reasons.push(`コース${course}の決まり手が勝ち数を超過`);
+    if (wins > (Number(knownRuns[course]) || 0)) reasons.push(`コース${course}の決まり手が確認済み出走数を超過`);
   }
-  if (c.escape_hits > c.escape_known) reasons.push('2コース逃がしの件数が母数を超過');
-  if (c.loss_known > (c.course?.['1']?.runs || 0)) reasons.push('1コース敗因の母数が進入1の出走数を超過');
+  if (c.escape_hits > (Number(knownRuns['2']) || 0)) reasons.push('2コース逃がしの件数が母数を超過');
+  if (c.loss_known > (Number(knownRuns['1']) || 0)) reasons.push('1コース敗因の母数が確認済み出走数を超過');
   return { consistent: reasons.length === 0, reasons: reasons.slice(0, 6) };
 }
 
@@ -348,10 +367,21 @@ export function dayContributions(rows = [], weatherOf = () => null) {
   return out;
 }
 
+/**
+ * 旧分母(勝ち数・敗戦数)で数えた攻守の内訳は合算に混ぜない。
+ * 分母キーを持たない日の寄与は、内訳ごと落として「未取得」として扱う。
+ */
+const withoutLegacyMethodSplit = (day) => {
+  if (!day || typeof day !== 'object') return day;
+  if (day.course_method_known_runs && typeof day.course_method_known_runs === 'object') return day;
+  const {course_methods, loss_cause, loss_known, escape_known, escape_hits, ...rest} = day;
+  return rest;
+};
+
 /** days(日付→寄与)を合算する。日付キーの置換なので二重加算しない。 */
 export function mergeDays(days = {}) {
   let total = emptyCounters();
-  for (const key of Object.keys(days || {}).sort()) total = mergeCounters(total, days[key]);
+  for (const key of Object.keys(days || {}).sort()) total = mergeCounters(total, withoutLegacyMethodSplit(days[key]));
   return total;
 }
 

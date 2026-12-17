@@ -79,6 +79,8 @@ export function methodRow(boat = {}) {
         reason: escapeRate != null ? null : rowReason || NO_ESCAPE_REASON}
       : null,
     status: boat.status || null,
+    // 研究室実測が対象レース当日以降を含む場合の目印(予想時点の根拠ではない)。
+    includesTargetRace: boat.includes_target_race === true,
     available: status.show === true,
     short: status.short,
     note: status.note,

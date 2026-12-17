@@ -48,12 +48,10 @@ function usableRecords(value, {registration, forecast, at}) {
   return {records: kept, excluded};
 }
 
-export const LAB_METHOD_REVISION = 'LAB_COURSE_METHOD_2';
+export const LAB_METHOD_REVISION = 'LAB_COURSE_METHOD_3';
 export const LAB_STAT_SOURCE = 'RACER_LAB_STAT';
 // 日別寄与のカウンタは決まり手キー(ESCAPE等)で保存する。表示列は日本語の3列。
 const LAB_METHOD_KEYS = {SASHI: '差し', MAKURI: 'まくり', MAKURISASHI: 'まくり差し'};
-const sumCounts = (map) => Object.values(map && typeof map === 'object' ? map : {})
-  .reduce((sum, value) => sum + (Number(value) || 0), 0);
 
 /**
  * 研究室実測(確定結果の累計)から、参照コースの1着率と、日別寄与で確認できた
@@ -79,7 +77,9 @@ export function buildLabCourseMethodStats({forecast, stats = [], readError = nul
       course, course_basis: boat?.selected_course_basis || null,
       source: LAB_STAT_SOURCE, status: null, reason: null,
       window_from: null, window_to: null, as_of: null, records: 0, excluded: 0,
-      sample: null, first: null, method_known: null, wins: null, losses: null, escape: null,
+      sample: null, first: null, method_known: null, known_runs: null, wins: null, losses: null, escape: null,
+      // 研究室実測は予想時点より後の結果を含み得る。予想根拠に混ぜないための目印。
+      includes_target_race: false,
     };
     if (readError) return fail(row, 'LAB_READ_FAILED');
     if (!/^\d{4}$/.test(registration)) return fail(row, 'IDENTITY_MISMATCH');
@@ -88,6 +88,8 @@ export function buildLabCourseMethodStats({forecast, stats = [], readError = nul
     row.window_from = day(stat.period_from) ? stat.period_from : null;
     row.window_to = day(stat.period_to) ? stat.period_to : null;
     row.as_of = typeof stat.built_at === 'string' ? stat.built_at : null;
+    // 対象レース当日以降を集計期間に含む実測は「最新参考」であり、予想時点の根拠ではない。
+    row.includes_target_race = !!(row.window_to && forecast.race_date && row.window_to >= forecast.race_date);
     if (!course) return fail(row, 'NO_COURSE');
     const counters = stat?.counters || {};
     const bucket = counters?.course?.[String(course)] || null;
@@ -96,25 +98,26 @@ export function buildLabCourseMethodStats({forecast, stats = [], readError = nul
     row.sample = runs;
     row.first = Number(bucket?.wins) || 0;
     if (!runs) return fail(row, 'LAB_NO_COURSE_RECORDS');
-    // 攻守の内訳は、母数(確認できた勝者・決まり手)がある時だけ作る。
-    if (course === 1) {
-      const known = Number(counters?.loss_known) || 0;
-      if (known > 0) {
-        row.method_known = known;
+    // 攻守の内訳の分母は「同じ実進入で勝者の実コース・決まり手を確認できた有効出走数」。
+    // 旧分母(勝ち数・敗戦数)しか持たない保存値では作らず、未取得として明示する。
+    const knownRuns = counters?.course_method_known_runs && typeof counters.course_method_known_runs === 'object'
+      ? Number(counters.course_method_known_runs[String(course)]) || 0 : 0;
+    row.known_runs = knownRuns;
+    if (knownRuns > 0) {
+      row.method_known = knownRuns;
+      if (course === 1) {
         row.losses = methodCounts();
         for (const [key, label] of Object.entries(LAB_METHOD_KEYS)) row.losses[label] = Number(counters?.loss_cause?.[key]) || 0;
-      }
-    } else {
-      const own = counters?.course_methods?.[String(course)] || null;
-      const known = sumCounts(own);
-      if (known > 0) {
-        row.method_known = known;
+      } else {
+        const own = counters?.course_methods?.[String(course)] || null;
         row.wins = methodCounts();
         for (const [key, label] of Object.entries(LAB_METHOD_KEYS)) row.wins[label] = Number(own?.[key]) || 0;
       }
     }
-    if (course === 2 && Number(counters?.escape_known) > 0) {
-      row.escape = {hits: Number(counters?.escape_hits) || 0, denom: Number(counters?.escape_known) || 0};
+    // 逃がしの分母も同じ確認済み出走数。母数を超える保存値は不整合なので作らない。
+    if (course === 2 && knownRuns > 0) {
+      const hits = Number(counters?.escape_hits) || 0;
+      if (hits <= knownRuns) row.escape = {hits, denom: knownRuns};
     }
     row.status = 'LAB_READY';
     return row;
