@@ -13,7 +13,7 @@
     "last_date": {
       "type": "string",
       "format": "date",
-      "description": "\u5b8c\u4e86\u53f0\u5e33\u3067APPLIED\u306b\u306a\u3063\u305f\u6700\u7d42\u65e5(\u672a\u5b8c\u306e\u65e5\u3092\u98db\u3073\u8d8a\u3048\u306a\u3044)"
+      "description": "\u5b8c\u4e86\u53f0\u5e33\u3067APPLIED\u306b\u306a\u3063\u305f\u6700\u7d42\u65e5(\u672a\u5b8c\u4e86\u306e\u65e5\u3092\u98db\u3073\u8d8a\u3048\u306a\u3044)"
     },
     "last_checked_date": {
       "type": "string",
@@ -32,6 +32,11 @@
     "meet_cursor": {
       "type": "number",
       "description": "\u958b\u50ac\u306e\u5de1\u56de\u4f4d\u7f6e\u3002\u5b9f\u51e6\u7406\u3067\u304d\u305f\u958b\u50ac\u306e\u6b21\u3092\u6307\u3059(\u9078\u629e\u6570\u3067\u306f\u9032\u3081\u306a\u3044)"
+    },
+    "date_cursors": {
+      "type": "object",
+      "additionalProperties": true,
+      "description": "\u65e5\u4ed8\u2192\u6b21\u56de\u306e\u958b\u50ac\u5de1\u56de\u4f4d\u7f6e\u3002\u65e5\u3054\u3068\u306b\u518d\u958b\u4f4d\u7f6e\u3092\u6301\u3061\u30011\u958b\u50ac\u306e\u8aad\u53d6\u5931\u6557\u304c\u4ed6\u306e\u958b\u50ac\u3092\u6b62\u3081\u306a\u3044\u3088\u3046\u306b\u5de1\u56de\u3055\u305b\u308b"
     },
     "processed_dates": {
       "type": "array",
@@ -72,6 +77,11 @@
       "type": "object",
       "additionalProperties": true,
       "description": "\u76f4\u8fd1\u306e\u8aad\u53d6\u5c02\u7528\u76e3\u67fb\u306e\u7d50\u679c"
+    },
+    "read_diagnostics": {
+      "type": "object",
+      "additionalProperties": true,
+      "description": "\u76f4\u8fd1\u306e\u8aad\u53d6\u8a3a\u65ad\u3002\u6bb5\u968e\u5225\u306e\u96c6\u8a08(ok/fail/rows/ms)\u3068\u5931\u6557\u8a73\u7d30(\u6bb5\u968e\u30fb\u5834\u30fb\u958b\u50ac\u30fb\u6761\u4ef6\u6982\u8981\u30fbread_failure_code\u30fbhttp_status\u30fbretryable_read)\u3092\u6301\u3064\u3002last_summary\u30fb\u53d7\u9818\u66f8\u3068\u306f\u5225\u306b\u4fdd\u6301\u3059\u308b"
     },
     "meet_count": {
       "type": "number"

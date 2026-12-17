@@ -27,8 +27,88 @@ const factory = new Function(
   'MOTOR_LAB_REVISION', 'buildSlots', 'aggregateMotors', 'meetSummaryRow', 'meetIdentity',
   'motorDayHash', 'motorDayOutcome', 'stableHash32', 'shift', 'clamp', 'sanitizeDates',
   'readByRaceIds', 'RATE_HINT', 'MEET_RESEARCH_REVISION', 'buildResearchRows', 'researchCoverage', 'researchCutoff',
+  'querySummary', 'readFailure', 'trackRead', 'mergeDiag',
   executable,
 );
+
+// 読取診断の実装(entry と同型)。段階・失敗コード・HTTP状態・再試行可否を残す。
+function querySummary(query) {
+  const out = {};
+  for (const [key, value] of Object.entries(query || {})) {
+    if (Array.isArray(value)) { out[key] = `array(${value.length})`; continue; }
+    if (value && typeof value === 'object') {
+      const inner = {};
+      for (const [op, raw] of Object.entries(value)) {
+        if (Array.isArray(raw)) inner[op] = `array(${raw.length})`;
+        else if (typeof raw === 'string' && raw.length > 32) inner[op] = `${raw.slice(0, 10)}…`;
+        else inner[op] = raw;
+      }
+      out[key] = inner;
+      continue;
+    }
+    out[key] = typeof value === 'string' && value.length > 32 ? `${value.slice(0, 10)}…` : value;
+  }
+  return out;
+}
+function readFailure(error) {
+  const message = String(error?.message || error);
+  const matched = message.match(/\b([45]\d{2})\b/);
+  const status = matched ? Number(matched[1]) : null;
+  const rate = /429|rate.?limit|too many/i.test(message) || status === 429;
+  const code = rate ? 'RATE_LIMITED'
+    : message === 'BUDGET' ? 'BUDGET'
+      : status === 401 || status === 403 ? `HTTP_${status}`
+        : message.includes('INCOMPLETE_READ') ? 'READ_TIMEOUT'
+          : 'READ_FAILED';
+  return {code, status, rate, retryable: rate ? false : status ? status >= 500 : true};
+}
+async function trackRead(diag, meta, run) {
+  const startedAt = Date.now();
+  const entry = {
+    stage: meta.stage, entity: meta.entity, date: meta.date || null, venue: meta.venue || null,
+    meet_key: meta.meet_key || null, query: meta.query ? querySummary(meta.query) : null,
+    max_pages: meta.maxPages ?? null, rows: 0, ok: true, ms: 0,
+    read_failure_code: null, http_status: null, retryable_read: null,
+  };
+  try {
+    const value = await run();
+    entry.rows = Array.isArray(value) ? value.length : 0;
+    return value;
+  } catch (error) {
+    const failure = readFailure(error);
+    entry.ok = false;
+    entry.read_failure_code = failure.code;
+    entry.http_status = failure.status;
+    entry.retryable_read = failure.retryable;
+    entry.error = String(error?.message || error).slice(0, 120);
+    const wrapped = new Error(String(error?.message || error));
+    wrapped.readFailure = failure;
+    wrapped.readStage = meta.stage;
+    throw wrapped;
+  } finally {
+    entry.ms = Date.now() - startedAt;
+    if (diag) diag.push(entry);
+  }
+}
+function mergeDiag(entries) {
+  const stages = new Map();
+  for (const entry of entries) {
+    const key = `${entry.stage}|${entry.entity}`;
+    const current = stages.get(key) || {stage: entry.stage, entity: entry.entity, ok: 0, fail: 0, rows: 0, ms: 0};
+    current.ok += entry.ok ? 1 : 0;
+    current.fail += entry.ok ? 0 : 1;
+    current.rows += Number(entry.rows) || 0;
+    current.ms += Number(entry.ms) || 0;
+    stages.set(key, current);
+  }
+  const failed = entries.filter((entry) => !entry.ok);
+  return {
+    at: new Date().toISOString(), reads: entries.length, failures: failed.length,
+    truncated: failed.length > 40,
+    stages: [...stages.values()].sort((a, b) => String(a.stage).localeCompare(String(b.stage))),
+    failure_details: failed.slice(0, 40),
+  };
+}
 
 const shift = (date, days) => {
   const value = new Date(`${date}T00:00:00Z`);
@@ -57,13 +137,17 @@ function makeDb(seed = {}, options = {}) {
   const tables = new Map(Object.entries(seed).map(([name, rows]) => [name, rows.map((row) => ({...row}))]));
   const writes = [];
   const deletes = [];
+  const calls = [];
   const table = (name) => {
     if (!tables.has(name)) tables.set(name, []);
     return tables.get(name);
   };
   const entity = (name) => ({
     async filter(query = {}, opts = {}) {
-      if (state.failWhen(name, query)) throw new Error('INCOMPLETE_READ:page_read_failed_or_timed_out');
+      calls.push({name, query});
+      const failure = state.failWhen(name, query);
+      // 文字列を返した時はその内容(HTTP状態など)で失敗させる。
+      if (failure) throw new Error(typeof failure === 'string' ? failure : 'INCOMPLETE_READ:page_read_failed_or_timed_out');
       const rows = table(name).filter((row) => matches(row, query));
       const limit = opts.limit || 200;
       const offset = opts.cursor ? Number(opts.cursor) : 0;
@@ -107,7 +191,7 @@ function makeDb(seed = {}, options = {}) {
     },
   });
   const sr = new Proxy({}, {get: (_t, name) => (typeof name === 'string' ? entity(name) : undefined)});
-  return {sr, table, writes, deletes, state};
+  return {sr, table, writes, deletes, calls, state};
 }
 
 async function readRows(entity, query, options = {}) {
@@ -133,8 +217,11 @@ async function readByRaceIds(entity, ids, fields, budget, maxPages) {
 
 async function run(body, seed = {}, options = {}) {
   const db = options.db || makeDb(seed, options);
-  if (options.failWhen) db.state.failWhen = options.failWhen;
-  if (options.silent) db.state.silent = options.silent;
+  // 同じDBを再実行する時は、この実行の失敗条件で置き換える(前回の条件を引きずらない)。
+  if (options.db) {
+    db.state.failWhen = options.failWhen || (() => false);
+    db.state.silent = options.silent || [];
+  }
   const client = {auth: {me: async () => ({role: 'admin'})}, asServiceRole: {entities: db.sr}};
   const build = options.buildResearchRows || meetResearch.buildResearchRows;
   const handler = factory(
@@ -143,6 +230,7 @@ async function run(body, seed = {}, options = {}) {
     motorLab.meetIdentity, motorLab.motorDayHash, motorLab.motorDayOutcome, motorLab.stableHash32,
     shift, clamp, sanitizeDates, readByRaceIds, /429|rate.?limit|too many/i,
     meetResearch.MEET_RESEARCH_REVISION, build, meetResearch.researchCoverage, meetResearch.researchCutoff,
+    querySummary, readFailure, trackRead, mergeDiag,
   );
   const response = await handler(new Request('https://test.invalid/motorLab', {
     method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(body),
@@ -332,12 +420,137 @@ test('読取失敗の日は完了にせず、カーソルも進めない', async
     Race: part.races, RaceEntry: part.entries, RaceResult: part.results,
   }, {failWhen: (name, query) => name === 'MotorLabStat' && query?.meet_key});
   assert.equal(out.body.ok, false);
-  assert.equal(out.body.stopped, 'READ_INCOMPLETE');
+  assert.equal(out.body.stopped, undefined, '読取失敗で全体を停止しない');
+  assert.equal(out.body.per_date[0].read_failures, 1);
   assert.deepEqual(out.body.completed_dates, []);
   assert.ok(out.body.incomplete_dates.some((row) => row.date === YESTERDAY && row.reason === 'READ_INCOMPLETE'));
   assert.equal(dayOf(out.db, YESTERDAY).status, 'PARTIAL');
   assert.equal(dayOf(out.db, YESTERDAY).reason, 'READ_INCOMPLETE');
   assert.equal(out.db.table('MotorLabBuild')[0].last_date, null);
+});
+
+test('1開催の読取失敗で他の開催を止めず、失敗は診断に残して巡回する', async () => {
+  const one = venueDay('01', YESTERDAY);
+  const two = venueDay('02', YESTERDAY);
+  const meetOne = meetKeyOf(one.races[0]);
+  const seed = {
+    Race: [...one.races, ...two.races],
+    RaceEntry: [...one.entries, ...two.entries],
+    RaceResult: [...one.results, ...two.results],
+  };
+  const first = await run({action: 'rebuild', dates: [YESTERDAY], meet_limit: 2}, seed,
+    {failWhen: (name, query) => (name === 'MotorLabStat' && query?.meet_key === meetOne)});
+  const day = dayOf(first.db, YESTERDAY);
+  assert.equal(first.body.ok, false);
+  assert.equal(first.body.stopped, undefined, '読取失敗で全体を停止しない');
+  assert.equal(first.body.per_date[0].read_failures, 1);
+  assert.equal(day.status, 'PARTIAL');
+  assert.equal(day.reason, 'READ_INCOMPLETE');
+  // 失敗しなかった開催は受領書が残る(進捗0にしない)。
+  assert.equal(day.per_meet_receipts[meetKeyOf(two.races[0])].qualified, true);
+  assert.equal(day.meets_processed, 1);
+  // 診断は last_summary・受領書の外に残る。
+  const build = first.db.table('MotorLabBuild')[0];
+  assert.equal(build.last_summary.read_diagnostics, undefined);
+  assert.equal(day.per_meet_receipts[meetOne], undefined);
+  const failure = build.read_diagnostics.failure_details[0];
+  assert.deepEqual([failure.stage, failure.entity, failure.venue, failure.meet_key],
+    ['stat_rows', 'MotorLabStat', '01', meetOne]);
+  assert.equal(failure.read_failure_code, 'READ_TIMEOUT');
+  assert.equal(failure.http_status, null);
+  assert.equal(failure.retryable_read, true);
+  assert.deepEqual(failure.query, {meet_key: meetOne});
+  // 失敗が解消すれば、巡回して同じ日を完了できる。
+  const second = await run({action: 'rebuild', dates: [YESTERDAY], meet_limit: 2}, {}, {db: first.db});
+  assert.equal(second.body.per_date[0].complete, true);
+  assert.equal(dayOf(second.db, YESTERDAY).status, 'APPLIED');
+});
+
+test('429は再試行せず即停止し、診断にRATE_LIMITEDを残す', async () => {
+  const one = venueDay('01', YESTERDAY);
+  const two = venueDay('02', YESTERDAY);
+  let statReads = 0;
+  const out = await run({action: 'rebuild', dates: [YESTERDAY], meet_limit: 2}, {
+    Race: [...one.races, ...two.races],
+    RaceEntry: [...one.entries, ...two.entries],
+    RaceResult: [...one.results, ...two.results],
+  }, {failWhen: (name) => {
+    if (name !== 'MotorLabStat') return false;
+    statReads += 1;
+    return '429 Too Many Requests';
+  }});
+  assert.equal(statReads, 1, '追加リトライをしない');
+  assert.equal(out.body.stopped, 'RATE_LIMITED');
+  assert.equal(out.body.ok, false);
+  assert.equal(out.body.per_date[0].meets_processed, 0);
+  const failure = out.db.table('MotorLabBuild')[0].read_diagnostics.failure_details[0];
+  assert.equal(failure.read_failure_code, 'RATE_LIMITED');
+  assert.equal(failure.http_status, 429);
+  assert.equal(failure.retryable_read, false);
+});
+
+test('plan は venue_codes の場だけを段階別に検証し、ロックも書込みもしない', async () => {
+  const one = venueDay('01', YESTERDAY);
+  const two = venueDay('02', YESTERDAY);
+  const target = venueDay('17', YESTERDAY);
+  const meetKey = meetKeyOf(target.races[0]);
+  const out = await run({action: 'plan', dates: [YESTERDAY], venue_codes: ['17']}, {
+    Race: [...one.races, ...two.races, ...target.races],
+    RaceEntry: [...one.entries, ...two.entries, ...target.entries],
+    RaceResult: [...one.results, ...two.results, ...target.results],
+    MotorLabMeet: [{id: 'meet-17', meet_key: meetKey, meet_row_key: meetKey, venue_code: '17',
+      revision: motorLab.MOTOR_LAB_REVISION, status: 'NO_SAMPLE', measured_from: null, measured_to: null, motor_count: 0}],
+    MotorLabDay: [{id: 'day-1', race_date: YESTERDAY, revision: motorLab.MOTOR_LAB_REVISION, status: 'PARTIAL',
+      meets_expected: 14, meets_processed: 10, slots: 720, research_rows: 318, pending_meets: ['a', 'b'],
+      per_meet_receipts: {a: {qualified: true}, b: {qualified: true}}}],
+  });
+  assert.equal(out.body.mode, 'venues');
+  assert.equal(out.body.venue_codes[0], '17');
+  const plan = out.body.dates[0];
+  assert.equal(plan.venues.length, 1, '指定した場だけを見る');
+  const venue = plan.venues[0];
+  assert.equal(venue.venue_code, '17');
+  assert.deepEqual([venue.day_races, venue.results, venue.entries, venue.stat_rows, venue.meet_rows],
+    [12, 12, 72, 0, 1]);
+  assert.deepEqual([venue.result_duplicates, venue.entry_duplicates, venue.stat_duplicate_motors], [0, 0, 0]);
+  assert.equal(venue.verdict, 'READY');
+  assert.deepEqual(venue.stages.map((stage) => stage.stage),
+    ['race_window', 'results', 'entries', 'stat_rows', 'meet_row', 'research_prior']);
+  assert.ok(venue.stages.every((stage) => stage.ok === true));
+  assert.equal(venue.meet.status, 'NO_SAMPLE');
+  assert.equal(plan.day.meets_processed, 10, '既存の受領書は保持されている');
+  assert.equal(plan.day.receipts_kept, 2);
+  assert.equal(out.db.locks, undefined, 'ロックを取らない');
+  assert.deepEqual(out.db.writes, [], '何も書かない');
+});
+
+test('最新の確定日を先に処理し、古い日の読取失敗が最新日を止めない', async () => {
+  const part = venueDay('01', YESTERDAY);
+  const out = await run({action: 'incremental'}, {
+    Race: part.races, RaceEntry: part.entries, RaceResult: part.results,
+    MotorLabBuild: [{id: 'build-1', name: 'default', last_checked_date: YESTERDAY,
+      unprocessed_dates: ['2026-12-10'], revision: motorLab.MOTOR_LAB_REVISION}],
+  }, {failWhen: (name, query) => (name === 'Race' && query?.race_date === '2026-12-10')});
+  assert.equal(out.body.per_date[0].date, YESTERDAY, '最新日を先に処理する');
+  assert.deepEqual(out.body.completed_dates, [YESTERDAY]);
+  assert.ok(out.body.incomplete_dates.some((row) => row.date === '2026-12-10' && row.reason === 'READ_INCOMPLETE'));
+  assert.equal(out.body.stopped, undefined, '古い日の失敗で全体を止めない');
+});
+
+test('気象は必要なレースIDだけを読み、初日開催では読まない', async () => {
+  const prev = venueDay('01', DAY_BEFORE, DAY_BEFORE, 3);
+  const today = venueDay('01', YESTERDAY, DAY_BEFORE, 3);
+  const firstDay = venueDay('05', YESTERDAY, YESTERDAY, 3);
+  const out = await run({action: 'rebuild', dates: [YESTERDAY]}, {
+    Race: [...prev.races, ...today.races, ...firstDay.races],
+    RaceEntry: [...prev.entries, ...today.entries, ...firstDay.entries],
+    RaceResult: [...prev.results, ...today.results, ...firstDay.results],
+  });
+  const weatherReads = out.db.calls.filter((row) => row.name === 'V7WeatherObservation');
+  assert.equal(weatherReads.length, 1, '初日開催では気象を読まない');
+  const ids = weatherReads[0].query.race_id.$in;
+  assert.equal(ids.length, prev.races.length, '前日以前のレースIDだけに絞る');
+  assert.deepEqual([...ids].sort(), prev.races.map((race) => race.id).sort());
 });
 
 test('未処理の開催は次回の実行で再開し、日単位で完了する', async () => {
