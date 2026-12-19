@@ -15,13 +15,14 @@
             "args": {
               "action": "apply",
               "days": 2,
-              "max_rows": 2000
+              "max_rows": 2000,
+              "recover_results": true
             }
           },
           "then": "end",
           "x-base44": {
-            "title": "\u9078\u624b\u5c65\u6b74\u306e\u4e0d\u8db3\u5206\u3092\u8ffd\u8a18",
-            "description": "\u524d\u65e5\u3068\u6700\u8fd1\u306e\u672a\u5b8c\u65e5\u306e\u307f\u30fb\u4e0a\u96502000\u884c"
+            "title": "選手履歴の不足分を追記",
+            "description": "前日と最近の未完日のみ・上限2000行"
           }
         }
       }
@@ -44,6 +45,6 @@
       "ends_after_count": null
     }
   },
-  "description": "\u6bce\u65e5JST\u306e\u975e\u958b\u50ac\u6642\u9593\u5e2f\u306b\u3001\u524d\u65e5\u3068\u6700\u8fd1\u306e\u672a\u5b8c\u65e5\u306e\u9078\u624b\u5c65\u6b74\u306e\u4e0d\u8db3\u5206\u3060\u3051\u3092\u8ffd\u8a18\u3059\u308b\u3002\u65e2\u5b58\u884c\u306f\u4e0a\u66f8\u304d\u30fb\u524a\u9664\u305b\u305a\u3001\u4e88\u60f3\u30fb\u5c55\u793a\u30fb\u6c17\u8c61\u5b66\u7fd2\u306b\u306f\u89e6\u308c\u306a\u3044\u3002",
+  "description": "毎日JSTの非開催時間帯に、前日と最近の未完日の選手履歴の不足分だけを追記する。既存行は上書き・削除せず、予想・展示・気象学習には触れない。",
   "name": "Racer History Backfill"
 }

@@ -1,6 +1,6 @@
 {
   "name": "Racer Lab Refresh",
-  "description": "\u9078\u624b\u7814\u7a76\u5ba4\u306e\u9078\u624b\u5225\u53c2\u7167\u8868(RacerLabStat)\u3092\u65e5\u6b21\u3067\u5dee\u5206\u66f4\u65b0\u3057\u307e\u3059\u3002\u78ba\u5b9a\u7740\u9806(RacerRaceHistory)\u3068\u540c\u4e00\u30ec\u30fc\u30b9\u306e\u5b9f\u6e2c\u6c17\u8c61(RESULT_ACTUAL)\u3060\u3051\u3092\u6570\u3048\u3001\u540c\u3058\u65e5\u3092\u4e8c\u91cd\u306b\u52a0\u7b97\u3057\u307e\u305b\u3093\u3002\u4e88\u60f3\u30fbBUY\u5224\u5b9a\u30fb\u5c55\u793a\u53d6\u5f97\u30fb\u74b0\u5883\u5b66\u7fd2\u30fb\u516c\u5f0f\u5834\u60c5\u5831\u306b\u306f\u66f8\u304d\u8fbc\u307f\u307e\u305b\u3093\u3002",
+  "description": "選手研究室の選手別参照表(RacerLabStat)を日次で差分更新します。確定着順(RacerRaceHistory)と同一レースの実測気象(RESULT_ACTUAL)だけを数え、同じ日を二重に加算しません。予想・BUY判定・展示取得・環境学習・公式場情報には書き込みません。",
   "trigger": {
     "condition": null,
     "config": {
@@ -33,13 +33,14 @@
             "function_name": "racerLabAggregate",
             "args": {
               "max_days": 2,
-              "budget_ms": 48000
+              "budget_ms": 48000,
+              "closed_only": true
             }
           },
           "then": "end",
           "x-base44": {
-            "title": "\u9078\u624b\u7814\u7a76\u5ba4\u306e\u9078\u624b\u5225\u53c2\u7167\u8868\u3092\u5dee\u5206\u66f4\u65b0",
-            "description": "\u672a\u53cd\u6620\u306e\u65e5\u4ed8\u306b\u3064\u3044\u3066\u3001\u78ba\u5b9a\u7740\u9806\u3068\u5b9f\u6e2c\u6c17\u8c61\u304b\u3089\u9078\u624b\u5225\u306e\u5b9f\u6e2c\u30ab\u30a6\u30f3\u30c8\u3092\u52a0\u7b97\u3057\u307e\u3059\u3002\u51e6\u7406\u6e08\u307f\u306e\u65e5\u306f\u9078\u624b\u884c\u306eapplied_dates\u3067\u4e8c\u91cd\u52a0\u7b97\u3092\u9632\u304e\u307e\u3059\u3002"
+            "title": "選手研究室の選手別参照表を差分更新",
+            "description": "未反映の日付について、確定着順と実測気象から選手別の実測カウントを加算します。処理済みの日は選手行のapplied_datesで二重加算を防ぎます。"
           }
         }
       }

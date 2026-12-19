@@ -30,21 +30,9 @@ const shiftDate = (date: string, days: number) => new Date(Date.parse(`${date}T0
 const isDate = (value: any) => /^\d{4}-\d{2}-\d{2}$/.test(str(value));
 const statusOf = (error: any) => error?.status || error?.response?.status || null;
 
-async function retry<T>(fn: () => Promise<T>, tries = 3): Promise<T> {
-  let lastError: any = null;
-  for (let attempt = 0; attempt < tries; attempt += 1) {
-    try {
-      return await fn();
-    } catch (error: any) {
-      lastError = error;
-      if (statusOf(error) !== 429) throw error;
-      await new Promise((resolve) => setTimeout(resolve, 1500 * (attempt + 1)));
-    }
-  }
-  const error: any = new Error('RATE_LIMITED');
-  error.status = 429;
-  error.cause = lastError;
-  throw error;
+async function retry<T>(fn: () => Promise<T>): Promise<T> {
+  // 429や結果不明の書込みは同一実行で繰返さない。翌回の照合から再開する。
+  return await fn();
 }
 
 /** 対象日の素材を読む(1日分に限定)。 */

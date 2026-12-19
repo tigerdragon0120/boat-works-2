@@ -674,3 +674,14 @@ test('気象の読取失敗を観測ゼロとみなさず、開催を合格に�
   assert.equal(dayOf(out.db,YESTERDAY).status,'PARTIAL');
   assert.equal(out.body.per_date[0].meets_processed,0);
 });
+
+test('定期の全開催上限24で14場168Rを1回の実行で完了できる', async () => {
+  const parts=Array.from({length:14},(_,i)=>venueDay(String(i+1).padStart(2,'0'),YESTERDAY));
+  const out=await run({action:'incremental',meet_limit:24,budget_ms:55000}, {
+    Race:parts.flatMap(p=>p.races),RaceEntry:parts.flatMap(p=>p.entries),RaceResult:parts.flatMap(p=>p.results)
+  });
+  const day=dayOf(out.db,YESTERDAY);
+  assert.equal(day.status,'APPLIED');
+  assert.equal(day.meets_processed,14);
+  assert.equal(day.slots,1008);
+});

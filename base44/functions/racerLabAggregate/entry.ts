@@ -532,12 +532,14 @@ export default async function (req: Request): Promise<Response> {
       // 後着・訂正・部分書込を拾うため、直近(recheck_days+1)日は必ず再照合する。
       // 内容ハッシュが同じ日は書き込まないので、毎回の再照合は読取だけで済む。
       const recheckDays = clamp(0, 3, Number(body?.recheck_days ?? 2));
-      const recheck = Array.from({length: recheckDays + 1}, (_, index) => shift(today, -index));
-      const from: string = body?.from_date || (ctrl?.last_date ? shift(ctrl.last_date, 1) : shift(today, -(maxDays - 1)));
-      const to: string = body?.to_date && body.to_date < today ? body.to_date : today;
+      // 早朝の定期処理は開催前の当日を読まない。管理者の従来の当日再確認は残す。
+      const latest = body?.closed_only === true ? shift(today, -1) : today;
+      const recheck = Array.from({length: body?.closed_only === true ? Math.max(1,recheckDays) : recheckDays + 1}, (_, index) => shift(latest, -index));
+      const from: string = body?.from_date || (ctrl?.last_date ? shift(ctrl.last_date, 1) : shift(latest, -(maxDays - 1)));
+      const to: string = body?.to_date && body.to_date < latest ? body.to_date : latest;
       const gap: string[] = [];
       for (let d = from; d <= to && gap.length < maxDays; d = shift(d, 1)) gap.push(d);
-      dates = [...new Set([...gap, ...recheck])].filter((d) => d <= today).sort();
+      dates = [...new Set([...gap, ...recheck])].filter((d) => d <= latest).sort();
       if (!dates.length) return Response.json({ok: true, skipped: 'NO_NEW_DATES', last_date: ctrl?.last_date || null});
     } else if (action === 'backfill') {
       const explicit = sanitizeDates(body?.dates);
