@@ -458,7 +458,7 @@ async function saveDay({sr, date, outcome, meetKeys, receipts, races, prevRows, 
 }
 
 /** 1日分を実処理する。日単位の読取失敗はその日だけ止める(他の日・開催を巻き込まない)。 */
-async function applyDate({sr, date, budget, force, today, meetLimit, cursor, venueCodes, diag}: any) {
+async function applyDate({sr, date, budget, force, resumePending, today, meetLimit, cursor, venueCodes, diag}: any) {
   const read = (stage: string, entity: string, query: any, maxPages: number, run: any) =>
     trackRead(diag, {date, stage, entity, query, maxPages}, run);
   const emptyDay = (reason: string, failures: any[] = []) => ({
@@ -521,7 +521,11 @@ async function applyDate({sr, date, budget, force, today, meetLimit, cursor, ven
     ? ordered.filter((meet: any) => venueCodes.includes(String(meet.venue_code))) : ordered;
   const startIndex = targets.length ? (Number(cursor) || 0) % targets.length : 0;
   const rotated = [...targets.slice(startIndex), ...targets.slice(0, startIndex)];
-  const picked = rotated.slice(0, meetLimit);
+  // 未完了日の定期再開だけ、同じ版で処理済みの開催を対象から外す。
+  // 完了日の訂正確認と手動rebuildは従来どおり。
+  const reuseReceipts = resumePending && prevDay?.status === 'PARTIAL';
+  const picked = (reuseReceipts ? rotated.filter((meet: any) => prevReceipts[meet.meet_key]?.qualified !== true) : rotated)
+    .slice(0, meetLimit);
   const receipts: any[] = [];
   const readFailures: any[] = [];
   let stopped: string | null = null;
@@ -568,7 +572,8 @@ async function applyDate({sr, date, budget, force, today, meetLimit, cursor, ven
   // 開催カーソルは「受領書がqualifiedになった開催の次」を指す(選択数では進めない)。
   const firstPending = meetKeys.findIndex((key: string) => !mergedView[key]?.qualified);
   // 巡回: 次回は「今回試行した開催の次」から始める。同じ開催の読取失敗が先頭に固定されない。
-  const nextCursor = targets.length ? (startIndex + attempted) % targets.length : 0;
+  const lastAttempted = attempted > 0 ? picked[attempted - 1] : null;
+  const nextCursor = targets.length && lastAttempted ? (targets.indexOf(lastAttempted) + 1) % targets.length : startIndex;
   return {
     date, status: day.status, complete: outcome.complete, reason: outcome.reason,
     races: races.length, meets: meetKeys.length, meets_processed: confirmed.length,
@@ -905,7 +910,8 @@ export default async function (req: Request): Promise<Response> {
       if (Date.now() > budget - 20000) { stopped = 'TIME_BUDGET'; summary.ok = false; break; }
       try {
         const result = await applyDate({sr, date, budget, force: action === 'rebuild',
-          today, meetLimit, cursor: Number(dateCursors[date]) || 0, venueCodes, diag: diagEntries});
+          resumePending: action === 'incremental', today, meetLimit,
+          cursor: Number(dateCursors[date]) || 0, venueCodes, diag: diagEntries});
         // 日別カーソル: 次回はこの日の続き(巡回位置)から再開する。
         dateCursors[date] = result.next_cursor;
         dayResults.push(result);
