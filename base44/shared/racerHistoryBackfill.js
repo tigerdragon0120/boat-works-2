@@ -442,3 +442,31 @@ export function verifyPlans(plans, historyRows) {
     };
   });
 }
+/** 自動補完の省略条件。過去の確定台帳と現在の開催件数が一致する日だけ省く。 */
+export function canSkipHistoryDay(rows, races, date, today) {
+  const day = Array.isArray(rows) && rows.length === 1 ? rows[0] : null;
+  if (!day || !Array.isArray(races) || date >= today || races.length === 0
+    || day.kind !== 'DAY' || day.audit_key !== date + '|DAY' || day.race_date !== date
+    || day.revision !== BACKFILL_REVISION || day.status !== 'COMPLETE' || day.dry_run !== false
+    || day.missing_rows !== 0 || day.races_pending !== 0 || day.races_conflict !== 0
+    || !Number.isInteger(day.history_unique) || day.history_unique !== day.expected_slots
+    || day.races_total !== races.length || day.races_complete !== races.length) return false;
+  return races.every(race => race.race_date === date && race.status === 'finished')
+    && new Set(races.map(race => race.race_key)).size === races.length;
+}
+
+/** 既存結果が無い、締切済・中止/順延でない対象レースのみ。矛盾や重複は保留。 */
+export function missingResultTargets(races, results, date, today, nowMs, limit = 4) {
+  if (date >= today || !Array.isArray(races) || !Array.isArray(results)) return [];
+  const resultIds = new Set(results.map(row => str(row.race_id)));
+  return races.filter(race => race.race_date === date && str(race.id)
+    && race.race_key === date + '_' + pad(race.venue_code) + '_' + pad(race.race_number)
+    && /^(0[1-9]|1[0-9]|2[0-4])$/.test(str(race.venue_code))
+    && Number.isInteger(race.race_number) && race.race_number >= 1 && race.race_number <= 12
+    && ['scheduled','pre','final','finished'].includes(race.status)
+    && !['CANCELLED','POSTPONED'].includes(race.schedule_status)
+    && Number.isFinite(Date.parse(race.deadline)) && Date.parse(race.deadline) + 5*60000 <= nowMs
+    && !resultIds.has(race.id)
+    && races.filter(other => other.id === race.id || other.race_key === race.race_key).length === 1)
+    .slice(0, Math.max(0, Math.min(4, limit)));
+}

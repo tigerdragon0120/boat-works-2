@@ -6,7 +6,7 @@ import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import {
   BACKFILL_REVISION, MAX_ROWS_PER_RUN, normalizeRacerName, samePersonName, naturalKeyOf, auditKeyOf,
-  resultSignature, raceEligibility, planRace, takeWrites, summarizeDay, verifyPlans, hash32,
+  resultSignature, raceEligibility, planRace, takeWrites, summarizeDay, verifyPlans, hash32, canSkipHistoryDay, missingResultTargets,
 } from '../base44/shared/racerHistoryBackfill.js';
 
 const NOW = Date.parse('2026-12-15T00:00:00Z');
@@ -252,4 +252,24 @@ test('内容ハッシュは入力を変えると変わり、補完ロジック�
   for (const forbidden of ['fetch(', 'base44', 'PredictionV7', 'V8RaceForecast', 'https://']) {
     assert.equal(source.includes(forbidden), false, `${forbidden} を含まない`);
   }
+});
+test('日別完了台帳が厳格に一致した自動処理だけ読取を省略する', () => {
+  const date='2026-12-14',today='2026-12-15';
+  const day={kind:'DAY',audit_key:date+'|DAY',race_date:date,revision:BACKFILL_REVISION,status:'COMPLETE',dry_run:false,
+    missing_rows:0,races_pending:0,races_conflict:0,history_unique:6,expected_slots:6,races_total:1,races_complete:1};
+  assert.equal(canSkipHistoryDay([day],[race()],date,today),true);
+  for (const patch of [{missing_rows:null},{races_pending:1},{dry_run:true},{history_unique:5},{races_complete:0}]) {
+    assert.equal(canSkipHistoryDay([{...day,...patch}],[race()],date,today),false);
+  }
+  assert.equal(canSkipHistoryDay([day,day],[race()],date,today),false);
+  assert.equal(canSkipHistoryDay([day],[race({status:'scheduled'})],date,today),false);
+});
+test('未取得結果の対象は過去日・締切済み・結果無し・重複無しのレースに限定する', () => {
+  const date='2026-12-14',today='2026-12-15';
+  const target=race({status:'scheduled'});
+  assert.deepEqual(missingResultTargets([target],[],date,today,NOW),[target]);
+  assert.deepEqual(missingResultTargets([target],[result([])],date,today,NOW),[]);
+  assert.deepEqual(missingResultTargets([target,target],[],date,today,NOW),[]);
+  assert.deepEqual(missingResultTargets([race({schedule_status:'CANCELLED'})],[],date,today,NOW),[]);
+  assert.deepEqual(missingResultTargets([target],[],date,date,NOW),[]);
 });

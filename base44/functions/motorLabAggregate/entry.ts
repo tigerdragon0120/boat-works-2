@@ -571,9 +571,10 @@ async function applyDate({sr, date, budget, force, resumePending, recheckComplet
   const picked = (canReuseComplete ? rotated.filter((meet: any) => changedMeets.has(meet.meet_key))
     : reuseReceipts ? rotated.filter((meet: any) => prevReceipts[meet.meet_key]?.qualified !== true || Number(prevReceipts[meet.meet_key]?.races) !== countByMeet.get(meet.meet_key)) : rotated)
     .slice(0, meetLimit);
-  const receipts: any[] = canReuseComplete
-    ? [...changedMeets].map((key) => ({...prevReceipts[key], meet_key: key, qualified: false, reason: 'CHANGE_PENDING'}))
-    : [];
+  const invalidateKeys = new Set<string>(canReuseComplete ? [...changedMeets] : []);
+  for (const key of meetKeys) if (prevReceipts[key]?.qualified && Number(prevReceipts[key].races) !== countByMeet.get(key)) invalidateKeys.add(key);
+  for (const meet of picked) if (!canReuseComplete && prevReceipts[meet.meet_key]?.qualified) invalidateKeys.add(meet.meet_key);
+  const receipts: any[] = [...invalidateKeys].map((key) => ({...prevReceipts[key], meet_key: key, qualified: false, reason: 'CHANGE_PENDING'}));
   const readFailures: any[] = [];
   let stopped: string | null = null;
   let attempted = 0;
