@@ -86,7 +86,7 @@ async function recoverMissingResults(sr: any, loaded: any, date: string, today: 
       const afterFetch = await readV8Rows(sr.RaceResult, {race_id:race.id}, {budget:deadline, maxPages:1});
       if (afterFetch.length) { receipts.push({race_key:race.race_key,status:'ALREADY_SAVED'}); continue; }
       const saved = await sr.RaceResult.create({
-        race_id:fresh.id, result_trifecta:result.result_trifecta,
+        race_id:fresh.id, race_key:fresh.race_key, result_trifecta:result.result_trifecta,
         finish_order:result.finish_order || [], payout:Number(result.payout),
         popular_trifecta:result.popular_trifecta || null, is_finished:true,
         // 後着取得は過去時刻を捏造せず、取得した実時刻のまま保存する。
