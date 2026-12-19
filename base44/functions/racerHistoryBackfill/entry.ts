@@ -16,6 +16,8 @@ import {syncFinishedRace} from '../../shared/resultRaceState.js';
 import {isValidTrifecta} from '../../shared/resultEvidenceRules.js';
 import {recordResultProvenance, RESULT_ENDPOINTS} from '../../shared/resultProvenance.js';
 import {readV8Rows} from '../../shared/v8Repository.js';
+import {fetchHtml, buildUrl, parseResult} from '../../shared/boatraceOfficialParser.js';
+import {hasCompleteResultDetails} from '../../shared/v8ResultDetails.js';
 
 const CHUNK = 100;
 const MAX_DATES = 3;
@@ -59,10 +61,25 @@ async function loadDate(sr: any, date: string, knownRaces: any[] | null = null) 
 }
 
 /** 欠けた結果だけを公式経路で取得。保存済み結果は触らず、履歴は従来の厳格な追記処理に任せる。 */
-async function recoverMissingResults(sr: any, loaded: any, date: string, today: string, remaining: number) {
+async function recoverMissingResults(sr: any, loaded: any, date: string, today: string, remaining: number, officialOnly = false) {
   const deadline = Date.now() + 18000;
-  const targets = missingResultTargets(loaded.races, loaded.results, date, today, Date.now(), remaining);
   const receipts: any[] = [];
+  // 状態同期だけが失敗した場合は保存済みの公式確定結果で修復する。外部再取得しない。
+  const statusRepairs = missingResultTargets(loaded.races, [], date, today, Date.now(), 4)
+    .filter((race: any) => race.status !== 'finished')
+    .map((race: any) => ({race, rows: loaded.results.filter((row: any) => row.race_id === race.id)}))
+    .filter(({race,rows}: any) => rows.length === 1 && hasCompleteResultDetails(rows[0],race));
+  for (const {race,rows} of statusRepairs.slice(0,remaining)) {
+    try {
+      await syncFinishedRace(sr,race,rows[0]);
+      receipts.push({race_key:race.race_key,status:'STATUS_REPAIRED'});
+    } catch (error: any) {
+      if (statusOf(error) === 429 || error?.http_status === 429) throw error;
+      receipts.push({race_key:race.race_key,status:'STATUS_HELD',reason:String(error?.message || error).slice(0,100)});
+    }
+  }
+  const targets = missingResultTargets(loaded.races, loaded.results, date, today, Date.now(),
+    Math.max(0,remaining-receipts.length));
   for (const race of targets) {
     if (Date.now() > deadline - 4000) break;
     try {
@@ -73,15 +90,33 @@ async function recoverMissingResults(sr: any, loaded: any, date: string, today: 
         || fresh.race_key !== race.race_key || fresh.id !== race.id) {
         receipts.push({race_key:race.race_key, status:'IDENTITY_CHANGED'}); continue;
       }
-      const found = await resolveRaceResult(fresh, {deadlineMs: deadline - 2500, timeoutMs: 6000});
-      const result = found?.result;
-      const boats = Array.isArray(result?.boats) ? result.boats : [];
-      const boatNumbers = new Set(boats.map((boat: any) => Number(boat.boat_number)));
-      if (found?.source !== 'BOATCAST' || found.complete !== true || !isValidTrifecta(result?.result_trifecta)
-        || !(Number(result?.payout) > 0) || boats.length < 4 || boats.length > 6
-        || boatNumbers.size !== boats.length || [...boatNumbers].some((number: any) => !Number.isInteger(number) || number < 1 || number > 6)) {
-        receipts.push({race_key:race.race_key, status:'SOURCE_INCOMPLETE', reason:found?.reason || 'DETAILS_INCOMPLETE'}); continue;
+      let found: any = officialOnly ? null : await resolveRaceResult(fresh, {deadlineMs: deadline - 6500, timeoutMs: 6000});
+      const valid = (value: any) => ['BOATCAST','LOCAL'].includes(value?.source) && value?.complete === true
+        && isValidTrifecta(value?.result?.result_trifecta) && Number(value?.result?.payout) > 0
+        && hasCompleteResultDetails(value.result,fresh);
+      if (!valid(found) && Date.now() < deadline - 4000) {
+        // 公式HTMLは1回だけ。艇別結果が揃い、出走表の全艇登録番号も一致した場合だけ採用。
+        const html = await fetchHtml(buildUrl('raceresult',date,String(fresh.venue_code),fresh.race_number),
+          0,{deadlineMs:deadline-2500,timeoutMs:6000});
+        if (html.ok) {
+          const parsed = parseResult(html.html,date,String(fresh.venue_code),fresh.venue_name);
+          const row = parsed?.ok ? parsed.data?.venues?.[0]?.results?.[0] : null;
+          const entries = (loaded.entries || []).filter((entry: any) => entry.race_id === fresh.id);
+          const matched = row?.entries?.length === 6 && entries.length === 6 && row.entries.every((boat: any) =>
+            entries.filter((entry: any) => Number(entry.boat_number) === Number(boat.boat_number)
+              && str(entry.registration_number || entry.register_number) === str(boat.registration_number)).length === 1);
+          if (row?.details_complete === true && matched) found = {source:'LOCAL',complete:true,
+            fetched_at:new Date().toISOString(),result:{...row,boats:row.entries,conditions:{
+              weather:row.weather,wind_speed:row.wind_speed,wave_height:row.wave_height,water_temp:row.water_temp,air_temp:row.air_temp,
+            }}};
+          else receipts.push({race_key:race.race_key,status:'SOURCE_INCOMPLETE',reason:'OFFICIAL_DETAILS_OR_IDENTITY_UNCONFIRMED'});
+        } else receipts.push({race_key:race.race_key,status:'SOURCE_INCOMPLETE',reason:html.error || 'OFFICIAL_HTTP_'+html.status});
+        if (receipts.some(row=>row.race_key===race.race_key && row.status==='SOURCE_INCOMPLETE')) continue;
       }
+      if (!valid(found)) {
+        receipts.push({race_key:race.race_key,status:'SOURCE_INCOMPLETE',reason:found?.reason || 'DETAILS_INCOMPLETE'}); continue;
+      }
+      const result=found.result, boats=result.boats;
       // 外部取得中に他の処理が保存した場合は作らない。
       const afterFetch = await readV8Rows(sr.RaceResult, {race_id:race.id}, {budget:deadline, maxPages:1});
       if (afterFetch.length) { receipts.push({race_key:race.race_key,status:'ALREADY_SAVED'}); continue; }
@@ -90,7 +125,7 @@ async function recoverMissingResults(sr: any, loaded: any, date: string, today: 
         finish_order:result.finish_order || [], payout:Number(result.payout),
         popular_trifecta:result.popular_trifecta || null, is_finished:true,
         // 後着取得は過去時刻を捏造せず、取得した実時刻のまま保存する。
-        finished_at:found.fetched_at || new Date().toISOString(), source:'BOATCAST', result_status:'RESULT_FINAL',
+        finished_at:found.fetched_at || new Date().toISOString(), source:found.source, result_status:'RESULT_FINAL', details_complete:true, details_fetched_at:found.fetched_at || null, details_revision:'RECENT_RESULT_RECOVERY_1',
         boats, winning_method:result.winning_method || null, conditions:result.conditions || null, payouts:result.payouts || null,
       });
       const checked = await readV8Rows(sr.RaceResult, {race_id:race.id}, {budget:deadline,maxPages:1});
@@ -98,7 +133,7 @@ async function recoverMissingResults(sr: any, loaded: any, date: string, today: 
         || checked[0].result_trifecta !== result.result_trifecta || Number(checked[0].payout) !== Number(result.payout)) {
         receipts.push({race_key:race.race_key,status:'WRITE_UNCONFIRMED'}); continue;
       }
-      await recordResultProvenance(sr, {race:fresh,result:checked[0],endpoint:RESULT_ENDPOINTS.BOATCAST,fetchedAt:found.fetched_at || null});
+      await recordResultProvenance(sr, {race:fresh,result:checked[0],endpoint:RESULT_ENDPOINTS[found.source],fetchedAt:found.fetched_at || null});
       await syncFinishedRace(sr,fresh,checked[0]);
       receipts.push({race_key:race.race_key,status:'RECOVERED'});
     } catch (error: any) {
@@ -245,7 +280,7 @@ export default async function (req: Request): Promise<Response> {
         // 通常の前日・一昨日だけ。外部取得は実行全体で最大4R、未取得時だけ。
         if (!dryRun && body?.recover_results === true && recoveryRemaining > 0
           && date >= shiftDate(jstToday(),-2) && date < jstToday()) {
-          recovery = await recoverMissingResults(sr,loaded,date,jstToday(),recoveryRemaining);
+          recovery = await recoverMissingResults(sr,loaded,date,jstToday(),recoveryRemaining,requested.length > 0 && body?.recover_results_source === 'official');
           recoveryRemaining -= recovery.length;
           // 結果保存・状態同期の成否を実データから再確認する。
           if (recovery.length) loaded = await loadDate(sr,date);
@@ -302,6 +337,10 @@ export default async function (req: Request): Promise<Response> {
           runId,
           nowIso,
         }));
+        for (const receipt of recovery) {
+          const audit = auditRows.find((row: any) => row.race_key === receipt.race_key);
+          if (audit) audit.source = {...audit.source, result_recovery: receipt};
+        }
         const saved = await saveAudit(sr, date, [...auditRows, dayRow]);
 
         const totals = plans.reduce((acc: any, plan: any) => {
