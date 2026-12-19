@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import {stripTypeScriptTypes} from 'node:module';
-import {missingResultTargets} from '../base44/shared/racerHistoryBackfill.js';
+import {missingResultTargets,str} from '../base44/shared/racerHistoryBackfill.js';
 import {isValidTrifecta} from '../base44/shared/resultEvidenceRules.js';
 import {hasCompleteResultDetails} from '../base44/shared/v8ResultDetails.js';
 const date='2026-12-18', today='2026-12-19';
@@ -17,7 +17,7 @@ function setup({existing=[],incoming=fetched,writeLost=false,official=null,offic
     const saved={...doc,id:'saved'};
     if(!writeLost)rows.push(saved);return saved;
   }}};
-  const deps={missingResultTargets,isValidTrifecta,hasCompleteResultDetails,statusOf:e=>e.status,
+  const deps={missingResultTargets,str,isValidTrifecta,hasCompleteResultDetails,statusOf:e=>e.status,
     readV8Rows:async()=>structuredClone(rows),resolveRaceResult:async()=>{calls.push('fetch');return incoming;},
     recordResultProvenance:async()=>calls.push('provenance'),RESULT_ENDPOINTS:{BOATCAST:'BOATCAST'},
     syncFinishedRace:async()=>calls.push('finish'),

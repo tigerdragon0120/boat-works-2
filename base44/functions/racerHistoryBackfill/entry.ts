@@ -65,8 +65,9 @@ async function recoverMissingResults(sr: any, loaded: any, date: string, today: 
   const deadline = Date.now() + 18000;
   const receipts: any[] = [];
   // 状態同期だけが失敗した場合は保存済みの公式確定結果で修復する。外部再取得しない。
-  const statusRepairs = missingResultTargets(loaded.races, [], date, today, Date.now(), 4)
-    .filter((race: any) => race.status !== 'finished')
+  const stateCandidates = loaded.races.filter((race: any) => race.status !== 'finished' && loaded.results.some((row: any) => row.race_id === race.id)
+    && loaded.races.filter((other: any) => other.id === race.id || other.race_key === race.race_key).length === 1);
+  const statusRepairs = missingResultTargets(stateCandidates, [], date, today, Date.now(), 4)
     .map((race: any) => ({race, rows: loaded.results.filter((row: any) => row.race_id === race.id)}))
     .filter(({race,rows}: any) => rows.length === 1 && hasCompleteResultDetails(rows[0],race));
   for (const {race,rows} of statusRepairs.slice(0,remaining)) {
