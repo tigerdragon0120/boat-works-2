@@ -32,7 +32,7 @@
           "with": {
             "function_name": "runDailyAutoUpdate",
             "args": {
-              "step": "auto"
+              "step": "auto_tick"
             }
           },
           "then": "end",
