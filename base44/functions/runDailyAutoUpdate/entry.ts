@@ -225,10 +225,12 @@ async function fetchAndSaveRaceCards(base44: any, raceDate: string, timeBudgetMs
     const validClock = (value: any) => typeof value === 'string' && /^(?:[01]\d|2[0-3]):[0-5]\d$/.test(value);
     let seriesName = '';
     let seriesMetadata: any = null;
+    let firstRaceCardHtml: string | null = null;
     try {
       const schedUrl = buildUrl('racelist', raceDate, venueCode, 1);
       const sched = await fetchHtml(schedUrl, 0, {timeoutMs:6000, deadlineMs:startTime + timeBudgetMs});
       if (sched.ok) {
+        firstRaceCardHtml = sched.html;
         deadlineTimes = parseDeadlineTimes(sched.html);
         seriesName = parseSeriesName(sched.html);
         seriesMetadata = parseOfficialMeetMetadata(sched.html, {raceDate,venueCode,sourceUrl:schedUrl,fetchedAt:new Date().toISOString()});
@@ -304,7 +306,8 @@ async function fetchAndSaveRaceCards(base44: any, raceDate: string, timeBudgetMs
       const batch = targetRaceNos.slice(i, i + 4);
       const got = await Promise.all(batch.map(async (rno) => {
         try {
-          const res = await fetchHtml(buildUrl('racelist', raceDate, venueCode, rno), 0, {timeoutMs:6000, deadlineMs:startTime + timeBudgetMs});
+          const res = rno === 1 && firstRaceCardHtml ? {ok:true, html:firstRaceCardHtml, status:200}
+            : await fetchHtml(buildUrl('racelist', raceDate, venueCode, rno), 0, {timeoutMs:6000, deadlineMs:startTime + timeBudgetMs});
           if (!res.ok) return { rno, error: `HTTP ${res.status}` };
           const parsed = parseRaceCard(res.html, raceDate, venueCode, venueName, rno);
           const race = parsed.data?.venues?.[0]?.races?.[0];
