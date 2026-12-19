@@ -35,6 +35,7 @@ export default async function (req: Request): Promise<Response> {
   const force = body?.force === true;
   const changeReason = String(body?.reason || '').trim().slice(0, 200) || null;
   const missing: string[] = [];
+  let readIncomplete = false;
   let lock: any = null;
 
   if (reportDate > today) return Response.json({ok: false, error: 'FUTURE_DATE'}, {status: 400});
@@ -43,7 +44,8 @@ export default async function (req: Request): Promise<Response> {
   const softRead = async (label: string, run: () => Promise<any[]>) => {
     try { return await run(); } catch (error: any) {
       const message = String(error?.message || error);
-      if (RATE_HINT.test(message)) throw new Error('RATE_LIMITED');
+      if (RATE_HINT.test(message) || error?.http_status === 429) throw new Error('RATE_LIMITED');
+      readIncomplete = true;
       missing.push(`${label}: 読み取れませんでした（未取得。0件ではありません）`);
       return null;
     }
@@ -55,7 +57,7 @@ export default async function (req: Request): Promise<Response> {
       {report_date: reportDate, definition_version: AI_LAB_DEFINITION_VERSION},
       {budget: Math.min(budget, Date.now() + 8000), maxPages: 1, sort: '-revision',
         fields: ['id', 'report_key', 'report_date', 'revision', 'status', 'generated_at', 'history', 'invalid',
-          'corrects', 'change_reason', 'correction_state']}).catch(() => []);
+          'corrects', 'change_reason', 'correction_state', 'prerequisites']});
     const latest: any = existing[0] || null;
     // 保存の段取り: 確定版は作り直さない。訂正は別revisionにし、旧版は誤りとして残す。
     const plan = revisionPlan(latest, {force, reason: changeReason, reportDate});
@@ -64,6 +66,16 @@ export default async function (req: Request): Promise<Response> {
     }
     if (plan.action === 'REASON_REQUIRED') {
       return Response.json({ok: false, error: 'REASON_REQUIRED', message: '確定済みレポートの訂正には変更理由が必要です。'}, {status: 400});
+    }
+    if (body?.action === 'retry' && latest?.status === 'PARTIAL' && !force) {
+      const [racerDays, motorDays] = await Promise.all([
+        readV8Rows(sr.RacerLabDay, {race_date: reportDate}, {budget, maxPages: 1, fields: ['status', 'write_state', 'checked_at', 'applied_at']}),
+        readV8Rows(sr.MotorLabDay, {race_date: reportDate}, {budget, maxPages: 1, fields: ['status', 'checked_at', 'applied_at']}),
+      ]);
+      if (racerDays.length !== 1 || motorDays.length !== 1 || racerDays[0].status !== 'APPLIED'
+        || racerDays[0].write_state !== 'CONFIRMED' || motorDays[0].status !== 'APPLIED') {
+        return Response.json({ok: true, status: 'PARTIAL', skipped: 'WAIT_PREREQUISITES', report_date: reportDate});
+      }
     }
     // 訂正のときだけ旧版の発見キーを読み、台帳に訂正根拠を残す。
     let supersededKeys: string[] = [];
@@ -84,7 +96,7 @@ export default async function (req: Request): Promise<Response> {
       softRead('PREREQ:MOTOR', () => readV8Rows(sr.MotorLabBuild, {name: 'default'}, {budget: Math.min(budget, Date.now() + 6000), maxPages: 1,
         fields: ['last_date', 'first_date', 'status', 'built_at', 'processed_dates', 'unprocessed_dates', 'pending_meets', 'motor_count', 'meet_count']})),
       softRead('RACER_DAY', () => readV8Rows(sr.RacerLabDay, {race_date: reportDate}, {budget: Math.min(budget, Date.now() + 6000), maxPages: 1,
-        fields: ['race_date', 'status', 'race_count', 'history_rows', 'unique_rows', 'dedup_removed', 'racers', 'racer_count', 'weather_joined', 'weather_missing', 'applied_at', 'revision']})),
+        fields: ['race_date', 'status', 'race_count', 'history_rows', 'unique_rows', 'dedup_removed', 'racers', 'racer_count', 'weather_joined', 'weather_missing', 'applied_at', 'revision', 'write_state']})),
     ]);
 
     const raceRows = await softRead('RACE', () => readV8Rows(sr.Race, {race_date: reportDate},
@@ -310,13 +322,14 @@ export default async function (req: Request): Promise<Response> {
 
     const prerequisites: any = {
       racer_lab: {
-        ready: !!racerBuild && String(racerBuild.last_date || '') >= reportDate && racerGate.ok,
+        ready: !!racerBuild && racerDayRows?.length === 1 && racerDay?.status === 'APPLIED' && racerDay?.write_state === 'CONFIRMED' && racerGate.ok,
+        day_confirmed: racerDayRows?.length === 1 && racerDay?.status === 'APPLIED' && racerDay?.write_state === 'CONFIRMED',
         last_date: racerBuild?.last_date || null, built_at: racerBuild?.built_at || null,
         status: racerBuild?.status || null, as_of_ok: racerGate.ok, max_measured_date: racerMaxDate,
       },
       motor_lab: {
         // 対象日のRaceから求めた全開催が実測済みで、日別台帳もAPPLIEDであることを前提とする。
-        ready: motorReady,
+        ready: motorReady, day_confirmed: motorDayComplete,
         last_date: motorBuild?.last_date || null, built_at: motorBuild?.built_at || null, status: motorBuild?.status || null,
         meets: targetMeetKeys.length, meets_expected: expectedMeetKeys.length, meets_covered: motorCoveredMeets,
         meets_capped: meetsCapped, meets_missing_rows: meetsMissing, motors: motorRows.length,
@@ -337,7 +350,7 @@ export default async function (req: Request): Promise<Response> {
         ready: venueGate.ok && (venueRows || []).some((row: any) => row?.data_status === 'READY'),
         built_at: venueBuiltAt, rows: (venueRows || []).length, as_of_ok: venueGate.ok, max_measured_date: venueMaxDate,
       },
-      racer_day: {ready: racerDay?.status === 'APPLIED', status: racerDay?.status || null, applied_at: racerDay?.applied_at || null},
+      racer_day: {ready: racerDayRows?.length === 1 && racerDay?.status === 'APPLIED' && racerDay?.write_state === 'CONFIRMED', status: racerDay?.status || null, applied_at: racerDay?.applied_at || null},
     };
     const gate = reportStatus(prerequisites);
     const reasons = [...gate.reasons];
@@ -348,7 +361,7 @@ export default async function (req: Request): Promise<Response> {
     if (accumulation.coverage_note) {
       reasons.push(`選手履歴の蓄積が不足しています（カバー率${accumulation.racer_history_coverage_pct ?? '未取得'}%）。次段階の収集補完が必要です`);
     }
-    const status = reasons.length ? 'PARTIAL' : 'COMPLETE';
+    const status = reasons.length || readIncomplete ? 'PARTIAL' : 'COMPLETE';
 
     // レポートキー: 初版は日付+定義版。訂正は別revisionとして新規保存する(revisionPlan)。
     const revision = plan.revision;

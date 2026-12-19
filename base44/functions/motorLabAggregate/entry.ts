@@ -20,7 +20,7 @@ import {shiftDate as shift, clampNumber as clamp, sanitizeDates, readByRaceIds, 
 import {MEET_RESEARCH_REVISION, buildResearchRows, researchCoverage, researchCutoff} from '../../shared/meetResearch.js';
 
 const RACE_FIELDS = ['id', 'race_key', 'race_date', 'venue_code', 'venue_name', 'race_number', 'series_name',
-  'series_start_date', 'series_end_date', 'water_temp', 'wind_dir', 'status'];
+  'series_start_date', 'series_end_date', 'water_temp', 'wind_dir', 'status', 'updated_date'];
 const RESULT_FIELDS = ['race_id', 'boats', 'conditions', 'is_finished', 'details_complete', 'result_status', 'finished_at'];
 const ENTRY_FIELDS = ['race_id', 'boat_number', 'registration_number', 'register_number', 'racer_name', 'player_name',
   'player_class', 'grade_class', 'motor_number', 'motor_2rate', 'motor_3rate', 'motor_f2_rate', 'motor_f3_rate',
@@ -28,7 +28,7 @@ const ENTRY_FIELDS = ['race_id', 'boat_number', 'registration_number', 'register
 const STAT_FIELDS = ['id', 'motor_number', 'stats', 'official', 'data_status', 'revision', 'built_at'];
 const MEET_FIELDS = ['id', 'meet_row_key', 'status', 'content_hash', 'measured_to', 'motor_count'];
 const DAY_FIELDS = ['id', 'race_date', 'status', 'reason', 'revision', 'content_hash', 'meet_keys', 'per_meet_receipts',
-  'meets_expected', 'meets_processed', 'pending_meets', 'slots', 'valid_finishes', 'races_pending', 'blocking_issues',
+  'meets_expected', 'meets_processed', 'pending_meets', 'races', 'slots', 'valid_finishes', 'races_pending', 'blocking_issues',
   'reference_only_meets', 'research_rows', 'research_status', 'applied_at', 'checked_at'];
 const RESEARCH_FIELDS = ['id', 'research_key', 'status', 'races_observed', 'measured_to', 'revision', 'built_at'];
 const WX_FIELDS = ['race_id', 'race_key', 'kind', 'wind_speed', 'wave_height', 'water_temp', 'air_temp', 'wind_dir', 'quality', 'observed_at'];
@@ -85,7 +85,7 @@ function querySummary(query: any) {
 function readFailure(error: any) {
   const message = String(error?.message || error);
   const matched = message.match(/\b([45]\d{2})\b/);
-  const status = matched ? Number(matched[1]) : null;
+  const status = Number(error?.http_status ?? error?.response?.status ?? error?.status) || (matched ? Number(matched[1]) : null);
   const rate = RATE_HINT.test(message) || status === 429;
   const code = rate ? 'RATE_LIMITED'
     : message === 'BUDGET' ? 'BUDGET'
@@ -281,8 +281,10 @@ async function processMeet({sr, meet, date, budget, force, diag}: any) {
     const priorRaceIds = races.filter((race: any) => String(race.race_date) < String(date)).map((race: any) => String(race.id));
     if (priorRaceIds.length) {
       try {
-        const wxRows = await read('weather', 'V7WeatherObservation', {race_id: {$in: priorRaceIds}, kind: 'RESULT_ACTUAL'}, 4,
-          () => readByRaceIds(sr.V7WeatherObservation, priorRaceIds, WX_FIELDS, Math.min(budget, Date.now() + 8000), 4));
+        const wxQuery = {race_id: {$in: priorRaceIds}, kind: 'RESULT_ACTUAL'};
+        const wxRows = await read('weather', 'V7WeatherObservation', wxQuery, 4,
+          () => readV8Rows(sr.V7WeatherObservation, wxQuery,
+            {fields: WX_FIELDS, budget: Math.min(budget, Date.now() + 8000), maxPages: 4}));
         for (const row of wxRows) {
           const key = String(row.race_id || '');
           if (!key) continue;
@@ -297,8 +299,8 @@ async function processMeet({sr, meet, date, budget, force, diag}: any) {
           list.sort((a: any, b: any) => (Date.parse(String(b.observed_at || '')) || 0) - (Date.parse(String(a.observed_at || '')) || 0));
         }
       } catch (error: any) {
-        // 気象が読めない時は環境補正なしで評価する(値を補間しない)。429だけは即停止する。
-        if (error?.readFailure?.rate) throw error;
+        // 読取失敗は観測0件ではない。未処理として巡回し、次回に回す。
+        throw error;
       }
     }
     const built = buildResearchRows({
@@ -375,10 +377,9 @@ async function processMeet({sr, meet, date, budget, force, diag}: any) {
     meetStatus = 'REFERENCE_ONLY';
   }
 
-  const qualified = referenceOnly
-    ? research.status !== 'UNCONFIRMED'
-    : rejected.length === 0 && research.status !== 'UNCONFIRMED' && daySlots.length > 0
-      && (dayRaces.length - dayResolved) === 0 && blockingIssues.length === 0;
+  // 過去日の参照専用処理も、結果欠損や未確定なら合格にしない。
+  const qualified = rejected.length === 0 && research.status !== 'UNCONFIRMED' && daySlots.length > 0
+    && (dayRaces.length - dayResolved) === 0 && blockingIssues.length === 0;
   const reason = qualified ? (referenceOnly ? 'REFERENCE_ONLY' : null)
     : rejected.length ? 'MOTOR_WRITE_REJECTED'
       : research.status === 'UNCONFIRMED' ? 'RESEARCH_UNCONFIRMED'
@@ -458,7 +459,7 @@ async function saveDay({sr, date, outcome, meetKeys, receipts, races, prevRows, 
 }
 
 /** 1日分を実処理する。日単位の読取失敗はその日だけ止める(他の日・開催を巻き込まない)。 */
-async function applyDate({sr, date, budget, force, resumePending, today, meetLimit, cursor, venueCodes, diag}: any) {
+async function applyDate({sr, date, budget, force, resumePending, recheckCompleted, today, meetLimit, cursor, venueCodes, diag}: any) {
   const read = (stage: string, entity: string, query: any, maxPages: number, run: any) =>
     trackRead(diag, {date, stage, entity, query, maxPages}, run);
   const emptyDay = (reason: string, failures: any[] = []) => ({
@@ -490,6 +491,7 @@ async function applyDate({sr, date, budget, force, resumePending, today, meetLim
     if (error?.readFailure?.rate) throw error;
     return emptyDay('READ_INCOMPLETE', [failureOf(error, 'day_row')]);
   }
+  if (prevRows.length > 1) return emptyDay('DUPLICATE_DAY_ROW');
   const prevDay: any = prevRows.length === 1 && String(prevRows[0].revision || '') === MOTOR_LAB_REVISION ? prevRows[0] : null;
   const prevReceipts: any = prevDay?.per_meet_receipts && typeof prevDay.per_meet_receipts === 'object' ? prevDay.per_meet_receipts : {};
 
@@ -516,6 +518,48 @@ async function applyDate({sr, date, budget, force, resumePending, today, meetLim
   }
   const ordered = [...meetMap.values()].sort((a: any, b: any) => String(a.meet_key).localeCompare(String(b.meet_key)));
   const meetKeys = ordered.map((meet: any) => meet.meet_key);
+  // 確定日は全開催の受領書と今の開催数・レース数を軽量照合し、変更が無ければ
+  // 開催窓・結果詳細・出走表・気象・既存集計の読み直しをしない。
+  // 対象日の更新があった開催は再確認する。明示rebuildは従来どおり全検証。
+  const countByMeet = new Map<string, number>();
+  for (const race of races) {
+    const key = meetIdentity(race).meet_key;
+    countByMeet.set(key, (countByMeet.get(key) || 0) + 1);
+  }
+  const changedMeets = new Set<string>();
+  const canReuseComplete = resumePending && !recheckCompleted && prevDay?.status === 'APPLIED'
+    && prevDay.meets_expected === meetKeys.length && prevDay.meets_processed === meetKeys.length
+    && meetKeys.every((key: string) => prevReceipts[key]?.qualified === true
+      && Number(prevReceipts[key].races) === countByMeet.get(key)
+      && Number(prevReceipts[key].pending) === 0 && Number(prevReceipts[key].blocking_issues) === 0);
+  if (canReuseComplete) {
+    const checked = Date.parse(String(prevDay.checked_at || ''));
+    if (Number.isFinite(checked)) {
+      const since = new Date(checked).toISOString();
+      const byId = new Map(races.map((r: any) => [String(r.id), meetIdentity(r).meet_key]));
+      for (const race of races) {
+        if (Date.parse(String(race.updated_date || '')) > checked) changedMeets.add(meetIdentity(race).meet_key);
+      }
+      // 更新時刻の差分だけを投影。変更が無い日は詳細データを再取得しない。
+      const query = {race_id: {$in: [...byId.keys()]}, updated_date: {$gt: since}};
+      const changes = await Promise.all([
+        read('result_changes', 'RaceResult', query, 6,
+          () => readV8Rows(sr.RaceResult, query, {budget, maxPages: 6, fields: ['id', 'race_id']})),
+        read('entry_changes', 'RaceEntry', query, 8,
+          () => readV8Rows(sr.RaceEntry, query, {budget, maxPages: 8, fields: ['id', 'race_id']})),
+      ]);
+      for (const row of changes.flat()) {
+        const key = byId.get(String(row.race_id));
+        if (key) changedMeets.add(key);
+      }
+      if (!changedMeets.size) {
+        return {date, status: 'UNCHANGED', complete: true, reason: null, races: races.length,
+          meets: meetKeys.length, meets_processed: meetKeys.length, pending_meets: [], next_cursor: 0,
+          targets: 0, attempted: 0, read_failures: [], slots: Number(prevDay.slots) || 0,
+          research_rows: Number(prevDay.research_rows) || 0};
+      }
+    } else for (const key of meetKeys) changedMeets.add(key);
+  }
   // 明示した場だけを対象にする(他の開催の受領書はそのまま引き継ぐ)。
   const targets = venueCodes?.length
     ? ordered.filter((meet: any) => venueCodes.includes(String(meet.venue_code))) : ordered;
@@ -524,9 +568,12 @@ async function applyDate({sr, date, budget, force, resumePending, today, meetLim
   // 未完了日の定期再開だけ、同じ版で処理済みの開催を対象から外す。
   // 完了日の訂正確認と手動rebuildは従来どおり。
   const reuseReceipts = resumePending && prevDay?.status === 'PARTIAL';
-  const picked = (reuseReceipts ? rotated.filter((meet: any) => prevReceipts[meet.meet_key]?.qualified !== true) : rotated)
+  const picked = (canReuseComplete ? rotated.filter((meet: any) => changedMeets.has(meet.meet_key))
+    : reuseReceipts ? rotated.filter((meet: any) => prevReceipts[meet.meet_key]?.qualified !== true || Number(prevReceipts[meet.meet_key]?.races) !== countByMeet.get(meet.meet_key)) : rotated)
     .slice(0, meetLimit);
-  const receipts: any[] = [];
+  const receipts: any[] = canReuseComplete
+    ? [...changedMeets].map((key) => ({...prevReceipts[key], meet_key: key, qualified: false, reason: 'CHANGE_PENDING'}))
+    : [];
   const readFailures: any[] = [];
   let stopped: string | null = null;
   let attempted = 0;
@@ -535,6 +582,8 @@ async function applyDate({sr, date, budget, force, resumePending, today, meetLim
     attempted += 1;
     try {
       const result: any = await processMeet({sr, meet, date, budget, force, diag});
+      const oldIndex = receipts.findIndex((row: any) => row.meet_key === meet.meet_key);
+      if (oldIndex >= 0) receipts.splice(oldIndex, 1);
       receipts.push(result.receipt);
     } catch (error: any) {
       const message = String(error?.message || error);
@@ -910,7 +959,7 @@ export default async function (req: Request): Promise<Response> {
       if (Date.now() > budget - 20000) { stopped = 'TIME_BUDGET'; summary.ok = false; break; }
       try {
         const result = await applyDate({sr, date, budget, force: action === 'rebuild',
-          resumePending: action === 'incremental', today, meetLimit,
+          resumePending: action === 'incremental', recheckCompleted: body?.recheck_completed === true, today, meetLimit,
           cursor: Number(dateCursors[date]) || 0, venueCodes, diag: diagEntries});
         // 日別カーソル: 次回はこの日の続き(巡回位置)から再開する。
         dateCursors[date] = result.next_cursor;
@@ -974,7 +1023,7 @@ export default async function (req: Request): Promise<Response> {
     summary.elapsed_ms = Date.now() - started;
 
     const completed = summary.completed_dates;
-    const demoted = dates.filter((date) => processed.includes(date) && !completed.includes(date));
+    const demoted = dayResults.filter((row: any) => row.status === 'PARTIAL' && !row.complete && processed.includes(row.date)).map((row: any) => row.date);
     const processedDates = [...new Set([...processed.filter((date) => !demoted.includes(date)), ...completed])].sort();
     const latest = processedDates.slice().sort().at(-1) || null;
     let lastDate: string | null = ctrl?.last_date || null;
@@ -985,10 +1034,12 @@ export default async function (req: Request): Promise<Response> {
     const checkedDates = dateList([...dates]);
     const lastChecked = checkedDates.at(-1) || checkedCursor || null;
     const skippedNew = summary.incomplete_dates.filter((row: any) => row.reason === 'NO_RACES').map((row: any) => row.date);
-    const pendingMeets = dayResults
-      .filter((row: any) => !row.complete)
-      .flatMap((row: any) => row.pending_meets.map((key: string) => ({date: row.date, meet_key: key, reason: row.reason || null})))
-      .slice(0, 60);
+    const readDates = new Set(dayResults.filter((row: any) => row.read_ok !== false).map((row: any) => row.date));
+    const pendingMeets = [
+      ...(Array.isArray(ctrl?.pending_meets) ? ctrl.pending_meets.filter((row: any) => !readDates.has(row.date)) : []),
+      ...dayResults.filter((row: any) => !row.complete && row.read_ok !== false)
+        .flatMap((row: any) => row.pending_meets.map((key: string) => ({date: row.date, meet_key: key, reason: row.reason || null}))),
+    ].slice(0, 60);
     const lastDay = [...dayResults].reverse().find((row: any) => !row.complete) || dayResults[dayResults.length - 1];
 
     // 読取の診断は last_summary・受領書とは別の項目に残す(どの段階・場で止まったかを後から確認する)。

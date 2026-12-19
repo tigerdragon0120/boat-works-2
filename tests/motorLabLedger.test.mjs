@@ -122,6 +122,7 @@ const clamp = (min, max, value) => Math.max(min, Math.min(max, value));
 const matchValue = (rowValue, condition) => {
   if (condition && typeof condition === 'object' && !Array.isArray(condition)) {
     if ('$in' in condition) return condition.$in.map(String).includes(String(rowValue));
+    if ('$gt' in condition && (!rowValue || String(rowValue) <= String(condition.$gt))) return false;
     if ('$gte' in condition && String(rowValue) < String(condition.$gte)) return false;
     if ('$lte' in condition && String(rowValue) > String(condition.$lte)) return false;
     if ('$ne' in condition) return String(rowValue) !== String(condition.$ne);
@@ -645,4 +646,31 @@ test('予想用の校正・activation・保存済み予想には書き込まな�
       assert.equal(text.includes(forbidden), false, `${file} は ${forbidden} を参照しない`);
     }
   }
+});
+test('定期処理は確定済の開催の詳細や気象を再読取せず、差分だけ確認する', async () => {
+  const part = venueDay('01', YESTERDAY);
+  const first = await run({action: 'rebuild', dates: [YESTERDAY]}, {Race: part.races, RaceEntry: part.entries, RaceResult: part.results});
+  const before = first.db.calls.length;
+  const second = await run({action: 'incremental'}, {}, {db: first.db});
+  assert.equal(second.body.per_date[0].status, 'UNCHANGED');
+  const reads = first.db.calls.slice(before);
+  assert.ok(reads.some(r => r.name === 'RaceResult' && r.query.updated_date?.$gt));
+  assert.ok(!reads.some(r => r.name === 'MotorLabStat' || r.name === 'V7WeatherObservation'));
+});
+test('確定日でも結果の後着訂正があった開催だけ再検証する', async () => {
+  const one = venueDay('01', YESTERDAY), two = venueDay('02', YESTERDAY);
+  const first = await run({action:'rebuild',dates:[YESTERDAY]}, {Race:[...one.races,...two.races], RaceEntry:[...one.entries,...two.entries], RaceResult:[...one.results,...two.results]});
+  first.db.table('RaceResult')[0].updated_date = '2099-01-01T00:00:00Z';
+  const before = first.db.calls.length;
+  const next = await run({action:'incremental'}, {}, {db:first.db});
+  assert.equal(next.body.per_date[0].complete,true);
+  const stats = first.db.calls.slice(before).filter(r=>r.name==='MotorLabStat');
+  assert.equal(stats.length,1);
+  assert.equal(stats[0].query.meet_key,meetKeyOf(one.races[0]));
+});
+test('気象の読取失敗を観測ゼロとみなさず、開催を合格にしない', async () => {
+  const prev=venueDay('01',DAY_BEFORE,DAY_BEFORE,2), current=venueDay('01',YESTERDAY,DAY_BEFORE,2);
+  const out=await run({action:'rebuild',dates:[YESTERDAY]}, {Race:[...prev.races,...current.races],RaceEntry:[...prev.entries,...current.entries],RaceResult:[...prev.results,...current.results]}, {failWhen:name=>name==='V7WeatherObservation'});
+  assert.equal(dayOf(out.db,YESTERDAY).status,'PARTIAL');
+  assert.equal(out.body.per_date[0].meets_processed,0);
 });

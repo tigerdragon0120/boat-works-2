@@ -353,3 +353,7 @@ test('研究ロジックはLLM・外部API・予想ストアに触れない', ()
     assert.equal(source.includes(forbidden), false, `${forbidden} を含まない`);
   }
 });
+test('対象日の書込確認済み台帳が揃えば別日の未完了で止めない', () => {
+  assert.equal(reportStatus({racer_lab:{ready:true,status:'partial',day_confirmed:true},motor_lab:{ready:true,status:'partial',day_confirmed:true},venue_lab:{ready:true}}).status,'COMPLETE');
+  assert.equal(reportStatus({racer_lab:{ready:false,status:'partial',day_confirmed:false},motor_lab:{ready:true,status:'partial',day_confirmed:true},venue_lab:{ready:true}}).status,'PARTIAL');
+});

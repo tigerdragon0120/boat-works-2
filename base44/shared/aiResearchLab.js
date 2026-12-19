@@ -513,9 +513,9 @@ export function reportStatus(prerequisites = {}) {
   const motor = prerequisites.motor_lab || {};
   const venue = prerequisites.venue_lab || {};
   if (!racer.ready) reasons.push(`選手研究室が対象日まで更新されていません（最終${racer.last_date || '未取得'}）`);
-  else if (BLOCKING_STATUS.includes(String(racer.status || ''))) reasons.push(`選手研究室の前回更新が未完了です（状態: ${racer.status}）`);
+  else if (racer.day_confirmed !== true && BLOCKING_STATUS.includes(String(racer.status || ''))) reasons.push(`選手研究室の前回更新が未完了です（状態: ${racer.status}）`);
   if (!motor.ready) reasons.push(`モーター研究室が対象日まで更新されていません（最終${motor.last_date || '未取得'}）`);
-  else if (BLOCKING_STATUS.includes(String(motor.status || ''))) reasons.push(`モーター研究室の前回更新が未完了です（状態: ${motor.status}）`);
+  else if (motor.day_confirmed !== true && BLOCKING_STATUS.includes(String(motor.status || ''))) reasons.push(`モーター研究室の前回更新が未完了です（状態: ${motor.status}）`);
   if (!venue.ready) reasons.push('24場研究室の参照表に実測がありません');
   return {status: reasons.length ? 'PARTIAL' : 'COMPLETE', reasons};
 }
