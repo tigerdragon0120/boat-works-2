@@ -1,7 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
-import {stripTypeScriptTypes} from 'node:module';
 import {researchWindowDates,researchBootstrapDates,selectResearchDay,researchDayComplete} from '../base44/shared/v8ResearchQueue.js';
 import {dateValid,buildRaceProgress} from '../base44/shared/v8Repository.js';
 import {SETTLEMENT_REVISION} from '../base44/shared/v8Settlement.js';
@@ -34,9 +33,8 @@ test('completed historical work still gives today the next turn and completed to
  rows[0].last_attempt_at='2026-11-22T10:20:00Z';assert.equal(selectResearchDay(rows,TODAY).race_date,'2026-11-20');
 });
 
-const source=readFileSync(new URL('../base44/functions/v8CompleteRaceResearch/entry.ts',import.meta.url),'utf8');
-const start=source.indexOf('export async function runV8CompleteRaceResearch');
-const runner=stripTypeScriptTypes(source.slice(source.indexOf('const QUEUE_FIELDS='),source.indexOf('\nexport default',start))).replace('export async function','async function');
+const source=readFileSync(new URL('../base44/shared/v8CompleteRaceResearch.js',import.meta.url),'utf8');
+const runner=source.replace(/^import .*;$/gm,'').replace('export async function','async function');
 function environment(t,{races,queue=[]}){
  t.mock.timers.enable({apis:['Date'],now:NOW});
  const data={Race:structuredClone(races),V8ResearchDay:structuredClone(queue),V8RaceForecast:[],V8ForecastVerification:[],RaceResult:[]},calls=[];

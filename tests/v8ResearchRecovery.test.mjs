@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import {selectResearchRecoveryWork} from '../base44/shared/v8ResearchRecovery.js';
 import {selectResearchDay,researchDayComplete} from '../base44/shared/v8ResearchQueue.js';
-import {groupBy} from '../base44/shared/v8Repository.js';
+import {dateValid,groupBy} from '../base44/shared/v8Repository.js';
 import {utcMs} from '../base44/shared/v7FeatureObservation.js';
 import {isSavedExhibitionComplete} from '../base44/shared/liveInputPriority.js';
 import {buildProvenanceDoc,isValidTrifecta} from '../base44/shared/resultProvenance.js';
@@ -52,7 +52,7 @@ test('day completion requires all actual races verified, excluded or cancelled',
 
 function bindRecovery(dependencies){
  const source=readFileSync(new URL('../base44/shared/v8ResearchRecovery.js',import.meta.url),'utf8').replace(/^import .*;$/gm,'').replace(/export /g,'');
- const all={groupBy,utcMs,isSavedExhibitionComplete,buildProvenanceDoc,isValidTrifecta,hasCompleteResultDetails,...dependencies};
+ const all={dateValid,groupBy,utcMs,isSavedExhibitionComplete,buildProvenanceDoc,isValidTrifecta,hasCompleteResultDetails,...dependencies};
  return new Function(...Object.keys(all),source+'\nreturn recoverRaceResearchInputs;')(...Object.values(all));
 }
 function setup(t,{failedBoat=null,hasResult=true,parseExhibition=true,missingResultDetails=false}={}){
