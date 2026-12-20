@@ -86,17 +86,34 @@ test('a research exception never changes the verification result',async()=>{
   assert.equal(out.executed.find((row)=>row.lane==='research').error,'RESEARCH_THREW');
 });
 
-test('a failed verification defers research and reports the failure',async()=>{
+test('an ordinary verification failure does not starve independent research',async()=>{
   let researchCalled=false;
   const out=await runVerifyResearchTick({
     mode:'execute',
     verify:async()=>{throw new Error('VERIFY_BOOM');},
-    research:async()=>{researchCalled=true;return {};},
+    research:async()=>{researchCalled=true;return {ok:true};},
   });
-  assert.equal(researchCalled,false);
+  assert.equal(researchCalled,true);
   assert.equal(out.ok,false);
-  assert.equal(out.executed.find((row)=>row.lane==='research').skipped,'VERIFY_FAILED');
-  assert.equal(out.research_deferred,true);
+  assert.equal(out.verification_ok,false);
+  assert.equal(out.research_ok,true);
+  assert.equal(out.research_deferred,false);
+});
+
+test('rate-limited verification defers research without an extra retry',async()=>{
+  for (const verify of [
+    async()=>{throw Object.assign(new Error('request rejected'),{status:429});},
+    async()=>({ok:false,reasons:{SAVE_RATE_LIMIT:1}}),
+    async()=>({ok:true,recovery:[{failures:[{source_http_status:429}]}]}),
+    async()=>({ok:false,identity_read_failures:['INCOMPLETE_READ HTTP 429']}),
+  ]) {
+    let called=false;
+    const out=await runVerifyResearchTick({mode:'execute',verify,research:async()=>{called=true;return {ok:true};}});
+    assert.equal(called,false);
+    assert.equal(out.verification_rate_limited,true);
+    assert.equal(out.research_deferred,true);
+    assert.equal(out.executed.find(row=>row.lane==='research').skipped,'RATE_LIMITED');
+  }
 });
 
 test('a locked verification still lets research run (no wasted tick)',async()=>{
@@ -134,10 +151,18 @@ test('invalid modes and dependencies are rejected',async()=>{
   assert.equal(deps.error,'INVALID_DEPS');
 });
 
-test('the candidate reuses the existing services, keeps their defaults and stays unwired',async()=>{
+test('the consolidated scheduler reuses the existing services and keeps their defaults',async()=>{
   for(const file of await readdir('base44/workflows')){
     const text=await readFile(`base44/workflows/${file}`,'utf8');
-    assert.equal(text.includes('v8VerifyResearch'),false,`${file} must not use the candidate yet`);
+    if(text.includes('v8VerifyResearch')) {
+      assert.equal(file,'V8 Forecast Verification.jsonc');
+      const workflow=JSON.parse(text);
+      assert.equal(workflow.definition.do.length,1);
+      const task=Object.values(workflow.definition.do[0])[0];
+      assert.equal(task.with.function_name,'v8VerifyResearch');
+      assert.equal(task.with.args.mode,'execute');
+      assert.equal(workflow.trigger.config.cron_expression,'1,11,21,31,41,51 * * * *');
+    }
   }
   const entry=await readFile('base44/functions/v8VerifyResearch/entry.ts','utf8');
   assert.ok(entry.includes('runV8VerificationService(client,{deadline_ms:args?.deadline_ms})'));
@@ -181,7 +206,7 @@ test('実行サマリは日付・真偽・件数・理由・所要時間だけ�
   assert.equal(summary.duration_ms,24181);
   // 個人情報・認証・巨大データを載せない(キーは固定)。
   assert.deepEqual(Object.keys(summary).sort(),
-    ['date','dates','duration_ms','pending','reason','research_ok','tick','verification_ok']);
+    ['date','dates','defer_reason','duration_ms','pending','reason','research_deferred','research_ok','tick','verification_ok','verification_rate_limited']);
   // 保留(deferred)はfalseではなくnullとして区別する。
   const deferred=verifyResearchSummary({verification:{dates:['2026-12-16']},verification_ok:true,
     research:null,research_ok:null,duration_ms:5});

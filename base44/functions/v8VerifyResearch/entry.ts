@@ -1,6 +1,6 @@
-// CANDIDATE C (credit reduction stage 5). どのワークフローからも呼ばれていない。
+// Credit reduction: combined verification and research scheduler.
 // V8 Forecast Verification(01,11,21,…分) と V8 All Race Research(09,19,29,…分) を
-// 1回の関数呼出にまとめるための統合候補。切替時はこの関数を1ステップで呼ぶ。
+// 1回の関数呼出にまとめる。定期実行は mode:execute を明示する。
 //
 // 順序と対象範囲:
 //  1) 照合 … runV8VerificationService(既定の[当日,前日,前々日]・BUY優先・専用ロック)

@@ -1,6 +1,5 @@
-// CANDIDATE C (credit reduction stage 5): verification and research in one call.
-// 既定経路(V8 Forecast Verification / V8 All Race Research)はこのモジュールを通らない。
-// 管理実行の明示モード(plan_only / dry_run / execute)からのみ呼ばれる。
+// Credit reduction: verification and research in one call.
+// Explicit execute mode is used by the consolidated scheduler; plan/dry_run are read-free.
 //
 // 現行は10分ごとに2つの関数呼出が走る。
 //   V8 Forecast Verification 01,11,21,...,51分(144回/日): 当日BUY優先で結果補完・照合
@@ -27,6 +26,22 @@ export const VERIFY_RESEARCH_BUDGET = Object.freeze({
 const VERIFY_SCOPE = 'DEFAULT_3_DAY'; // 当日・前日・前々日(既存サービスの既定)
 const RESEARCH_SCOPE = 'DEFAULT_QUEUE'; // 登録(bootstrap)→選択(当日を含む)
 
+const rateLimitText = value => /(?:\b429\b|rate[ _-]*limit|too many requests)/i.test(String(value || ''));
+function rateLimitSignal(value) {
+  if (typeof value === 'string') return rateLimitText(value);
+  if (!value || typeof value !== 'object') return false;
+  return Number(value.status || value.http_status || value.source_http_status || value.response?.status) === 429
+    || value.rate_limited === true
+    || [value.error, value.reason, value.message, value.source_error, value.code].some(rateLimitText);
+}
+function verificationRateLimited(result) {
+  if (rateLimitSignal(result)) return true;
+  if (Object.keys(result?.reasons || {}).some(rateLimitText)) return true;
+  return (result?.identity_read_failures || []).some(rateLimitSignal)
+    || (result?.recovery_errors || []).some(rateLimitSignal)
+    || (result?.recovery || []).some(row => rateLimitSignal(row) || (row?.failures || []).some(rateLimitSignal));
+}
+
 // 実行1回の構造化サマリ。日付・真偽・件数・理由・所要時間だけを持ち、
 // 個人情報・認証情報・巨大データは含めない(ログで原因を追えるようにするため)。
 export function verifyResearchSummary(out = {}) {
@@ -42,6 +57,9 @@ export function verifyResearchSummary(out = {}) {
     date: research?.date || null,
     pending,
     reason: reason || null,
+    research_deferred: out?.research_deferred === true,
+    defer_reason: out?.executed?.find(row=>row.lane==='research'&&row.deferred)?.skipped || null,
+    verification_rate_limited: out?.verification_rate_limited === true,
     duration_ms: Number(out?.duration_ms || 0),
   };
 }
@@ -90,25 +108,30 @@ export async function runVerifyResearchTick({
   const elapsed = () => now() - started;
 
   // 1) 照合(当日BUY優先・既定3日)。対象日は固定せず、絶対deadlineだけを渡す。
-  let verification = null, verificationFailed = false;
+  let verification = null, verificationFailed = false, rateLimited = false;
   const verifyDeadline = Math.min(started + cfg.verifyMs, started + cfg.totalMs);
   try {
     verification = await verify({ deadline_ms: verifyDeadline });
-    verificationFailed = verification?.ok === false && verification?.skipped !== 'locked';
+    verificationFailed = verification?.ok !== true && verification?.skipped !== 'locked';
+    rateLimited = verificationRateLimited(verification);
     executed.push({ lane: 'verify', ok: !verificationFailed, elapsed_ms: elapsed(), scope: VERIFY_SCOPE,
       dates: verification?.dates || null, created: Number(verification?.created || 0),
       skipped: verification?.skipped || null });
   } catch (error) {
     verificationFailed = true;
     executed.push({ lane: 'verify', ok: false, elapsed_ms: elapsed(), error: 'VERIFY_THREW', scope: VERIFY_SCOPE });
+    rateLimited = rateLimitSignal(error);
     verification = { ok: false, error: 'VERIFY_THREW', reason: String(error?.message || error).slice(0, 120) };
   }
 
   // 2) 研究(既定の登録→選択。当日を含む)。照合の結果は絶対に書き換えない。
   const remaining = cfg.totalMs - elapsed();
   let researchResult = null, researchDeferred = false;
-  if (verificationFailed) {
-    executed.push({ lane: 'research', ok: true, skipped: 'VERIFY_FAILED', deferred: true });
+  // Previously independent research must not starve merely because verification
+  // had a partial read/write. Stop this tick only for explicit rate limiting or
+  // insufficient shared time; the verification outcome remains independent.
+  if (rateLimited) {
+    executed.push({ lane: 'research', ok: true, skipped: 'RATE_LIMITED', deferred: true });
     researchDeferred = true;
   } else if (remaining < cfg.minResearchMs) {
     executed.push({ lane: 'research', ok: true, skipped: 'TIME_BUDGET', deferred: true, budget_ms: remaining });
@@ -138,6 +161,7 @@ export async function runVerifyResearchTick({
     verification,
     research: researchResult,
     verification_ok: !verificationFailed,
+    verification_rate_limited: rateLimited,
     research_ok: researchResult ? researchResult.ok !== false : null,
     research_deferred: researchDeferred,
     // 残件: 照合は日付範囲と未処理、研究は対象日と未完了レース。

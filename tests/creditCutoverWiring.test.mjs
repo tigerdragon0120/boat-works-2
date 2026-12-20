@@ -85,11 +85,24 @@ test('C: both services respect the passed absolute deadline',async()=>{
   assert.ok(research.includes('Math.min(started+90000,Number.isFinite(options.deadline_ms)?options.deadline_ms:Infinity)'));
 });
 
-test('neither candidate is referenced by a live workflow',async()=>{
+test('consolidated ticks are restricted to their designated workflows and explicit modes',async()=>{
   const {readdir}=await import('node:fs/promises');
   for(const file of await readdir('base44/workflows')){
     const text=await read(`base44/workflows/${file}`);
-    assert.equal(text.includes('auto_tick'),false,`${file} must not use the candidate yet`);
-    assert.equal(text.includes('v8VerifyResearch'),false,`${file} must not use the candidate yet`);
+    if(text.includes('auto_tick')) {
+      assert.equal(file,'Daily Auto Update.jsonc');
+      const wf=JSON.parse(text),task=Object.values(wf.definition.do[0])[0];
+      assert.equal(wf.definition.do.length,1);
+      assert.equal(task.with.function_name,'runDailyAutoUpdate');
+      assert.equal(task.with.args.step,'auto_tick');
+    }
+    if(text.includes('v8VerifyResearch')) {
+      assert.equal(file,'V8 Forecast Verification.jsonc');
+      const wf=JSON.parse(text),task=Object.values(wf.definition.do[0])[0];
+      assert.equal(wf.definition.do.length,1);
+      assert.equal(task.with.function_name,'v8VerifyResearch');
+      assert.equal(task.with.args.mode,'execute');
+      assert.equal(wf.trigger.config.cron_expression,'1,11,21,31,41,51 * * * *');
+    }
   }
 });
