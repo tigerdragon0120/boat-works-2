@@ -74,7 +74,8 @@ test('C: verification keeps the 3-day default and research keeps today',async()=
   assert.ok(verification.includes('[today,jstDate(-1),jstDate(-2)]'));
   const research=await read('base44/shared/v8CompleteRaceResearch.js');
   assert.ok(research.includes('researchBootstrapDates(recentRaces,queue,today,requested)'));
-  assert.ok(research.includes('selectResearchDay(queue,today,requested)'));
+  assert.ok(research.includes('resolveResearchQueue(queue)'));
+  assert.ok(research.includes('selectResearchDay(resolved.rows,today,requested)'));
 });
 
 test('C: both services respect the passed absolute deadline',async()=>{

@@ -180,7 +180,8 @@ test('the consolidated scheduler reuses the existing services and keeps their de
   const research=await readFile('base44/shared/v8CompleteRaceResearch.js','utf8');
   assert.ok(research.includes('options.deadline_ms'));
   assert.ok(research.includes('researchBootstrapDates(recentRaces,queue,today,requested)'));
-  assert.ok(research.includes('selectResearchDay(queue,today,requested)'));
+  assert.ok(research.includes('resolveResearchQueue(queue)'));
+  assert.ok(research.includes('selectResearchDay(resolved.rows,today,requested)'));
   // 研究本体は共有モジュールにあり、既存関数も同じものを使う(二重保守なし)。
   assert.ok(research.includes('export async function runV8CompleteRaceResearch'));
   const legacy=await readFile('base44/functions/v8CompleteRaceResearch/entry.ts','utf8');
