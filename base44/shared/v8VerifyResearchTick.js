@@ -48,7 +48,7 @@ export function verifyResearchSummary(out = {}) {
   const research = out?.research || null;
   const dates = Array.isArray(out?.verification?.dates) ? out.verification.dates.slice(0, 3) : null;
   const pending = Array.isArray(research?.pending) ? research.pending.length : null;
-  const reason = String(research?.error || research?.skipped || out?.verification?.error || '').slice(0, 120);
+  const reason = String(research?.error || research?.skipped || out?.verification?.error || '').replace(/Bearer\s+\S+/gi,'Bearer [redacted]').replace(/([?&][^=\s]+)=([^&\s)]+)/g,'$1=[redacted]').replace(/[a-f0-9]{64,}/gi,'[redacted]').slice(0, 120);
   return {
     tick: 'verify_research',
     dates,
@@ -62,6 +62,33 @@ export function verifyResearchSummary(out = {}) {
     verification_rate_limited: out?.verification_rate_limited === true,
     duration_ms: Number(out?.duration_ms || 0),
   };
+}
+
+// One independent administrative status row, never an append-only run log.
+export const VERIFY_RESEARCH_STATUS_NAME = 'v8_verify_research';
+export async function persistVerifyResearchStatus(entity, out, {startedAt, completedAt = new Date().toISOString()} = {}) {
+  if (out?.mode !== 'execute') return {status_persisted:false, reason:'NOT_EXECUTED'};
+  if (out?.verification_rate_limited) return {status_persisted:false, reason:'RATE_LIMITED'};
+  try {
+    const rows = await entity.filter({name:VERIFY_RESEARCH_STATUS_NAME}, '-last_updated', 2);
+    if (!Array.isArray(rows) || rows.length > 1 || rows.some(row=>row.name!==VERIFY_RESEARCH_STATUS_NAME || !row.id))
+      return {status_persisted:false, reason:'STATUS_READ_UNCONFIRMED'};
+    const prior = rows[0];
+    if (prior?.job_summary?.started_at && prior.job_summary.started_at > startedAt)
+      return {status_persisted:false, reason:'NEWER_STATUS_EXISTS'};
+    const summary = verifyResearchSummary(out);
+    const lanes=(out.executed || []).map(row=>({lane:row.lane,ok:row.ok===true,skipped:row.skipped || null,elapsed_ms:row.elapsed_ms || null}));
+    const doc={name:VERIFY_RESEARCH_STATUS_NAME,status:summary.verification_ok&&summary.research_ok===true?'success':'partial',
+      last_updated:completedAt,current_step:'結果検証・全レース研究（統合）',
+      error_count:Number(!summary.verification_ok)+Number(summary.research_ok===false),
+      job_summary:{...summary,started_at:startedAt,completed_at:completedAt,lanes,
+        verification_created:Number(out.remaining?.verification_created || 0),
+        verification_remaining:Number.isFinite(out.verification?.remaining_sources)?out.verification.remaining_sources:null,
+        verification_dates_skipped:(out.verification?.dates_skipped || []).slice(0,3),
+        research_status:out.research?.status || null, research_skipped:out.research?.skipped || null}};
+    const saved=prior?await entity.update(prior.id,doc):await entity.create(doc);
+    return {status_persisted:!!saved?.id,reason:saved?.id?null:'STATUS_WRITE_UNCONFIRMED'};
+  } catch { return {status_persisted:false,reason:'STATUS_UNAVAILABLE'}; }
 }
 
 export async function runVerifyResearchTick({

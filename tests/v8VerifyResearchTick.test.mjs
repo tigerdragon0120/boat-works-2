@@ -4,7 +4,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFile,readdir} from 'node:fs/promises';
-import {runVerifyResearchTick,verifyResearchSummary,VERIFY_RESEARCH_BUDGET} from '../base44/shared/v8VerifyResearchTick.js';
+import {runVerifyResearchTick,verifyResearchSummary,persistVerifyResearchStatus,VERIFY_RESEARCH_STATUS_NAME,VERIFY_RESEARCH_BUDGET} from '../base44/shared/v8VerifyResearchTick.js';
 
 const fakeClock=(start=1_000_000)=>{let t=start;return {now:()=>t,advance:(ms)=>{t+=ms;}};};
 
@@ -218,4 +218,21 @@ test('実行サマリは日付・真偽・件数・理由・所要時間だけ�
   const entry=await readFile('base44/functions/v8VerifyResearch/entry.ts','utf8');
   assert.ok(entry.includes("console.info('[VERIFY_RESEARCH_TICK]',JSON.stringify(verifyResearchSummary(out)))"));
   assert.ok(entry.includes("if(mode==='execute')"));
+});
+
+test('integrated execution maintains only one named admin receipt, never rewrites other job statuses',async()=>{
+  const rows=[], captured=[];
+  const entity={filter:async(query,sort,limit)=>{assert.deepEqual(query,{name:VERIFY_RESEARCH_STATUS_NAME});assert.equal(limit,2);return rows.slice();},
+    create:async doc=>{captured.push(doc);rows.push({...doc,id:'receipt'});return rows[0];},
+    update:async(id,doc)=>{assert.equal(id,'receipt');captured.push(doc);rows[0]={...doc,id};return rows[0];}};
+  const out=await runVerifyResearchTick({mode:'execute',verify:async()=>({ok:true,created:3,dates:['2026-12-20'],remaining_sources:0}),research:async()=>({ok:true,date:'2026-12-20',status:'PARTIAL',pending:[{}]})});
+  const first=await persistVerifyResearchStatus(entity,out,{startedAt:'2026-12-20T01:00:00Z'});
+  const second=await persistVerifyResearchStatus(entity,out,{startedAt:'2026-12-20T01:10:00Z'});
+  assert.equal(first.status_persisted,true);assert.equal(second.status_persisted,true);assert.equal(rows.length,1);
+  assert.deepEqual(captured[1].job_summary.lanes.map(x=>x.lane),['verify','research']);
+  assert.equal(captured[1].job_summary.verification_created,3);assert.equal(captured[1].job_summary.pending,1);
+  const blocked=await persistVerifyResearchStatus(entity,{...out,verification_rate_limited:true},{startedAt:'2026-12-20T01:20:00Z'});
+  assert.equal(blocked.reason,'RATE_LIMITED');assert.equal(captured.length,2);
+  const bad=await persistVerifyResearchStatus({...entity,filter:async()=>{throw Error('read failed');}},out,{startedAt:'2026-12-20T01:20:00Z'});
+  assert.equal(bad.status_persisted,false);assert.equal(captured.length,2);
 });

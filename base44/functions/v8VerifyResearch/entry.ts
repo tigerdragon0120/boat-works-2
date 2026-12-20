@@ -16,7 +16,7 @@
 import {createClientFromRequest} from 'npm:@base44/sdk@0.8.60';
 import {runV8VerificationService} from '../../shared/v8VerificationService.js';
 import {runV8CompleteRaceResearch} from '../../shared/v8CompleteRaceResearch.js';
-import {runVerifyResearchTick,verifyResearchSummary} from '../../shared/v8VerifyResearchTick.js';
+import {runVerifyResearchTick,verifyResearchSummary,persistVerifyResearchStatus} from '../../shared/v8VerifyResearchTick.js';
 
 const MODES=['plan_only','dry_run','execute'];
 
@@ -28,6 +28,7 @@ export default async function(req:Request):Promise<Response>{
   const mode=String(body?.mode||'plan_only');
   if(!MODES.includes(mode))return Response.json({ok:false,error:'INVALID_MODE',modes:MODES},{status:400});
 
+  const startedAt=new Date().toISOString();
   const out=await runVerifyResearchTick({
     mode,
     // 当日・前日・前々日は既存サービスの既定。ここで race_date を固定しない。
@@ -38,5 +39,9 @@ export default async function(req:Request):Promise<Response>{
   // 実行1回のサマリを1行で残す(日付・真偽・件数・理由・所要時間のみ。
   // 個人情報・認証情報・巨大データは含めない)。失敗時の原因追跡に使う。
   if(mode==='execute')console.info('[VERIFY_RESEARCH_TICK]',JSON.stringify(verifyResearchSummary(out)));
+  if(mode==='execute'){
+    const status=await persistVerifyResearchStatus(client.asServiceRole.entities.AutoUpdateStatus,out,{startedAt});
+    return Response.json({...out,...status});
+  }
   return Response.json(out);
 }
