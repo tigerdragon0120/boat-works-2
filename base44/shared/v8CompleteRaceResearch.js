@@ -3,7 +3,7 @@
 // 本体はここに置き、v8CompleteRaceResearch(関数) と統合候補(v8VerifyResearch) が共有する。
 import {acquireLock,releaseLock} from './concurrencyLock.js';
 import {jstDate,dateValid,readV8Rows,buildRaceProgress} from './v8Repository.js';
-import {selectResearchDay,researchDayComplete,researchWindowDates,researchBootstrapDates} from './v8ResearchQueue.js';
+import {selectResearchDay,researchDayComplete,researchWindowDates,researchBootstrapDates,resolveResearchQueue} from './v8ResearchQueue.js';
 import {recoverRaceResearchInputs} from './v8ResearchRecovery.js';
 import {runV8ReplayForecasts,readResearchForecastIndex} from './v8ReplayCapture.js';
 import {runV8VerifyForecasts} from './v8VerificationRunner.js';
@@ -37,8 +37,14 @@ export async function runV8CompleteRaceResearch(client,options={}){
       if(!created?.id)throw new Error('RESEARCH_DAY_SAVE_NOT_CONFIRMED');
       queue.push(created);summary.registered_dates.push(date);
     }
-    day=selectResearchDay(queue,today,requested);
-    if(!day)return {...summary,skipped:'no_pending_dates'};
+    const resolved=resolveResearchQueue(queue);
+    summary.retained_auxiliary_days=resolved.auxiliary;
+    summary.blocked_days=resolved.blocked;
+    // Ambiguity in one date must not prevent processing a different date.
+    if(requested&&resolved.blocked.some(row=>row.race_date===requested))
+      return {...summary,ok:false,error:'AMBIGUOUS_RESEARCH_DAY'};
+    day=selectResearchDay(resolved.rows,today,requested);
+    if(!day)return resolved.blocked.length?{...summary,ok:false,error:'AMBIGUOUS_RESEARCH_DAY'}:{...summary,skipped:'no_pending_dates'};
     summary.date=day.race_date;
     await sr.V8ResearchDay.update(day.id,{status:'RUNNING',last_attempt_at:new Date().toISOString(),attempt_count:Number(day.attempt_count||0)+1,last_error:''});
     // Live capture keeps its own priority workflow. Recovery never waits for an open browser.

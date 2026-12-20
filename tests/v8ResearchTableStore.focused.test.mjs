@@ -19,6 +19,7 @@ const table=uri(
 );
 let source=await readFile(new URL('../base44/shared/v8ResearchTableStore.js',import.meta.url),'utf8');
 source=source.replace("from './v8Repository.js'","from '"+repository+"'");
+source=source.replace("from './v8ResearchQueue.js'","from '"+new URL('../base44/shared/v8ResearchQueue.js',import.meta.url).href+"'");
 source=source.replace("from './v8ResearchTable.js'","from '"+table+"'");
 const lockModule=uri(await readFile(new URL('../base44/shared/concurrencyLock.js',import.meta.url),'utf8'));
 source=source.replace("from './concurrencyLock.js'","from '"+lockModule+"'");

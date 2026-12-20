@@ -5,6 +5,7 @@
 import {readV8Rows,groupBy} from './v8Repository.js';
 import {selectResearchForecast,buildResearchRow,researchCoverage,researchVersionKey,RESEARCH_TABLE_REVISION} from './v8ResearchTable.js';
 import {releaseLock} from './concurrencyLock.js';
+import {resolveResearchQueue,RESEARCH_DAY_OWNER_FIELDS} from './v8ResearchQueue.js';
 
 const activeResearchRuns=new Set();
 const LEASE_TTL_MS=120000;
@@ -202,8 +203,10 @@ function latestByResearchKey(rows){
 }
 async function readDayState(sr,date,budget){
   const rows=await readV8Rows(sr.V8ResearchDay,{race_date:date},{budget,maxPages:3,sort:'created_date',
-    fields:['id','race_date','research_table_cursor','created_date','completed_at']});
-  return [...rows].sort((a,b)=>clock(a,['created_date'])-clock(b,['created_date'])||String(a.id).localeCompare(String(b.id)))[0]||null;
+    fields:[...RESEARCH_DAY_OWNER_FIELDS,'created_date']});
+  const resolved=resolveResearchQueue(rows);
+  if(resolved.blocked.length)throw Error('AMBIGUOUS_RESEARCH_DAY');
+  return resolved.rows[0]||null;
 }
 
 /** max_rows bounds new versions; only research_table_cursor is updated in day state. */

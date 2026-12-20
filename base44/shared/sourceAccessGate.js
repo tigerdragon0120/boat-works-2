@@ -67,9 +67,9 @@ export function noteProviderResult(map, provider, { http_status = null, outcome 
 /** Read the day's access map. A failed read returns an empty map (never blocks). */
 export async function readSourceAccess(sr, raceDate) {
   try {
-    const page = await sr.V8ResearchDay.filter({ race_date: raceDate }, '-created_date', 3);
+    const page = await sr.V8ResearchDay.filter({ race_date: raceDate }, {sort:'-created_date',limit:1,fields:['id','race_date','source_access']});
     const rows = Array.isArray(page) ? page : page?.items;
-    const day = Array.isArray(rows) ? rows[0] : null;
+    const day = Array.isArray(rows) && rows[0]?.race_date===raceDate && rows[0]?.id ? rows[0] : null;
     const saved = day?.source_access;
     return {
       day: day || null,
@@ -90,9 +90,9 @@ export async function saveSourceAccess(sr, day, map, raceDate) {
       const saved = await sr.V8ResearchDay.update(day.id, { source_access: map });
       return !!saved?.id;
     }
-    if (typeof raceDate !== 'string' || !raceDate) return false;
-    const created = await sr.V8ResearchDay.create({ race_date: raceDate, status: 'PENDING', source_access: map });
-    return !!created?.id;
+    // Missing access state is not proof that the day is absent. Odds/research
+    // own day registration; never create a collection-only duplicate here.
+    return false;
   } catch {
     return false;
   }

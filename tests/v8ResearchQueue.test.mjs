@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
-import {researchWindowDates,researchBootstrapDates,selectResearchDay,researchDayComplete} from '../base44/shared/v8ResearchQueue.js';
+import {researchWindowDates,researchBootstrapDates,selectResearchDay,researchDayComplete,resolveResearchQueue} from '../base44/shared/v8ResearchQueue.js';
 import {dateValid,buildRaceProgress} from '../base44/shared/v8Repository.js';
 import {SETTLEMENT_REVISION} from '../base44/shared/v8Settlement.js';
 const TODAY='2026-11-22',NOW=Date.parse('2026-11-22T11:30:00Z');
@@ -43,7 +43,7 @@ function environment(t,{races,queue=[]}){
   update:async(id,value)=>{const row=rows.find(item=>item.id===id);Object.assign(row,structuredClone(value));return structuredClone(row);}
  }]));
  const matches=(row,query)=>Object.entries(query).every(([key,value])=>value&&typeof value==='object'&&'$in'in value?value.$in.includes(row[key]):row[key]===value);
- const deps={acquireLock:async()=> 'lock',releaseLock:async()=>{},jstDate:()=>TODAY,dateValid,readV8Rows:async(entity,query)=>{calls.push({name:entity.name,query});return structuredClone(data[entity.name].filter(row=>matches(row,query)));},buildRaceProgress,selectResearchDay,researchDayComplete,researchWindowDates,researchBootstrapDates,recoverRaceResearchInputs:async()=>({next_cursor:0,failures:[]}),runV8ReplayForecasts:async()=>({created:0,errors:0,next_cursor:0}),runV8VerifyForecasts:async()=>({created:0,errors:0}),readResearchForecastIndex:async(entity,query)=>structuredClone(data[entity.name].filter(row=>matches(row,query))),buildResearchRows:async()=>({ok:true}),SETTLEMENT_REVISION};
+ const deps={acquireLock:async()=> 'lock',releaseLock:async()=>{},jstDate:()=>TODAY,dateValid,readV8Rows:async(entity,query)=>{calls.push({name:entity.name,query});return structuredClone(data[entity.name].filter(row=>matches(row,query)));},buildRaceProgress,selectResearchDay,researchDayComplete,researchWindowDates,researchBootstrapDates,resolveResearchQueue,recoverRaceResearchInputs:async()=>({next_cursor:0,failures:[]}),runV8ReplayForecasts:async()=>({created:0,errors:0,next_cursor:0}),runV8VerifyForecasts:async()=>({created:0,errors:0}),readResearchForecastIndex:async(entity,query)=>structuredClone(data[entity.name].filter(row=>matches(row,query))),buildResearchRows:async()=>({ok:true}),SETTLEMENT_REVISION};
  const run=new Function(...Object.keys(deps),runner+'\nreturn runV8CompleteRaceResearch;')(...Object.values(deps));
  return {data,calls,run:options=>run({asServiceRole:{entities}},options||{})};
 }
@@ -71,4 +71,26 @@ test('a physically completed day stays in the queue until its final research swe
  assert.equal(selectResearchDay([day],TODAY),null);
  day.research_table_cursor.failed_units=[{key:'missing'}];
  assert.equal(selectResearchDay([day],TODAY)?.race_date,day.race_date);
+});
+
+
+test('a unique research owner is preserved alongside collection-only duplicate rows',()=>{
+ const owner=item('2026-11-21',{id:'owner',status:'PARTIAL',attempt_count:2,research_table_cursor:{cycles:2}});
+ const auxiliary={id:'aux',race_date:'2026-11-21',status:'PENDING',odds_collection:{races:{x:{}}}};
+ const resolved=resolveResearchQueue([auxiliary,owner,item(TODAY)]);
+ assert.equal(resolved.rows.find(row=>row.race_date===owner.race_date).id,'owner');
+ assert.deepEqual(resolved.auxiliary,[{race_date:owner.race_date,owner_id:'owner',retained:1}]);
+ assert.equal(resolved.blocked.length,0);
+ assert.ok(auxiliary.odds_collection.races.x);
+});
+
+test('two actual research owners block only their date; other dates still run',async t=>{
+ const date='2026-11-21',a=item(date,{id:'a',attempt_count:1}),b=item(date,{id:'b',attempt_count:2});
+ const env=environment(t,{races:[raceFor(TODAY,'today'),raceFor(date,'old')],queue:[a,b]});
+ const result=await env.run();
+ assert.equal(result.date,TODAY);
+ assert.equal(result.blocked_days[0].race_date,date);
+ assert.equal(env.data.V8ResearchDay.find(row=>row.id==='a').attempt_count,1);
+ const targeted=await env.run({race_date:date});
+ assert.equal(targeted.error,'AMBIGUOUS_RESEARCH_DAY');
 });

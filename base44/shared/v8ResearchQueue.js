@@ -24,6 +24,24 @@ export function researchSweepPending(row){
   return cursor?.finalized_for!==row.completed_at||!Array.isArray(cursor?.failed_units)||cursor.failed_units.length>0;
 }
 
+// A collection-only day may carry odds and source access state. Distinguish it
+// from a durable research owner without deleting or merging either record.
+export const RESEARCH_DAY_OWNER_FIELDS=['id','race_date','status','last_attempt_at','attempt_count','recovery_cursor','replay_cursor','completed_at','research_table_cursor'];
+const ownsResearch=row=>row?.status!=='PENDING'||row.last_attempt_at!=null||row.attempt_count!=null||
+  row.recovery_cursor!=null||row.replay_cursor!=null||row.completed_at!=null||row.research_table_cursor!=null;
+export function resolveResearchQueue(rows){
+  const resolved=[],auxiliary=[],blocked=[];
+  for(const [date,group] of groupBy(rows,'race_date')){
+    if(group.length===1){resolved.push(group[0]);continue;}
+    const primary=group.filter(ownsResearch);
+    if(primary.length===1&&primary[0].id&&group.every(row=>row.id)){
+      resolved.push(primary[0]);
+      auxiliary.push({race_date:date,owner_id:primary[0].id,retained:group.length-1});
+    } else blocked.push({race_date:date,rows:group.length,research_owners:primary.length,reason:'AMBIGUOUS_RESEARCH_DAY'});
+  }
+  return {rows:resolved,auxiliary,blocked};
+}
+
 export function selectResearchDay(rows,today,requestedDate=null){
   if(!dateValid(today)||requestedDate&&!dateValid(requestedDate))throw new Error('INVALID_RESEARCH_DATE');
   const groups=groupBy(rows,'race_date');
