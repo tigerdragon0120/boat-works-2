@@ -238,7 +238,7 @@ test('actual theory runner recovers a transient 429 without changing or duplicat
   const entity=client.asServiceRole.entities.V8TheoryTrial,original=entity.filter;
   let attempts=0;
   entity.filter=async(...args)=>{
-    if(++attempts===1)throw Object.assign(new Error('temporary upstream rejection'),{response:{status:429}});
+    if(++attempts===1)throw Object.assign(new Error('temporary upstream rejection'),{response:{status:429,headers:{'retry-after':'0'}}});
     return original(...args);
   };
   const response=await runV8TheoryTrials(client,{deadlineMs:NOW+5000});
@@ -326,4 +326,24 @@ test('an untrusted optional SUM source cannot freeze the key needed by a later v
   await runV8ResearchObservations(client);
   assert.equal(rows.V7FeatureSnapshot.length,4);assert.equal(rows.V8TheoryTrial.length,4);
   assert.ok(rows.V8TheoryTrial.slice(2).every(row=>row.models.find(model=>model.key==='SUM_BASIC').status==='READY'));
+});
+
+
+test('a 429 without Retry-After is deferred to the next scheduled observation without extra requests',async t=>{
+  t.mock.timers.enable({apis:['Date'],now:NOW});
+  const {client,rows}=fixture();
+  await runV7CaptureFeatures(client,{sourceMode:'V8_INPUT_ONLY'});
+  const entity=client.asServiceRole.entities.V8TheoryTrial,original=entity.filter;
+  let attempts=0;
+  entity.filter=async(...args)=>{
+    if(++attempts===1)throw Object.assign(Error('quota held'),{response:{status:429}});
+    return original(...args);
+  };
+  const first=await runV8TheoryTrials(client,{deadlineMs:NOW+5000});
+  const held=await first.json();
+  assert.equal(first.status,503);assert.equal(attempts,1);
+  assert.equal(held.diagnostic.existing.error,'retry_budget_exhausted');
+  assert.equal(rows.V8TheoryTrial.length,0);
+  const next=await runV8TheoryTrials(client,{deadlineMs:NOW+5000});
+  assert.equal(next.status,200);assert.equal(attempts,2);assert.equal(rows.V8TheoryTrial.length,2);
 });

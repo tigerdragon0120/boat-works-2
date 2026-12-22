@@ -6,6 +6,7 @@ import { stripTypeScriptTypes } from 'node:module';
 import { selectLiveInputRaces, isSavedExhibitionComplete } from '../base44/shared/liveInputPriority.js';
 import { fetchOriginalExhibition } from '../base44/shared/originalExhibition.js';
 import { readV8Rows } from '../base44/shared/v8Repository.js';
+import {createRunReadCache} from '../base44/shared/runReadCache.js';
 import {createExhibitionRosterReader} from '../base44/shared/exhibitionRosterReader.js';
 import {forecastCaptureOpen} from '../base44/shared/v8CaptureWindow.js';
 import {recordForecastMisses} from '../base44/shared/v8ForecastMiss.js';
@@ -48,6 +49,7 @@ function setupAuto(t, { spendBudgets = false } = {}) {
   };
   const legacy = () => { calls.push('legacy'); throw new Error('Legacy prediction must not run in AUTO'); };
   const run = bindFunction('autoUpdate', {
+    createRunReadCache,
     nowJSTTime: () => '19:20',
     refreshOfficialDeadlines: async (_client, { date, deadlineMs }) => {
       calls.push('deadlines'); assert.equal(date, TODAY); assert.equal(deadlineMs, Date.now() + 8000);
@@ -55,8 +57,9 @@ function setupAuto(t, { spendBudgets = false } = {}) {
       return { ok: true, updated: 1, deadline_updated: 1, disruption_updated: 0, checked: 2 };
     },
     fetchAndSaveExhibition: async (_client, date, budget, _logs, _errors, options) => {
-      calls.push('exhibition'); assert.equal(date, TODAY); assert.equal(budget, 30000);
-      assert.deepEqual(options, { liveOnly: true, deferForecasts: true });
+      calls.push('exhibition'); assert.equal(date, TODAY); assert.equal(budget, 45000);
+      assert.equal(options.liveOnly,true);assert.equal(options.deferForecasts,true);
+      assert.equal(options.horizonMinutes,20);assert.equal(typeof options.cache.once,'function');
       spend('exhibition', budget);
       return { fetched: 1, ready_keys: [row.race_key] };
     },
@@ -92,14 +95,14 @@ test('AUTO confirms deadlines and saves exhibition and prices before maintenance
   assert.ok(result.steps.includes('live_deadlines: 締切1R補正・中止/順延0R反映'));
   assert.ok(result.steps.includes('exhibition: 1R'));
   assert.ok(result.steps.includes('live_odds: 1R'));
-  assert.deepEqual(state.budgets, [['deadlines', 8000], ['exhibition', 30000], ['odds', 18000], ['results', 15000], ['cards:' + TODAY, 20000], ['cards:' + TOMORROW, 80000]]);
+  assert.deepEqual(state.budgets, [['deadlines', 8000], ['exhibition', 45000], ['odds', 18000], ['results', 15000], ['cards:' + TODAY, 20000], ['cards:' + TOMORROW, 80000]]);
 });
 
-test('AUTO preserves live-input budgets and uses only remaining time for cards before stopping', async t => {
+test('AUTO preserves live-input budgets and uses only remaining time for results before deferring cards', async t => {
   const state = setupAuto(t, { spendBudgets: true });
   const result = await state.run();
-  assert.deepEqual(state.calls, ['deadlines', 'exhibition', 'odds', 'results', 'cards:' + TODAY]);
-  assert.deepEqual(state.budgets, [['deadlines', 8000], ['exhibition', 30000], ['odds', 18000], ['results', 15000], ['cards:' + TODAY, 9000]]);
+  assert.deepEqual(state.calls, ['deadlines', 'exhibition', 'odds', 'results']);
+  assert.deepEqual(state.budgets, [['deadlines', 8000], ['exhibition', 45000], ['odds', 18000], ['results', 9000]]);
   assert.equal(Date.now() - NOW, 80000);
   assert.ok(result.steps.includes('forecast_inputs_ready: 1R'));
   assert.equal(result.steps.some(step => step.startsWith('tomorrow_card:')), false);
