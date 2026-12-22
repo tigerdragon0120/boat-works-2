@@ -25,6 +25,7 @@ import { isValidTrifecta } from '../../shared/resultEvidenceRules.js';
 import { acquireLock, releaseLock } from '../../shared/concurrencyLock.js';
 import { collectLiveOddsObservations } from '../../shared/v8OddsCollection.js';
 import { createRunReadCache } from '../../shared/runReadCache.js';
+import { createExhibitionRosterReader } from '../../shared/exhibitionRosterReader.js';
 import { parseOfficialMeetMetadata } from '../../shared/officialMeetMetadata.js';
 import { meetMetadataPatch } from '../../shared/meetMetadataPatch.js';
 import { runDailyAutoTick } from '../../shared/dailyAutoTick.js';
@@ -602,31 +603,18 @@ async function fetchAndSaveExhibition(base44: any, raceDate: string, timeBudgetM
       ...detail});
   };
 
-  // 出走表は対象レース分を1回だけまとめて読み、レースごとの再読取を廃止する。
-  // 台帳で確認できないレースだけ個別に読み直す(空を空と決めつけない)。
-  let entryIndex: Map<string, any[]> | null = null;
-  const readRaceEntries = async (raceKey: string): Promise<any[]> => {
-    if (entryIndex == null) {
-      const keys = [...new Set(races.map((race: any) => String(race.race_key || '')).filter(Boolean))];
-      const rows = keys.length
-        ? await readV8Rows(sr.RaceEntry, {race_key:{$in:keys}},
-            {budget:Math.min(startTime + timeBudgetMs, Date.now() + 12000), maxPages:12, sort:'boat_number'})
-        : [];
-      entryIndex = new Map();
-      for (const row of rows) {
-        const key = String(row.race_key || '');
-        if (!key) continue;
-        if (!entryIndex.has(key)) entryIndex.set(key, []);
-        entryIndex.get(key)!.push(row);
-      }
-    }
-    const hit = entryIndex.get(raceKey) || [];
-    if (hit.length) return hit;
-    const single = await readV8Rows(sr.RaceEntry, {race_key:raceKey},
-      {budget:Math.min(startTime + timeBudgetMs, Date.now() + 8000), maxPages:2, sort:'-updated_date'});
-    entryIndex.set(raceKey, single);
-    return single;
-  };
+  // 同じ一括読取が失敗しても、次のレースで同じ一括要求を繰り返さない。
+  // 429はこの実行の後続展示レーンでも保留。通常の読取失敗は個別照合で回復する。
+  const rosterReadState = cache
+    ? await cache.once('exhibition-roster-throttle|' + raceDate, () => ({}))
+    : {};
+  const readRaceEntries = createExhibitionRosterReader({
+    keys:races.map((race:any)=>race.race_key),
+    readRows:(query:any,options:any)=>readV8Rows(sr.RaceEntry,query,options),
+    deadlineMs:startTime+timeBudgetMs,
+    sharedState:rosterReadState,
+    onFailure:(detail:any)=>console.warn('[EXHIBITION_ROSTER_READ]',JSON.stringify({date:raceDate,...detail})),
+  });
   let fetched = 0;
   // 展示が揃ったレースは、この回の最後にV8のFINAL判定へ回す。
   // 締切15分以内に展示が揃ったレースは、次回を待たずこの場で生成する。
