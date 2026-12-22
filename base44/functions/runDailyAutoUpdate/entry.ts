@@ -28,6 +28,10 @@ import { createRunReadCache } from '../../shared/runReadCache.js';
 import { parseOfficialMeetMetadata } from '../../shared/officialMeetMetadata.js';
 import { meetMetadataPatch } from '../../shared/meetMetadataPatch.js';
 import { runDailyAutoTick } from '../../shared/dailyAutoTick.js';
+import { runCombinedLiveTick } from '../../shared/v8CombinedLiveTick.js';
+import { runTwoStageTick } from '../../shared/v8TwoStageTick.js';
+import { prepareForecastReferences } from '../../shared/v8ForecastOperations.js';
+import { liveResponseStatus } from '../../shared/v8LiveStatus.js';
 import { confirmFinalSaves } from '../../shared/finalRetryEvidence.js';
 import { confirmedFetchKey, refetchDecision } from '../../shared/exhibitionRefetchGate.js';
 import { V9_FORECAST_REVISION } from '../../shared/v9LiveForecast.js';
@@ -987,7 +991,7 @@ async function checkCompleteness(base44: any, raceDate: string, logs: string[]) 
 // =====================================================
 // AutoUpdateStatus更新
 // =====================================================
-async function updateAutoUpdateStatus(base44: any, today: string, tomorrow: string, step: string, result: any) {
+async function updateAutoUpdateStatus(base44: any, today: string, tomorrow: string, step: string, result: any, deadlineMs = Infinity) {
   const sr = base44.asServiceRole.entities;
   try {
     // Persist the worker outcome directly. Counting full ledgers after an
@@ -1037,10 +1041,11 @@ async function updateAutoUpdateStatus(base44: any, today: string, tomorrow: stri
     const retryRateLimit = async (fn: () => Promise<any>) => {
       const delays = [3000, 8000, 15000];
       for (let attempt = 0; ; attempt++) {
+        if (Date.now() >= deadlineMs) throw new Error('STATUS_BUDGET_EXHAUSTED');
         try { return await fn(); } catch (e: any) {
           const status = Number(e?.http_status ?? e?.response?.status ?? e?.status);
           const rateLimited = status === 429 || /rate\s*limit|too many requests|429/i.test(String(e?.message || ''));
-          if (!rateLimited || attempt >= delays.length) throw e;
+          if (!rateLimited || attempt >= delays.length || Date.now() + delays[attempt] + 2000 >= deadlineMs) throw e;
           await sleep(delays[attempt]);
         }
       }
@@ -1254,6 +1259,7 @@ async function autoUpdate(base44: any, today: string, tomorrow: string, timeBudg
 // エントリポイント
 // =====================================================
 export default async function(req: Request) {
+  const requestStarted = Date.now();
   // 失敗時にも「どこまで進んだか」を返せるよう、ログはハンドラの外側で保持する。
   const logs: string[] = [];
   // errors=重大な障害(読取・保存の失敗など) / warnings=未公開・アクセス拒否・保留などの
@@ -1279,9 +1285,60 @@ export default async function(req: Request) {
     const today = getTodayJST();
     const tomorrow = getTomorrowJST();
     const TIME_BUDGET = 80000;
-    statusContext = {base44,today,tomorrow,step};
+    // The new mode is opt-in. The default is a pure plan after the existing admin guard.
+    if (step === 'combined_tick' && (body?.execute !== true || body?.plan_only === true)) {
+      const out = await runCombinedLiveTick();
+      return Response.json(out.body, {status:out.http_status});
+    }
+    statusContext = {base44,today,tomorrow,step:step === 'combined_tick' ? 'auto_tick' : step};
 
     let result;
+    const finishCollection = async (step: string, result: any, statusDeadline = Infinity) => {
+    // Carry phase failures into the admin status instead of reporting a partial run as success.
+    const phaseErrors = result?.errors || result?.forecasts?.errors || [];
+    if (Array.isArray(phaseErrors)) for (const item of phaseErrors) {
+      const message = typeof item === 'string' ? item : `${item?.phase || 'V8'}: ${item?.reason || item?.error || '処理未完了'}`;
+      if (!errors.includes(message)) errors.push(message);
+    }
+    if (result?.ok === false && errors.length === 0 && warnings.length === 0) {
+      errors.push(result.error || 'V8予想の一部が未完了です。');
+    }
+
+    // 未公開・アクセス拒否・保留などの取得ギャップは実行の失敗ではない。
+    // 重大な障害(読取・保存の失敗、実行状況の保存失敗、全フェーズ失敗)だけを
+    // 失敗として記録・通知し、取得ギャップでは収集を止めない。
+    // 統合tick(step=auto_tick)はレーン自体が失敗・保留・未解決を返すため、
+    // errors/warningsが空でも成功として記録しない(既存のauto/exhibition_watchは変えない)。
+    const tickFailed = step === 'auto_tick' && result?.ok === false;
+    const severity = errors.length ? 'CRITICAL' : warnings.length || tickFailed ? 'PARTIAL' : 'OK';
+    const statusDoc = {...result, errors, warnings, severity, logs};
+    const statusSave = Number.isFinite(statusDeadline)
+      ? await updateAutoUpdateStatus(base44, today, tomorrow, step, statusDoc, statusDeadline)
+      : await updateAutoUpdateStatus(base44, today, tomorrow, step, statusDoc);
+    if (!statusSave.saved) {
+      errors.push('実行状況を保存できませんでした（保存済みの取得データは保持）');
+      console.error('[AUTO_UPDATE_CRITICAL]', JSON.stringify({step,reason:'STATUS_SAVE_FAILED'}));
+    } else if (errors.length) {
+      console.error('[AUTO_UPDATE_CRITICAL]', JSON.stringify({step,errors:errors.slice(0,5)}));
+    }
+    const fatal = !statusSave.saved || result?.failed === true;
+
+    return { body: {
+      ...result,
+      ok: !fatal && !tickFailed && errors.length === 0 && warnings.length === 0,
+      partial: result?.partial === true || tickFailed || errors.length > 0 || warnings.length > 0,
+      severity: fatal ? 'CRITICAL' : severity,
+      critical: fatal || errors.length > 0,
+      status_saved: statusSave.saved,
+      step,
+      today,
+      tomorrow,
+      jst_time: nowJSTTime(),
+      logs,
+      errors,
+      warnings,
+    }, http_status: fatal ? 503 : 200 };
+    };
     switch (step) {
       case 'today_card':
         result = await fetchAndSaveRaceCards(base44, today, TIME_BUDGET, logs, errors, warnings);
@@ -1318,12 +1375,13 @@ export default async function(req: Request) {
             ready_keys: row.ready_keys?.length || 0, misses: row.misses?.length || 0}))};
         break;
       }
+      case 'combined_tick':
       case 'auto_tick': {
         // 統合候補(明示モード)。既定の 'auto' / 'exhibition_watch' はこの分岐を通らない。
         // 締切確認 → 展示(即時FINAL) → 締切前オッズ → 20秒後の未取得再試行 → 未保存FINALの再試行 → 通常収集 を
         // 1回の関数呼出で、既存実装をそのまま呼んで実行する。
         const sr = base44.asServiceRole.entities;
-        const tick = await runDailyAutoTick({
+        const runCollector = () => runDailyAutoTick({
           planOnly: body?.plan_only === true,
           jstHour: parseInt(nowJSTTime().split(':')[0], 10),
           exhibition: ({budgetMs, options}: any) => fetchAndSaveExhibition(base44, today, budgetMs, logs, errors, options, warnings),
@@ -1370,6 +1428,37 @@ export default async function(req: Request) {
           sleep,
           createCache: createRunReadCache,
         });
+        if (step === 'combined_tick') {
+          const out = await runCombinedLiveTick({
+            execute:true,
+            started:requestStarted,
+            collect:async ({statusBudgetMs,deadlineMs}:any)=>{
+              let collected;
+              try {
+                const tick = await runCollector();
+                collected = {...tick.result,budget:tick.budget};
+              } catch {
+                errors.push('自動取得の実行エラー（保存済みデータを保持）');
+                collected = {ok:false,failed:true,error:'COLLECTION_THREW'};
+              }
+              // Preserve the default collector status before the forecast starts.
+              // Combined-only status retries are bounded; legacy status behavior is unchanged.
+              return finishCollection('auto_tick',collected,Math.min(deadlineMs,Date.now()+statusBudgetMs));
+            },
+            forecast:({budget}:any)=>runTwoStageTick({
+              budget,
+              prepare:(b:any)=>prepareForecastReferences(base44,{budgetMs:b?.budgetMs,deadlineMs:b?.deadlineMs}),
+              capture:async(b:any)=>{
+                const summary:any=await runV8LiveGeneration(base44,{
+                  generation_origin:'SCHEDULED_HTTP',timeBudgetMs:b?.timeBudgetMs,deadlineMs:b?.deadlineMs,
+                });
+                return {summary,status:liveResponseStatus(summary)};
+              },
+            }),
+          });
+          return Response.json(out.body,{status:out.http_status});
+        }
+        const tick = await runCollector();
         // plan_only は既存サービスも実行状況も書かない(読取・書込なしで計画だけ返す)。
         if (body?.plan_only === true) return Response.json({ok:true, step:'auto_tick', plan_only:true, plan:tick.plan});
         result = {...tick.result, budget: tick.budget};
@@ -1405,47 +1494,8 @@ export default async function(req: Request) {
         break;
     }
 
-    // Carry phase failures into the admin status instead of reporting a partial run as success.
-    const phaseErrors = result?.errors || result?.forecasts?.errors || [];
-    if (Array.isArray(phaseErrors)) for (const item of phaseErrors) {
-      const message = typeof item === 'string' ? item : `${item?.phase || 'V8'}: ${item?.reason || item?.error || '処理未完了'}`;
-      if (!errors.includes(message)) errors.push(message);
-    }
-    if (result?.ok === false && errors.length === 0 && warnings.length === 0) {
-      errors.push(result.error || 'V8予想の一部が未完了です。');
-    }
-
-    // 未公開・アクセス拒否・保留などの取得ギャップは実行の失敗ではない。
-    // 重大な障害(読取・保存の失敗、実行状況の保存失敗、全フェーズ失敗)だけを
-    // 失敗として記録・通知し、取得ギャップでは収集を止めない。
-    // 統合tick(step=auto_tick)はレーン自体が失敗・保留・未解決を返すため、
-    // errors/warningsが空でも成功として記録しない(既存のauto/exhibition_watchは変えない)。
-    const tickFailed = step === 'auto_tick' && result?.ok === false;
-    const severity = errors.length ? 'CRITICAL' : warnings.length || tickFailed ? 'PARTIAL' : 'OK';
-    const statusSave = await updateAutoUpdateStatus(base44, today, tomorrow, step, {...result, errors, warnings, severity, logs});
-    if (!statusSave.saved) {
-      errors.push('実行状況を保存できませんでした（保存済みの取得データは保持）');
-      console.error('[AUTO_UPDATE_CRITICAL]', JSON.stringify({step,reason:'STATUS_SAVE_FAILED'}));
-    } else if (errors.length) {
-      console.error('[AUTO_UPDATE_CRITICAL]', JSON.stringify({step,errors:errors.slice(0,5)}));
-    }
-    const fatal = !statusSave.saved || result?.failed === true;
-
-    return Response.json({
-      ...result,
-      ok: !fatal && !tickFailed && errors.length === 0 && warnings.length === 0,
-      partial: result?.partial === true || tickFailed || errors.length > 0 || warnings.length > 0,
-      severity: fatal ? 'CRITICAL' : severity,
-      critical: fatal || errors.length > 0,
-      status_saved: statusSave.saved,
-      step,
-      today,
-      tomorrow,
-      jst_time: nowJSTTime(),
-      logs,
-      errors,
-      warnings,
-    }, {status: fatal ? 503 : 200});
+    const finished = await finishCollection(step, result);
+    return Response.json(finished.body, {status:finished.http_status});
   } catch (error: any) {
     // 失敗時もログを返し、どのステップで止まったかを追えるようにする。
     const status = Number(error?.http_status ?? error?.response?.status ?? error?.status);
