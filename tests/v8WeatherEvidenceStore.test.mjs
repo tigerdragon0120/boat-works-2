@@ -155,3 +155,95 @@ test('durable race-key continuation moves past permanently missing first batch',
  const third=await captureV8PatternEvidenceBatch(f.client,{date:race.race_date,fetchMissing:false,maxRaces:2});
  assert.equal(third.skipped,2);assert.equal(f.rows.AutoUpdateStatus[0].job_summary.last_race_key,races[1].race_key);
 });
+
+const refundOptions={days:2,deferConfirmedExclusions:true,fetchMissing:false};
+function refundFixture({withWeather=true,source='BOATCAST',raceUpdated=true}={}){
+  const r={...race,...(raceUpdated?{updated_date:'2026-11-29T08:20:00Z'}:{})};
+  const refund={...result,source,refund_boats:[6],boats:result.boats.map(b=>({...b,course:null}))};
+  return fixture({Race:[r],RaceResult:[refund],V7WeatherObservation:withWeather?[weather()]:[]});
+}
+test('scheduled confirmed refund with complete weather exits the pending queue, no repeated result/entry read or HTTP',async t=>{
+  t.mock.timers.enable({apis:['Date'],now:Date.parse(now)});
+  const f=refundFixture();
+  t.mock.method(globalThis,'fetch',async()=>assert.fail('confirmed excluded race must not fetch official details'));
+  const first=await captureV8PatternEvidenceBatch(f.client,{...refundOptions,fetchMissing:true});
+  assert.equal(first.attempted,1);assert.equal(first.fetches,0);assert.equal(first.created,0);assert.equal(first.excluded,1);
+  assert.equal(first.pending,0);assert.equal(first.reasons.REFUND_OR_CANCELLATION,1);
+  assert.equal(f.rows.V7WeatherObservation.length,1);assert.equal(f.rows.V8PatternEvidence.length,0);
+  const receipt=f.rows.AutoUpdateStatus[0].job_summary.refund_exclusion_receipts[0];
+  assert.equal(receipt.race_id,race.id);assert.equal(receipt.result_id,result.id);
+  f.calls.length=0;
+  const later=await captureV8PatternEvidenceBatch(f.client,refundOptions);
+  assert.equal(later.attempted,0);assert.equal(later.excluded,1);assert.equal(later.deferred_exclusions,1);assert.equal(later.pending,0);
+  assert.equal(later.reasons.REFUND_ALREADY_CHECKED,1);
+  assert.ok(!f.calls.some(([name,op])=>['RaceResult','RaceEntry'].includes(name)&&op==='filter'));
+});
+test('missing weather is recovered before any refund receipt; missing data remains pending',async t=>{
+  t.mock.timers.enable({apis:['Date'],now:Date.parse(now)});
+  const f=refundFixture({withWeather:false});
+  f.rows.RaceResult[0].conditions=null;
+  const missing=await captureV8PatternEvidenceBatch(f.client,refundOptions);
+  assert.equal(missing.pending,1);assert.equal(missing.excluded,0);
+  assert.deepEqual(f.rows.AutoUpdateStatus[0].job_summary.refund_exclusion_receipts,[]);
+  f.rows.RaceResult[0].conditions=result.conditions;
+  const recovered=await captureV8PatternEvidenceBatch(f.client,refundOptions);
+  assert.equal(recovered.weather_saved,1);assert.equal(recovered.excluded,1);assert.equal(recovered.pending,0);
+});
+test('unofficial or conflicting final result is never cached as a confirmed exclusion',async t=>{
+  t.mock.timers.enable({apis:['Date'],now:Date.parse(now)});
+  for(const f of [refundFixture({source:'UNKNOWN'}),refundFixture(),refundFixture()]){
+    if(f.rows.RaceResult[0].source!=='UNKNOWN'){
+      const duplicate={...structuredClone(result),id:'another'};
+      if(f.rows.RaceResult[0].boats[0].course==null)duplicate.payout=2000;
+      f.rows.RaceResult.push(duplicate);
+    }
+    const out=await captureV8PatternEvidenceBatch(f.client,refundOptions);
+    assert.equal(out.pending,1);assert.equal(out.excluded,0);
+    assert.deepEqual(f.rows.AutoUpdateStatus[0].job_summary.refund_exclusion_receipts,[]);
+  }
+  const f=refundFixture();f.rows.RaceResult.push({...structuredClone(result),id:'nonrefund',boats:f.rows.RaceResult[0].boats});
+  assert.equal((await captureV8PatternEvidenceBatch(f.client,refundOptions)).excluded,0);
+});
+test('race update or weather revision invalidates receipt immediately',async t=>{
+  t.mock.timers.enable({apis:['Date'],now:Date.parse(now)});
+  for(const changed of ['race','weather']){
+    const f=refundFixture();
+    assert.equal((await captureV8PatternEvidenceBatch(f.client,refundOptions)).excluded,1);
+    if(changed==='race')f.rows.Race[0].updated_date='2026-11-29T09:20:00Z';
+    else f.rows.V7WeatherObservation.push({...weather(),id:'weather-revised',wind_speed:9});
+    if(changed==='race')f.rows.RaceResult[0]=structuredClone(result);
+    const second=await captureV8PatternEvidenceBatch(f.client,refundOptions);
+    assert.equal(second.attempted,1);assert.equal(second.deferred_exclusions,0);
+    assert.equal(second.excluded,0);
+    if(changed==='race')assert.equal(second.created,1);
+    else assert.equal(second.pending,1);
+  }
+});
+test('result-only correction is processed on expiry; manual repair bypasses and invalidates recent receipt',async t=>{
+  t.mock.timers.enable({apis:['Date'],now:Date.parse(now)});
+  const f=refundFixture();
+  assert.equal((await captureV8PatternEvidenceBatch(f.client,refundOptions)).excluded,1);
+  f.rows.RaceResult[0]=structuredClone(result);
+  t.mock.timers.tick(89*60000);
+  assert.equal((await captureV8PatternEvidenceBatch(f.client,refundOptions)).deferred_exclusions,1);
+  t.mock.timers.tick(60000);
+  const recovered=await captureV8PatternEvidenceBatch(f.client,refundOptions);
+  assert.equal(recovered.created,1);assert.equal(recovered.excluded,0);
+  const g=refundFixture();
+  await captureV8PatternEvidenceBatch(g.client,refundOptions);
+  g.rows.RaceResult[0]=structuredClone(result);
+  const manual=await captureV8PatternEvidenceBatch(g.client,{...refundOptions,deferConfirmedExclusions:false});
+  assert.equal(manual.created,1);assert.equal(manual.deferred_exclusions,0);
+  assert.deepEqual(g.rows.AutoUpdateStatus[0].job_summary.refund_exclusion_receipts,[]);
+});
+test('no race revision stamp means no durable skip; explicit day and cursor repair remain unchanged',async t=>{
+  t.mock.timers.enable({apis:['Date'],now:Date.parse(now)});
+  const f=refundFixture({raceUpdated:false});
+  assert.equal((await captureV8PatternEvidenceBatch(f.client,refundOptions)).excluded,1);
+  assert.equal((await captureV8PatternEvidenceBatch(f.client,refundOptions)).attempted,1);
+  const g=refundFixture();
+  for(const scope of [{date:race.race_date},{cursor:0}]){
+    const out=await captureV8PatternEvidenceBatch(g.client,{...refundOptions,...scope});
+    assert.equal(out.attempted,1);assert.equal(out.excluded,0);assert.equal(out.pending,1);
+  }
+});

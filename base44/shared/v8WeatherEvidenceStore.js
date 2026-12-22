@@ -67,11 +67,34 @@ async function saveResultRecordWeather(sr,race,results,weatherRows,budget){
   for(const result of results){const now=new Date().toISOString();if(selectResultWeather(weatherRows,race,result,now).row)break;const record=weatherFromResultRecord(race,result,now);if(!record||weatherRows.some(w=>w.observation_key===record.observation_key))continue;const row=await sr.V7WeatherObservation.create(record);if(!row?.id)throw Error('WEATHER_SAVE_NOT_CONFIRMED');weatherRows.push(row);saved++;await waitForWeatherCommitClock(row,budget);}
   return saved;
 }
-export async function captureV8PatternEvidenceBatch(client,{date,days=7,budgetMs=45000,maxRaces=40,maxFetches=6,cursor=null,fetchMissing=true}={}){
+// Refund/cancellation is an explicit pattern exclusion, not missing training data.
+// A short, bounded receipt avoids polling the same confirmed exclusion on every
+// 30-minute tick. Corrections to Race/weather reopen immediately; result-only
+// corrections are rechecked at expiry (manual date/cursor repair never defers).
+const REFUND_RECHECK_MS=90*60*1000;
+const REFUND_RECEIPT_LIMIT=384;
+const REFUND_RECEIPT_VERSION='PATTERN_REFUND_RECEIPT_1';
+function weatherRevision(rows){
+  return evidenceHash((rows||[]).map(w=>JSON.stringify([w.id,w.kind,w.source_scope,w.result_trifecta,w.quality,w.observed_at,w.created_date,w.updated_date,w.wind_speed,w.wind_dir,w.wind_icon_code,w.wave_height,w.weather])).sort());
+}
+function receiptMatches(receipt,race,weatherRows,now){
+  const stamp=race.updated_date;
+  return receipt?.version===REFUND_RECEIPT_VERSION&&receipt.race_key===race.race_key&&receipt.race_id===race.id
+    &&utcMs(stamp)!=null&&receipt.race_updated_date===stamp&&receipt.weather_revision===weatherRevision(weatherRows)
+    &&Number.isFinite(receipt.checked_at_ms)&&receipt.checked_at_ms<=now&&receipt.checked_at_ms+REFUND_RECHECK_MS>now;
+}
+function confirmedPatternRefund(race,resultRows,weatherRows,now){
+  // Require agreement across persisted official finals. Conflicting or unofficial
+  // evidence remains in the normal recovery queue, and missing weather is never deferred.
+  return resultRows.length>0&&resultRows.every(r=>['BOATCAST','LOCAL'].includes(r.source)
+    &&buildV8Evidence({race,resultRows:[r],weatherRows,now}).reason==='REFUND_OR_CANCELLATION')
+    &&buildV8Evidence({race,resultRows,weatherRows,now}).reason==='REFUND_OR_CANCELLATION';
+}
+export async function captureV8PatternEvidenceBatch(client,{date,days=7,budgetMs=45000,maxRaces=40,maxFetches=6,cursor=null,fetchMissing=true,deferConfirmedExclusions=false}={}){
   const sr=client.asServiceRole.entities,started=Date.now(),budget=started+Math.max(1000,Math.min(50000,Number(budgetMs)||45000)),today=jstDate();
   if(date&&(!dateValid(date)||date>today))throw Error('INVALID_PATTERN_DATE');
   const dates=date?[date]:Array.from({length:Math.max(1,Math.min(90,Math.trunc(Number(days)||7)))},(_,i)=>jstDate(-i));
-  const report={ok:true,dates,attempted:0,created:0,weather_saved:0,skipped:0,pending:0,next_cursor:0,fetches:0,reasons:{},errors:[]};
+  const report={ok:true,dates,attempted:0,created:0,weather_saved:0,skipped:0,pending:0,excluded:0,deferred_exclusions:0,next_cursor:0,fetches:0,reasons:{},errors:[]};
   const reason=k=>{report.reasons[k]=(report.reasons[k]||0)+1;};
   let lock=null,cursorState=null,lastRaceKey=null;
   const cursorName='V8_PATTERN_WEATHER_RECOVERY:'+(date||'RECENT');
@@ -83,7 +106,19 @@ export async function captureV8PatternEvidenceBatch(client,{date,days=7,budgetMs
     const unique=[...groupBy(races,'race_key').values()].filter(g=>g.length===1).map(g=>g[0]).filter(r=>r.status!=='cancelled'&&utcMs(r.deadline)!=null&&utcMs(r.deadline)<Date.now()-300000);
     const knownBy=groupBy(known,'race_key'),weatherBy=groupBy(weather,'race_id'),keys=new Set(known.map(r=>r.evidence_key));
     // Persisted successful revisions leave the work queue; incomplete ones are retried.
-    const ready=unique.filter(r=>!(knownBy.get(r.race_key)||[]).some(e=>String(e.evidence_key).startsWith(V8_EVIDENCE_VERSION+':')&&e.weather_quality==='COMPLETE'&&e.winner_course!=null&&e.source?.official_result_checked===true&&e.winning_method));
+    const candidates=unique.filter(r=>!(knownBy.get(r.race_key)||[]).some(e=>String(e.evidence_key).startsWith(V8_EVIDENCE_VERSION+':')&&e.weather_quality==='COMPLETE'&&e.winner_course!=null&&e.source?.official_result_checked===true&&e.winning_method));
+    const useExclusionReceipts=deferConfirmedExclusions===true&&!date&&cursor==null;
+    const candidateByKey=new Map(candidates.map(r=>[r.race_key,r]));
+    const priorReceipts=cursorState?.job_summary?.refund_exclusion_receipts;
+    const receipts=new Map();
+    for(const receipt of Array.isArray(priorReceipts)?priorReceipts.slice(0,REFUND_RECEIPT_LIMIT):[]){
+      const race=candidateByKey.get(receipt?.race_key);
+      if(race&&receiptMatches(receipt,race,weatherBy.get(race.id),Date.now()))receipts.set(race.race_key,receipt);
+    }
+    const ready=candidates.filter(r=>!useExclusionReceipts||!receipts.has(r.race_key));
+    report.deferred_exclusions=candidates.length-ready.length;
+    report.excluded=report.deferred_exclusions;
+    if(report.deferred_exclusions)report.reasons.REFUND_ALREADY_CHECKED=report.deferred_exclusions;
     // Stable keys and a durable continuation prevent an unavailable first batch
     // from starving later races. Completed rows may disappear between runs.
     ready.sort((a,b)=>String(a.race_key).localeCompare(String(b.race_key)));
@@ -99,6 +134,8 @@ export async function captureV8PatternEvidenceBatch(client,{date,days=7,budgetMs
     for(const race of chosen){
       if(Date.now()>=budget-750){reason('BUDGET_EXHAUSTED');break;}
       report.attempted++;lastRaceKey=race.race_key;
+      // Any explicit recheck (including manual repair) invalidates the old receipt.
+      receipts.delete(race.race_key);
       try{
         const resultRows=(resultsBy.get(race.id)||[]).filter(final),combos=new Set(resultRows.map(r=>r.result_trifecta));
         if(combos.size!==1){reason('RESULT_MISSING_OR_CONFLICT');continue;}
@@ -106,6 +143,16 @@ export async function captureV8PatternEvidenceBatch(client,{date,days=7,budgetMs
         report.weather_saved+=await saveResultRecordWeather(sr,race,resultRows,currentWeather,budget);
         const result=[...resultRows].sort((a,b)=>Number(hasCompleteResultDetails(b,race))-Number(hasCompleteResultDetails(a,race)))[0];
         const hasWeather=!!selectResultWeather(currentWeather,race,result,new Date().toISOString()).row;
+        if(useExclusionReceipts&&hasWeather&&confirmedPatternRefund(race,resultRows,currentWeather,new Date().toISOString())){
+          // The complete weather observation stays available to all research.
+          // Do not fetch missing course/details for a known excluded pattern.
+          report.excluded++;report.pending--;reason('REFUND_OR_CANCELLATION');
+          if(utcMs(race.updated_date)!=null)receipts.set(race.race_key,{
+            version:REFUND_RECEIPT_VERSION,race_key:race.race_key,race_id:race.id,race_updated_date:race.updated_date,
+            weather_revision:weatherRevision(currentWeather),checked_at_ms:Date.now(),result_id:result.id,
+          });
+          continue;
+        }
         let officialResult=null;
         if(fetchMissing&&(!hasWeather||!hasCompleteResultDetails(result,race)||!result.boats?.every(b=>Number.isInteger(b.course)))&&report.fetches<Math.max(0,Math.min(12,Number(maxFetches)||0))&&Date.now()<budget-3000){
           report.fetches++;
@@ -132,7 +179,8 @@ export async function captureV8PatternEvidenceBatch(client,{date,days=7,budgetMs
     report.next_cursor=ready.length?(start+report.attempted)%ready.length:0;
     report.ok=report.errors.length===0;
     if(lastRaceKey&&sr.AutoUpdateStatus?.create){
-      const state={name:cursorName,status:report.errors.length?'partial':report.pending?'waiting':'success',last_updated:new Date().toISOString(),current_step:'場別の気象・結果を照合',error_count:report.errors.length,job_summary:{last_race_key:lastRaceKey,dates,attempted:report.attempted,created:report.created,weather_saved:report.weather_saved,pending:report.pending,errors:report.errors,reasons:report.reasons}};
+      const state={name:cursorName,status:report.errors.length?'partial':report.pending?'waiting':'success',last_updated:new Date().toISOString(),current_step:'場別の気象・結果を照合',error_count:report.errors.length,job_summary:{last_race_key:lastRaceKey,dates,attempted:report.attempted,created:report.created,weather_saved:report.weather_saved,pending:report.pending,excluded:report.excluded,deferred_exclusions:report.deferred_exclusions,errors:report.errors,reasons:report.reasons,
+        refund_exclusion_receipts:[...receipts.values()].sort((a,b)=>b.checked_at_ms-a.checked_at_ms).slice(0,REFUND_RECEIPT_LIMIT)}};
       try{const saved=cursorState?await sr.AutoUpdateStatus.update(cursorState.id,state):await sr.AutoUpdateStatus.create(state);if(!saved?.id)throw Error('PATTERN_CURSOR_SAVE_NOT_CONFIRMED');}
       catch(error){report.errors.push({phase:'CURSOR',reason:safeError(error)});report.ok=false;}
     }

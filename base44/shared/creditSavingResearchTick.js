@@ -29,9 +29,9 @@ export async function runOptionalPattern({enabled=false,mode,verification,patter
   const remaining=deadlineMs-now()-10000;
   if(!(remaining>=20000))return {skipped:'TIME_BUDGET'};
   try{
-    const result=await pattern({budgetMs:Math.min(45000,remaining),maxRaces:60,maxFetches:12});
+    const result=await pattern({budgetMs:Math.min(45000,remaining),maxRaces:60,maxFetches:12,deferConfirmedExclusions:true});
     return {ok:result?.ok===true,attempted:result?.attempted??null,created:result?.created??null,
-      pending:result?.pending??null,weather_saved:result?.weather_saved??null,fetches:result?.fetches??null,
+      pending:result?.pending??null,excluded:result?.excluded??null,deferred_exclusions:result?.deferred_exclusions??null,weather_saved:result?.weather_saved??null,fetches:result?.fetches??null,
       skipped:result?.skipped_reason??null,reasons:result?.reasons??{}};
   }catch{return {ok:false,status:'FAILED',reason:'PATTERN_FOLLOWUP_THROWN'};}
 }

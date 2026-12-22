@@ -26,7 +26,7 @@ test('pattern only on explicit execute, not on rate limit or insufficient time',
   let calls=0;const pattern=async()=>{calls++;return {ok:true,created:2}};
   for(const opt of [{enabled:false},{mode:'dry_run'},{mode:'plan_only'},{verification:{verification_rate_limited:true}},{deadlineMs:29000}])await runOptionalPattern({enabled:true,mode:'execute',deadlineMs:100000,now:()=>0,pattern,...opt});
   assert.equal(calls,0);
-  const result=await runOptionalPattern({enabled:true,mode:'execute',deadlineMs:50000,now:()=>0,pattern:async options=>{assert.deepEqual(options,{budgetMs:40000,maxRaces:60,maxFetches:12});return {ok:true,pending:9,created:2}}});
+  const result=await runOptionalPattern({enabled:true,mode:'execute',deadlineMs:50000,now:()=>0,pattern:async options=>{assert.deepEqual(options,{budgetMs:40000,maxRaces:60,maxFetches:12,deferConfirmedExclusions:true});return {ok:true,pending:9,created:2}}});
   assert.equal(result.created,2);assert.equal(result.pending,9);
 });
 test('pattern exceptions and locks are separate, do not mark success',async()=>{
