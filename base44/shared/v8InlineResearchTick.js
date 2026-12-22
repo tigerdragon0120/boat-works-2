@@ -49,17 +49,25 @@ export async function runWithInlineResearch({primary, research, enabled = false,
     return {...result, body:{...result.body,research_followup:{skipped:'NON_RESEARCH_SLOT'}}};
   }
   const begin = now();
+  let researchElapsedMs = null;
   // Both tasks ran concurrently under distinct existing locks before consolidation.
   // Keep failure isolation and await both, including after a primary exception.
   // Do not wait on research before persisting the collector's own completion status.
   const [p, r] = await Promise.allSettled([
     Promise.resolve().then(primary),
-    Promise.resolve().then(research),
+    Promise.resolve().then(async()=>{
+      const start=now();
+      try {
+        if (typeof research !== 'function') throw new Error('RESEARCH_REQUIRED');
+        return await research();
+      } finally { researchElapsedMs=Math.max(0,now()-start); }
+    }),
   ]);
   const summary = r.status === 'fulfilled'
     ? inlineResearchSummary(r.value)
     : {ok:false,status:'FAILED',reason:'INLINE_RESEARCH_THREW'};
-  summary.elapsed_ms = Math.max(0, now() - begin);
+  summary.elapsed_ms = researchElapsedMs;
+  summary.total_elapsed_ms = Math.max(0, now() - begin);
   summary.slot_started_at = new Date(started).toISOString();
   try { log(summary); } catch {}
   if (p.status === 'rejected') throw p.reason;
