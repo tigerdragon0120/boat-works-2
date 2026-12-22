@@ -16,7 +16,7 @@ function heldError(reason,http_status=null){
 }
 
 export function createExhibitionRosterReader({keys,readRows,deadlineMs,sharedState={},now=Date.now,onFailure=()=>{}}){
-  const unique=[...new Set((keys||[]).map(String).filter(Boolean))];
+  const unique=[...new Set((keys||[]).map(key=>String(key||'')).filter(Boolean))];
   const index=new Map();
   let batchAttempted=false;
   const guard=()=>{

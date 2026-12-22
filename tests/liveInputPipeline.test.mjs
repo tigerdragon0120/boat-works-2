@@ -6,6 +6,10 @@ import { stripTypeScriptTypes } from 'node:module';
 import { selectLiveInputRaces, isSavedExhibitionComplete } from '../base44/shared/liveInputPriority.js';
 import { fetchOriginalExhibition } from '../base44/shared/originalExhibition.js';
 import { readV8Rows } from '../base44/shared/v8Repository.js';
+import {createExhibitionRosterReader} from '../base44/shared/exhibitionRosterReader.js';
+import {forecastCaptureOpen} from '../base44/shared/v8CaptureWindow.js';
+import {recordForecastMisses} from '../base44/shared/v8ForecastMiss.js';
+import {confirmedFetchKey,refetchDecision} from '../base44/shared/exhibitionRefetchGate.js';
 import { buildCommittedExhibitionKey } from '../base44/shared/exhibitionInputKey.js';
 import { readSourceAccess, saveSourceAccess, isProviderBlocked, noteProviderResult } from '../base44/shared/sourceAccessGate.js';
 import { acquireLock, releaseLock } from '../base44/shared/concurrencyLock.js';
@@ -123,7 +127,7 @@ function setupExhibition(t, { failedBoat = null, alreadyComplete = true, origina
     },
   };
   const run = bindFunction('fetchAndSaveExhibition', {
-    readV8Rows, buildCommittedExhibitionKey,
+    readV8Rows, buildCommittedExhibitionKey,createExhibitionRosterReader,forecastCaptureOpen,recordForecastMisses,confirmedFetchKey,refetchDecision,
     readSourceAccess, saveSourceAccess, isProviderBlocked, noteProviderResult,
     uniqueRacesByKey: rows => rows, uniqueEntriesByBoat: rows => rows,
     selectLiveInputRaces, isSavedExhibitionComplete, VENUE_MAP: { '01': '桐生' },

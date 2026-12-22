@@ -3,6 +3,10 @@ import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import {stripTypeScriptTypes} from 'node:module';
 import {readV8Rows} from '../base44/shared/v8Repository.js';
+import {createExhibitionRosterReader} from '../base44/shared/exhibitionRosterReader.js';
+import {forecastCaptureOpen} from '../base44/shared/v8CaptureWindow.js';
+import {recordForecastMisses} from '../base44/shared/v8ForecastMiss.js';
+import {confirmedFetchKey,refetchDecision} from '../base44/shared/exhibitionRefetchGate.js';
 import {selectLiveInputRaces,isSavedExhibitionComplete} from '../base44/shared/liveInputPriority.js';
 import {buildCommittedExhibitionKey} from '../base44/shared/exhibitionInputKey.js';
 import {readSourceAccess,saveSourceAccess,isProviderBlocked,noteProviderResult} from '../base44/shared/sourceAccessGate.js';
@@ -33,7 +37,7 @@ function setup(t,{failedBoat=null,failedRace=false,sourceMissing=false,minutesTo
     entryWrites.push(id);if(id==='entry-'+failedBoat)throw new Error('write failed');
     const row=entries.find(entry=>entry.id===id);Object.assign(row,doc,{updated_date:new Date().toISOString()});return structuredClone(row);
   }}};
-  const dependencies={readV8Rows,selectLiveInputRaces,isSavedExhibitionComplete,buildCommittedExhibitionKey,
+  const dependencies={readV8Rows,createExhibitionRosterReader,forecastCaptureOpen,recordForecastMisses,confirmedFetchKey,refetchDecision,selectLiveInputRaces,isSavedExhibitionComplete,buildCommittedExhibitionKey,
     readSourceAccess,saveSourceAccess,isProviderBlocked,noteProviderResult,
     uniqueRacesByKey:rows=>rows,VENUE_MAP:{'14':'鳴門'},
     fetchExhibitionSource:async()=>({ok:true,complete:!sourceMissing,primary_http_status:200,

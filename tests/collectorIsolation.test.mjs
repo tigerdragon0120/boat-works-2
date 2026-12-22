@@ -3,6 +3,10 @@ import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import {stripTypeScriptTypes} from 'node:module';
 import {readV8Rows} from '../base44/shared/v8Repository.js';
+import {createExhibitionRosterReader} from '../base44/shared/exhibitionRosterReader.js';
+import {forecastCaptureOpen} from '../base44/shared/v8CaptureWindow.js';
+import {recordForecastMisses} from '../base44/shared/v8ForecastMiss.js';
+import {confirmedFetchKey,refetchDecision} from '../base44/shared/exhibitionRefetchGate.js';
 import {selectLiveInputRaces,isSavedExhibitionComplete} from '../base44/shared/liveInputPriority.js';
 import {buildCommittedExhibitionKey} from '../base44/shared/exhibitionInputKey.js';
 import {readSourceAccess,saveSourceAccess,isProviderBlocked,noteProviderResult} from '../base44/shared/sourceAccessGate.js';
@@ -37,7 +41,7 @@ for(const failure of ['read','truncated','identity'])test(`failed ${failure} of 
     return {items:structuredClone(found),has_more:false,next_cursor:null};
   },update:async()=>assert.fail('unchanged saved inputs need no writes')}};
   const run=bind('fetchAndSaveExhibition',{
-    uniqueRacesByKey:rows=>rows,readV8Rows,selectLiveInputRaces,isSavedExhibitionComplete,buildCommittedExhibitionKey,VENUE_MAP:{'14':'鳴門'},
+    uniqueRacesByKey:rows=>rows,readV8Rows,createExhibitionRosterReader,forecastCaptureOpen,recordForecastMisses,confirmedFetchKey,refetchDecision,selectLiveInputRaces,isSavedExhibitionComplete,buildCommittedExhibitionKey,VENUE_MAP:{'14':'鳴門'},
     readSourceAccess,saveSourceAccess,isProviderBlocked,noteProviderResult,
     fetchExhibitionSource:async({race,entries,deadlineMs,skipPrimary})=>{
       sourceCalls.push(race.id);assert.ok(deadlineMs<=NOW+30000);assert.equal(entries.length,6);assert.equal(skipPrimary,false);
@@ -66,7 +70,7 @@ test('a complete BOATCAST fallback saves F values and skips a denied primary for
   }},RaceEntry:{filter:async query=>({items:structuredClone(stored.filter(row=>row.race_key===query.race_key)),has_more:false,next_cursor:null}),
     update:async(id,patch)=>{entryWrites.push(id);const row=stored.find(row=>row.id===id);Object.assign(row,patch);return structuredClone(row);}}};
   const run=bind('fetchAndSaveExhibition',{
-    uniqueRacesByKey:rows=>rows,readV8Rows,selectLiveInputRaces,isSavedExhibitionComplete,buildCommittedExhibitionKey,VENUE_MAP:{'14':'鳴門'},
+    uniqueRacesByKey:rows=>rows,readV8Rows,createExhibitionRosterReader,forecastCaptureOpen,recordForecastMisses,confirmedFetchKey,refetchDecision,selectLiveInputRaces,isSavedExhibitionComplete,buildCommittedExhibitionKey,VENUE_MAP:{'14':'鳴門'},
     readSourceAccess,saveSourceAccess,isProviderBlocked,noteProviderResult,
     fetchExhibitionSource:async({race,entries,deadlineMs,skipPrimary})=>{
       sourceCalls.push({id:race.id,skipPrimary});assert.equal(entries.length,6);assert.equal(deadlineMs,NOW+30000);
