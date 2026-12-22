@@ -16,6 +16,8 @@
 import {createClientFromRequest} from 'npm:@base44/sdk@0.8.60';
 import {runV8VerificationService} from '../../shared/v8VerificationService.js';
 import {runV8CompleteRaceResearch} from '../../shared/v8CompleteRaceResearch.js';
+import {captureV8PatternEvidenceBatch} from '../../shared/v8WeatherEvidenceStore.js';
+import {runOptionalPattern} from '../../shared/creditSavingResearchTick.js';
 import {runVerifyResearchTick,verifyResearchSummary,persistVerifyResearchStatus} from '../../shared/v8VerifyResearchTick.js';
 
 const MODES=['plan_only','dry_run','execute'];
@@ -41,7 +43,11 @@ export default async function(req:Request):Promise<Response>{
   if(mode==='execute')console.info('[VERIFY_RESEARCH_TICK]',JSON.stringify(verifyResearchSummary(out)));
   if(mode==='execute'){
     const status=await persistVerifyResearchStatus(client.asServiceRole.entities.AutoUpdateStatus,out,{startedAt});
-    return Response.json({...out,...status});
+    const enabled=body?.capture_pattern===true;
+    const pattern=await runOptionalPattern({enabled,mode,verification:out,deadlineMs:Date.parse(startedAt)+265000,
+      pattern:(options:any)=>captureV8PatternEvidenceBatch(client,options)});
+    if(enabled)console.info('[VERIFY_PATTERN_FOLLOWUP]',JSON.stringify(pattern));
+    return Response.json(enabled?{...out,...status,pattern_followup:pattern}:{...out,...status});
   }
   return Response.json(out);
 }

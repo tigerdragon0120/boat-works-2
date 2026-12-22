@@ -1,3 +1,4 @@
+import {runResearchWithOptionalWeather} from './creditSavingResearchTick.js';
 // One invocation saves raw prospective inputs, then V8's independent theory trials.
 // The historical feature entity/key is retained; no V7 prediction or BUY pipeline runs.
 import {acquireLock,releaseLock} from './concurrencyLock.js';
@@ -53,7 +54,7 @@ export async function runV8ResearchObservations(client,options={},dependencies={
 
 // Kept injectable to verify that the HTTP entry point authorizes before touching
 // service-role entities. Request input can only request a non-writing dry run.
-export function createV8ResearchObservationsHandler(createClient,run=runV8ResearchObservations){
+export function createV8ResearchObservationsHandler(createClient,run=runV8ResearchObservations,weather=null){
   return async function(req){
     const client=createClient(req);let user=null;
     try{user=await client.auth.me()}catch{}
@@ -61,8 +62,12 @@ export function createV8ResearchObservationsHandler(createClient,run=runV8Resear
     if(user.role!=='admin')return Response.json({ok:false,error:'Forbidden'},{status:403});
     const body=await req.json().catch(()=>({}));
     try{
-      const result=await run(client,{dryRun:body?.dry_run===true});
-      return Response.json(result,{status:result.ok?200:503});
+      const dryRun=body?.dry_run===true;
+      const enabled=body?.collect_weather===true&&typeof weather==='function';
+      const grouped=await runResearchWithOptionalWeather({research:()=>run(client,{dryRun}),weather:()=>weather(client),enabled,dryRun});
+      const result=grouped.research;
+      if(enabled&&grouped.weather?.ok===false)console.warn('[V8_GROUPED_WEATHER]',JSON.stringify({status:grouped.weather.status,reason:grouped.weather.reason||grouped.weather.error||'PARTIAL'}));
+      return Response.json(enabled?{...result,weather_fallback:grouped.weather}:result,{status:result.ok?200:503});
     }catch(error){
       console.error('[V8_RESEARCH_BATCH] fatal',String(error?.message||error).slice(0,160));
       return Response.json({ok:false,error:'RESEARCH_BATCH_FAILED'},{status:503});
