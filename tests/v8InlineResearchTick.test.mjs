@@ -156,3 +156,16 @@ test('real handler legacy collector stays unchanged when flag is absent',async t
   const response=await run(request({step:'auto_tick'}));const out=await response.json();
   assert.equal(out.ok,true);assert.equal(status,1);assert.equal(out.research_followup,undefined);
 });
+
+test('live wiring enables exactly one inline research lane on collector without changing either five-minute cadence',async()=>{
+  const read=async name=>JSON.parse(await readFile('base44/workflows/'+name+'.jsonc','utf8'));
+  const daily=await read('Daily Auto Update'),forecast=await read('V8 Two Stage Forecasts'),standalone=await read('V7 Feature Capture');
+  assert.equal(daily.trigger.config.cron_expression,'*/5 6-23 * * *');
+  assert.equal(daily.definition.do.length,1);
+  assert.deepEqual(daily.definition.do[0].auto_update.with.args,{step:'auto_tick',collect_research:true});
+  assert.equal(forecast.trigger.config.cron_expression,'3,8,13,18,23,28,33,38,43,48,53,58 6-23 * * *');
+  assert.equal(forecast.definition.do[0].two_stage_tick.with.function_name,'v8TwoStageTick');
+  // The standalone definition is deliberately retained for rollback.
+  assert.equal(standalone.trigger.config.cron_expression,'5,15,25,35,45,55 6-23 * * *');
+  assert.equal(standalone.definition.do[0].capture_v8_research.with.function_name,'v8ResearchObservations');
+});
