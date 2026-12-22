@@ -162,7 +162,7 @@ test('the consolidated scheduler reuses the existing services and keeps their de
       assert.equal(task.with.function_name,'v8VerifyResearch');
       assert.equal(task.with.args.mode,'execute');
       assert.equal(task.with.args.capture_pattern,true);
-      assert.equal(workflow.trigger.config.cron_expression,'1,21,41 * * * *');
+      assert.equal(workflow.trigger.config.cron_expression,'1,31 * * * *');
     }
   }
   const entry=await readFile('base44/functions/v8VerifyResearch/entry.ts','utf8');
