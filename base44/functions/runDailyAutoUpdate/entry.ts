@@ -29,6 +29,10 @@ import { parseOfficialMeetMetadata } from '../../shared/officialMeetMetadata.js'
 import { meetMetadataPatch } from '../../shared/meetMetadataPatch.js';
 import { runDailyAutoTick } from '../../shared/dailyAutoTick.js';
 import { runCombinedLiveTick } from '../../shared/v8CombinedLiveTick.js';
+import { runWithInlineResearch } from '../../shared/v8InlineResearchTick.js';
+import { runV8ResearchObservations } from '../../shared/v8ResearchObservations.js';
+import { runV7CollectWeather } from '../../shared/v7CollectWeather.js';
+import { runResearchWithOptionalWeather } from '../../shared/creditSavingResearchTick.js';
 import { runTwoStageTick } from '../../shared/v8TwoStageTick.js';
 import { prepareForecastReferences } from '../../shared/v8ForecastOperations.js';
 import { liveResponseStatus } from '../../shared/v8LiveStatus.js';
@@ -1381,6 +1385,18 @@ export default async function(req: Request) {
         // 締切確認 → 展示(即時FINAL) → 締切前オッズ → 20秒後の未取得再試行 → 未保存FINALの再試行 → 通常収集 を
         // 1回の関数呼出で、既存実装をそのまま呼んで実行する。
         const sr = base44.asServiceRole.entities;
+        // Explicit opt-in only. Research already ran concurrently at :05/:15/...
+        // Use the same workers, budgets, and locks, preserving the independent
+        // collection status and forecast path. Never run it in plan_only.
+        const inlineResearchEnabled = body?.collect_research === true && body?.plan_only !== true;
+        const runWithResearch = (primary:()=>Promise<any>) => runWithInlineResearch({
+          primary,enabled:inlineResearchEnabled,started:requestStarted,
+          research:()=>runResearchWithOptionalWeather({
+            research:()=>runV8ResearchObservations(base44),
+            weather:()=>runV7CollectWeather(base44),enabled:true,
+          }),
+          log:(summary:any)=>console.info('[INLINE_RESEARCH]',JSON.stringify(summary)),
+        });
         const runCollector = (budgetMs?:number) => runDailyAutoTick({
           budget: typeof budgetMs === 'number' ? {totalMs:budgetMs} : undefined,
           planOnly: body?.plan_only === true,
@@ -1430,7 +1446,7 @@ export default async function(req: Request) {
           createCache: createRunReadCache,
         });
         if (step === 'combined_tick') {
-          const out = await runCombinedLiveTick({
+          const runCombined = () => runCombinedLiveTick({
             execute:true,
             started:requestStarted,
             collect:async ({budgetMs,statusBudgetMs,deadlineMs}:any)=>{
@@ -1456,6 +1472,16 @@ export default async function(req: Request) {
                 return {summary,status:liveResponseStatus(summary)};
               },
             }),
+          });
+          const out = inlineResearchEnabled ? await runWithResearch(runCombined) : await runCombined();
+          return Response.json(out.body,{status:out.http_status});
+        }
+        if (inlineResearchEnabled) {
+          const out = await runWithResearch(async()=>{
+            const tick = await runCollector();
+            // The existing status save runs as soon as the collector finishes,
+            // independent of research. It is written once, with the same step.
+            return finishCollection('auto_tick',{...tick.result,budget:tick.budget});
           });
           return Response.json(out.body,{status:out.http_status});
         }
