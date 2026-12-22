@@ -1381,7 +1381,8 @@ export default async function(req: Request) {
         // 締切確認 → 展示(即時FINAL) → 締切前オッズ → 20秒後の未取得再試行 → 未保存FINALの再試行 → 通常収集 を
         // 1回の関数呼出で、既存実装をそのまま呼んで実行する。
         const sr = base44.asServiceRole.entities;
-        const runCollector = () => runDailyAutoTick({
+        const runCollector = (budgetMs?:number) => runDailyAutoTick({
+          budget: typeof budgetMs === 'number' ? {totalMs:budgetMs} : undefined,
           planOnly: body?.plan_only === true,
           jstHour: parseInt(nowJSTTime().split(':')[0], 10),
           exhibition: ({budgetMs, options}: any) => fetchAndSaveExhibition(base44, today, budgetMs, logs, errors, options, warnings),
@@ -1432,10 +1433,10 @@ export default async function(req: Request) {
           const out = await runCombinedLiveTick({
             execute:true,
             started:requestStarted,
-            collect:async ({statusBudgetMs,deadlineMs}:any)=>{
+            collect:async ({budgetMs,statusBudgetMs,deadlineMs}:any)=>{
               let collected;
               try {
-                const tick = await runCollector();
+                const tick = await runCollector(budgetMs);
                 collected = {...tick.result,budget:tick.budget};
               } catch {
                 errors.push('自動取得の実行エラー（保存済みデータを保持）');

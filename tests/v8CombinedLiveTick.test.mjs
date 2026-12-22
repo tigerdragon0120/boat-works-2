@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile, readdir } from 'node:fs/promises';
+import { stripTypeScriptTypes } from 'node:module';
 import { runCombinedLiveTick, combinedForecastBudget, COMBINED_LIVE_BUDGET } from '../base44/shared/v8CombinedLiveTick.js';
 import { runTwoStageTick } from '../base44/shared/v8TwoStageTick.js';
 
@@ -123,7 +124,7 @@ test('budget boundaries preserve normal prepare or reserve minimum capture and s
 test('candidate is explicitly gated, reuses current workers and leaves every workflow uncut',async()=>{
   const entry=await readFile('base44/functions/runDailyAutoUpdate/entry.ts','utf8');
   assert.match(entry,/step === 'combined_tick' && \(body\?\.execute !== true \|\| body\?\.plan_only === true\)/);
-  assert.match(entry,/const runCollector = \(\) => runDailyAutoTick\(/);
+  assert.match(entry,/const runCollector = \(budgetMs\?:number\) => runDailyAutoTick\(/);
   assert.match(entry,/return finishCollection\('auto_tick',collected,/);
   assert.match(entry,/forecast:\(\{budget\}:any\)=>runTwoStageTick\(/);
   assert.match(entry,/generation_origin:'SCHEDULED_HTTP'/);
@@ -138,4 +139,72 @@ test('candidate is explicitly gated, reuses current workers and leaves every wor
   assert.equal(forecast.definition.do[0].two_stage_tick.with.function_name,'v8TwoStageTick');
   assert.equal(daily.trigger.config.cron_expression,'*/5 6-23 * * *');
   assert.equal(forecast.trigger.config.cron_expression,'3,8,13,18,23,28,33,38,43,48,53,58 6-23 * * *');
+});
+
+async function bindHandler(overrides={}){
+  const source=await readFile('base44/functions/runDailyAutoUpdate/entry.ts','utf8');
+  const start=source.indexOf('export default async function(req: Request)');
+  const deps={
+    createClientFromRequest:()=>({auth:{me:async()=>({role:'admin'})},asServiceRole:{entities:{}}}),
+    getTodayJST:()=> '2026-12-22',getTomorrowJST:()=> '2026-12-23',nowJSTTime:()=> '12:00',
+    runCombinedLiveTick,runTwoStageTick,runDailyAutoTick:()=>assert.fail('unexpected collection'),
+    updateAutoUpdateStatus:()=>assert.fail('unexpected status write'),
+    prepareForecastReferences:()=>assert.fail('unexpected prepare'),
+    runV8LiveGeneration:()=>assert.fail('unexpected forecast'),
+    liveResponseStatus:()=>200,sleep:()=>assert.fail('unexpected sleep'),createRunReadCache:()=>({}),...overrides,
+  };
+  return new Function(...Object.keys(deps),stripTypeScriptTypes(source.slice(start))
+    .replace('export default async function','return async function'))(...Object.values(deps));
+}
+const request=(args)=>new Request('https://app.invalid/collector',{method:'POST',body:JSON.stringify(args)});
+
+test('real handler rejects nonadmin and plan-only cannot write even with execute:true',async()=>{
+  const user=await bindHandler({createClientFromRequest:()=>({auth:{me:async()=>({role:'user'})}})});
+  assert.equal((await user(request({step:'combined_tick',execute:true}))).status,403);
+  const run=await bindHandler();
+  for(const args of [{step:'combined_tick'},{step:'combined_tick',execute:'true'},{step:'combined_tick',execute:true,plan_only:true}]){
+    const res=await run(request(args)); assert.equal(res.status,200);
+    const body=await res.json(); assert.equal(body.plan_only,true);
+  }
+});
+
+test('real handler preserves original collector status then calls prepare and scheduled generation once',async()=>{
+  const order=[];
+  const run=await bindHandler({
+    runDailyAutoTick:async({budget,planOnly})=>{
+      assert.equal(budget.totalMs,195000); assert.equal(planOnly,false);
+      order.push('collect');return {result:{ok:true,urgent_finals:2},budget:{used_ms:64000}};
+    },
+    updateAutoUpdateStatus:async(_c,today,tomorrow,step,result,deadline)=>{
+      assert.equal(step,'auto_tick'); assert.equal(result.urgent_finals,2); assert.ok(Number.isFinite(deadline));
+      order.push('status');return {saved:true};
+    },
+    prepareForecastReferences:async(_c,b)=>{assert.ok(b.budgetMs<=45000);order.push('prepare');return {ok:true};},
+    runV8LiveGeneration:async(_c,b)=>{assert.equal(b.generation_origin,'SCHEDULED_HTTP');order.push('forecast');return {ok:true,status_persisted:true};},
+  });
+  const res=await run(request({step:'combined_tick',execute:true}));
+  const out=await res.json();assert.equal(res.status,200);
+  assert.equal(out.ok,true); assert.equal(out.collection.status_saved,true);assert.equal(out.forecast.ok,true);
+  assert.deepEqual(order,['collect','status','prepare','forecast']);
+});
+
+test('real handler legacy auto_tick still only collects and writes its established status',async()=>{
+  const order=[];
+  const run=await bindHandler({
+    runDailyAutoTick:async({budget})=>{assert.equal(budget,undefined);order.push('collect');return {result:{ok:true},budget:{used_ms:10}};},
+    updateAutoUpdateStatus:async(...args)=>{assert.equal(args.length,5);assert.equal(args[3],'auto_tick');order.push('status');return {saved:true};},
+  });
+  const res=await run(request({step:'auto_tick'}));
+  const out=await res.json();
+  assert.equal(out.ok,true);assert.equal(out.step,'auto_tick');assert.deepEqual(order,['collect','status']);
+});
+
+test('combined status retry budget stops an extra 429 retry before another call',async()=>{
+  const source=await readFile('base44/functions/runDailyAutoUpdate/entry.ts','utf8');
+  const start=source.indexOf('async function updateAutoUpdateStatus('),end=source.indexOf('\n}',start)+2;
+  const update=new Function('sleep',stripTypeScriptTypes(source.slice(start,end))+'\nreturn updateAutoUpdateStatus;')(()=>assert.fail('no wait allowed'));
+  let reads=0;
+  const c={asServiceRole:{entities:{AutoUpdateStatus:{filter:async()=>{reads++;throw Object.assign(Error('429'),{status:429});},create:()=>assert.fail()}}}};
+  const out=await update(c,'2026-12-22','2026-12-23','auto_tick',{ok:true},Date.now()+1000);
+  assert.deepEqual(out,{saved:false});assert.equal(reads,1);
 });
