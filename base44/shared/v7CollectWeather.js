@@ -9,7 +9,7 @@ import {utcMs} from './v7FeatureObservation.js';
 export async function runV7CollectWeather(client){
  const sr=client.asServiceRole.entities,day=jstDate(),started=Date.now(),budget=started+24000;
  const report={ok:true,day,status:'COMPLETE',complete:false,pending:0,eligible:0,attempted:0,saved:0,already_saved:0,pre:0,result:0,partial:0,errors:0,fatal_errors:0,reasons:{},failures:[]};let lock=null;
- const note=(reason:string,raceKey)=>{report.reasons[reason]=(report.reasons[reason]||0)+1;if(raceKey&&report.failures.length<12)report.failures.push({race_key:raceKey,reason});};
+ const note=(reason,raceKey)=>{report.reasons[reason]=(report.reasons[reason]||0)+1;if(raceKey&&report.failures.length<12)report.failures.push({race_key:raceKey,reason});};
  try{
    lock=await acquireLock(client,'V7_WEATHER_CAPTURE_'+day,'v7CollectWeather',40000);
    if(!lock)return Response.json({...report,status:'PARTIAL',pending:null,retryable:true,skipped:'locked',reasons:{LOCKED:1}});
