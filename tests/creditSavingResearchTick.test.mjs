@@ -42,3 +42,17 @@ test('no anonymous or nonadmin can activate weather and no dry run writes',async
   }
   assert.equal(called,0);
 });
+test('billing wiring: collector and prediction keep their exact 5-minute schedules; research remains 10-minute; one step per group',async()=>{
+ const read=async name=>JSON.parse(await (await import('node:fs/promises')).readFile('base44/workflows/'+name+'.jsonc','utf8'));
+ const collection=await read('Daily Auto Update'), forecast=await read('V8 Two Stage Forecasts');
+ assert.equal(collection.trigger.config.cron_expression,'*/5 6-23 * * *');
+ assert.equal(forecast.trigger.config.cron_expression,'3,8,13,18,23,28,33,38,43,48,53,58 6-23 * * *');
+ const research=await read('V7 Feature Capture'),verify=await read('V8 Forecast Verification'),learn=await read('V9 Learning Refresh');
+ assert.equal(research.trigger.config.cron_expression,'5,15,25,35,45,55 6-23 * * *');
+ assert.equal(research.definition.do.length,1);
+ assert.equal(research.definition.do[0].capture_v8_research.with.args.collect_weather,true);
+ assert.equal(verify.trigger.config.cron_expression,'1,21,41 * * * *');
+ assert.equal(verify.definition.do.length,1);
+ assert.equal(verify.definition.do[0].verify_research.with.args.capture_pattern,true);
+ assert.equal(learn.trigger.config.cron_expression,'21 3 * * *');
+});

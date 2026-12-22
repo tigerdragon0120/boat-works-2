@@ -103,7 +103,8 @@ test('consolidated ticks are restricted to their designated workflows and explic
       assert.equal(wf.definition.do.length,1);
       assert.equal(task.with.function_name,'v8VerifyResearch');
       assert.equal(task.with.args.mode,'execute');
-      assert.equal(wf.trigger.config.cron_expression,'1,11,21,31,41,51 * * * *');
+      assert.equal(task.with.args.capture_pattern,true);
+      assert.equal(wf.trigger.config.cron_expression,'1,21,41 * * * *');
     }
   }
 });
