@@ -1294,50 +1294,50 @@ export default async function(req: Request) {
 
     let result;
     const finishCollection = async (step: string, result: any, statusDeadline = Infinity) => {
-    // Carry phase failures into the admin status instead of reporting a partial run as success.
-    const phaseErrors = result?.errors || result?.forecasts?.errors || [];
-    if (Array.isArray(phaseErrors)) for (const item of phaseErrors) {
-      const message = typeof item === 'string' ? item : `${item?.phase || 'V8'}: ${item?.reason || item?.error || '処理未完了'}`;
-      if (!errors.includes(message)) errors.push(message);
-    }
-    if (result?.ok === false && errors.length === 0 && warnings.length === 0) {
-      errors.push(result.error || 'V8予想の一部が未完了です。');
-    }
+      // Carry phase failures into the admin status instead of reporting a partial run as success.
+      const phaseErrors = result?.errors || result?.forecasts?.errors || [];
+      if (Array.isArray(phaseErrors)) for (const item of phaseErrors) {
+        const message = typeof item === 'string' ? item : `${item?.phase || 'V8'}: ${item?.reason || item?.error || '処理未完了'}`;
+        if (!errors.includes(message)) errors.push(message);
+      }
+      if (result?.ok === false && errors.length === 0 && warnings.length === 0) {
+        errors.push(result.error || 'V8予想の一部が未完了です。');
+      }
 
-    // 未公開・アクセス拒否・保留などの取得ギャップは実行の失敗ではない。
-    // 重大な障害(読取・保存の失敗、実行状況の保存失敗、全フェーズ失敗)だけを
-    // 失敗として記録・通知し、取得ギャップでは収集を止めない。
-    // 統合tick(step=auto_tick)はレーン自体が失敗・保留・未解決を返すため、
-    // errors/warningsが空でも成功として記録しない(既存のauto/exhibition_watchは変えない)。
-    const tickFailed = step === 'auto_tick' && result?.ok === false;
-    const severity = errors.length ? 'CRITICAL' : warnings.length || tickFailed ? 'PARTIAL' : 'OK';
-    const statusDoc = {...result, errors, warnings, severity, logs};
-    const statusSave = Number.isFinite(statusDeadline)
-      ? await updateAutoUpdateStatus(base44, today, tomorrow, step, statusDoc, statusDeadline)
-      : await updateAutoUpdateStatus(base44, today, tomorrow, step, statusDoc);
-    if (!statusSave.saved) {
-      errors.push('実行状況を保存できませんでした（保存済みの取得データは保持）');
-      console.error('[AUTO_UPDATE_CRITICAL]', JSON.stringify({step,reason:'STATUS_SAVE_FAILED'}));
-    } else if (errors.length) {
-      console.error('[AUTO_UPDATE_CRITICAL]', JSON.stringify({step,errors:errors.slice(0,5)}));
-    }
-    const fatal = !statusSave.saved || result?.failed === true;
+      // 未公開・アクセス拒否・保留などの取得ギャップは実行の失敗ではない。
+      // 重大な障害(読取・保存の失敗、実行状況の保存失敗、全フェーズ失敗)だけを
+      // 失敗として記録・通知し、取得ギャップでは収集を止めない。
+      // 統合tick(step=auto_tick)はレーン自体が失敗・保留・未解決を返すため、
+      // errors/warningsが空でも成功として記録しない(既存のauto/exhibition_watchは変えない)。
+      const tickFailed = step === 'auto_tick' && result?.ok === false;
+      const severity = errors.length ? 'CRITICAL' : warnings.length || tickFailed ? 'PARTIAL' : 'OK';
+      const statusDoc = {...result, errors, warnings, severity, logs};
+      const statusSave = Number.isFinite(statusDeadline)
+        ? await updateAutoUpdateStatus(base44, today, tomorrow, step, statusDoc, statusDeadline)
+        : await updateAutoUpdateStatus(base44, today, tomorrow, step, statusDoc);
+      if (!statusSave.saved) {
+        errors.push('実行状況を保存できませんでした（保存済みの取得データは保持）');
+        console.error('[AUTO_UPDATE_CRITICAL]', JSON.stringify({step,reason:'STATUS_SAVE_FAILED'}));
+      } else if (errors.length) {
+        console.error('[AUTO_UPDATE_CRITICAL]', JSON.stringify({step,errors:errors.slice(0,5)}));
+      }
+      const fatal = !statusSave.saved || result?.failed === true;
 
-    return { body: {
-      ...result,
-      ok: !fatal && !tickFailed && errors.length === 0 && warnings.length === 0,
-      partial: result?.partial === true || tickFailed || errors.length > 0 || warnings.length > 0,
-      severity: fatal ? 'CRITICAL' : severity,
-      critical: fatal || errors.length > 0,
-      status_saved: statusSave.saved,
-      step,
-      today,
-      tomorrow,
-      jst_time: nowJSTTime(),
-      logs,
-      errors,
-      warnings,
-    }, http_status: fatal ? 503 : 200 };
+      return { body: {
+        ...result,
+        ok: !fatal && !tickFailed && errors.length === 0 && warnings.length === 0,
+        partial: result?.partial === true || tickFailed || errors.length > 0 || warnings.length > 0,
+        severity: fatal ? 'CRITICAL' : severity,
+        critical: fatal || errors.length > 0,
+        status_saved: statusSave.saved,
+        step,
+        today,
+        tomorrow,
+        jst_time: nowJSTTime(),
+        logs,
+        errors,
+        warnings,
+      }, http_status: fatal ? 503 : 200 };
     };
     switch (step) {
       case 'today_card':
