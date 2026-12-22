@@ -66,7 +66,11 @@ export function createV8ResearchObservationsHandler(createClient,run=runV8Resear
       const enabled=body?.collect_weather===true&&typeof weather==='function';
       const grouped=await runResearchWithOptionalWeather({research:()=>run(client,{dryRun}),weather:()=>weather(client),enabled,dryRun});
       const result=grouped.research;
-      if(enabled&&grouped.weather?.ok===false)console.warn('[V8_GROUPED_WEATHER]',JSON.stringify({status:grouped.weather.status,reason:grouped.weather.reason||grouped.weather.error||'PARTIAL'}));
+      if(enabled&&!dryRun){
+        const w=grouped.weather;
+        console.info('[V8_GROUPED_WEATHER]',JSON.stringify({ok:w?.ok??null,status:w?.status??null,skipped:w?.skipped??null,
+          attempted:w?.attempted??null,saved:w?.saved??null,pending:w?.pending??null,reason:w?.reason||w?.error||null}));
+      }
       return Response.json(enabled?{...result,weather_fallback:grouped.weather}:result,{status:result.ok?200:503});
     }catch(error){
       console.error('[V8_RESEARCH_BATCH] fatal',String(error?.message||error).slice(0,160));
