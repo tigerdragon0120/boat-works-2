@@ -51,7 +51,7 @@ test('billing wiring: collector and prediction keep their exact 5-minute schedul
  assert.equal(research.trigger.config.cron_expression,'5,15,25,35,45,55 6-23 * * *');
  assert.equal(research.definition.do.length,1);
  assert.equal(research.definition.do[0].capture_v8_research.with.args.collect_weather,true);
- assert.equal(verify.trigger.config.cron_expression,'1,21,41 * * * *');
+ assert.equal(verify.trigger.config.cron_expression,'1,31 * * * *');
  assert.equal(verify.definition.do.length,1);
  assert.equal(verify.definition.do[0].verify_research.with.args.capture_pattern,true);
  assert.equal(learn.trigger.config.cron_expression,'21 3 * * *');
